@@ -1,4 +1,4 @@
-import { COLOR_MAP, ColorId } from '../data/capsule';
+import { COLOR_MAP, ColorId, Language } from '../data/capsule';
 
 interface AtelierGarmentPlateProps {
   variant: 'belgravia' | 'solace';
@@ -6,6 +6,7 @@ interface AtelierGarmentPlateProps {
   code: string;
   title: string;
   weightLabel: string;
+  lang?: Language;
 }
 
 export function AtelierGarmentPlate({
@@ -14,17 +15,19 @@ export function AtelierGarmentPlate({
   code,
   title,
   weightLabel,
+  lang = 'en',
 }: AtelierGarmentPlateProps) {
   const color = COLOR_MAP[colorId];
-  const strokeColor = color.isLight ? '#1B263B' : '#FAF7F2';
-  const detailStroke = color.isLight ? 'rgba(27,38,59,0.5)' : 'rgba(250,247,242,0.55)';
-  const shadowFill = color.isLight ? 'rgba(27,38,59,0.06)' : 'rgba(0,0,0,0.22)';
+  const colorLabel = lang === 'ar' ? color.arabicName : color.name;
+  const strokeColor = color.isLight ? '#221D2E' : '#FDFBFF';
+  const detailStroke = color.isLight ? 'rgba(34,29,46,0.5)' : 'rgba(253,251,255,0.55)';
+  const shadowFill = color.isLight ? 'rgba(34,29,46,0.06)' : 'rgba(0,0,0,0.22)';
 
   return (
     <div
       className="atelier-plate"
       role="img"
-      aria-label={`${title} in ${color.name}`}
+      aria-label={lang === 'ar' ? `${title} بلون ${colorLabel}` : `${title} in ${colorLabel}`}
     >
       <div className="atelier-plate-grid" aria-hidden="true" />
       <div className="atelier-plate-meta">
@@ -152,7 +155,7 @@ export function AtelierGarmentPlate({
           className="atelier-plate-dot"
           style={{ backgroundColor: color.hex }}
         />
-        <span className="atelier-plate-color-name">{color.name}</span>
+        <span className="atelier-plate-color-name">{colorLabel}</span>
       </div>
     </div>
   );

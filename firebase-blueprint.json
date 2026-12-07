@@ -1,0 +1,538 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Storefront capsule garment synced from Google Sheets or built-in atelier collection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "arabicName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "price": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Coats & Jackets",
+            "Dresses",
+            "Women's Sets",
+            "Denim",
+            "Fabric Trousers",
+            "Shirts & Blouses",
+            "Skirts",
+            "Pajamas & Loungewear",
+            "Capsule Editions",
+            "Outerwear & Tailoring",
+            "Trousers & Skirts",
+            "Silk & Knitwear"
+          ]
+        },
+        "fabricType": {
+          "type": "string",
+          "enum": ["merino", "virgin-wool", "silk"]
+        },
+        "denimSubcategory": {
+          "type": "string",
+          "enum": ["jeans", "denim-skirts"]
+        },
+        "denimCut": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "fabricTrouserType": {
+          "type": "string",
+          "enum": [
+            "wool",
+            "corduroy",
+            "velvet",
+            "faux-leather",
+            "tweed",
+            "cashmere-blend",
+            "heavy-gabardine",
+            "brushed-denim",
+            "heavy-crepe",
+            "flannel"
+          ]
+        },
+        "topSubcategory": {
+          "type": "string",
+          "enum": [
+            "knit-sweaters",
+            "turtleneck-tops",
+            "cardigans",
+            "button-down-shirts",
+            "satin-silk-blouses",
+            "cashmere-pullovers",
+            "puff-sleeve-blouses",
+            "oversized-sweaters",
+            "winter-bodysuits",
+            "sweatshirts-hoodies"
+          ]
+        },
+        "coatSubcategory": {
+          "type": "string",
+          "enum": [
+            "wool-overcoats",
+            "trench-coats",
+            "tailored-blazers",
+            "puffer-jackets",
+            "leather-moto-jackets",
+            "faux-fur-teddy-coats",
+            "sherpa-denim-jackets",
+            "quilted-jackets",
+            "capes-ponchos",
+            "bomber-jackets"
+          ]
+        },
+        "season": {
+          "type": "string",
+          "enum": ["winter", "spring", "summer", "autumn"]
+        },
+        "occasion": {
+          "type": "string",
+          "enum": ["work", "evening", "casual", "ramadan-eid", "back-to-campus"]
+        },
+        "tagline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "arabicTagline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "imageAlt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "arabicImageAlt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "atelierPlate": {
+          "type": "string",
+          "enum": ["belgravia", "solace"]
+        },
+        "defaultColor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "availableColors": {
+          "type": "array",
+          "description": "Bounded list of up to 16 ColorId identifiers."
+        },
+        "specs": {
+          "type": "object",
+          "description": "English garment fabric specifications map."
+        },
+        "arabicSpecs": {
+          "type": "object",
+          "description": "Arabic garment fabric specifications map."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["google-sheets", "capsule"]
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "arabicName",
+        "price",
+        "category",
+        "fabricType",
+        "tagline",
+        "arabicTagline",
+        "imageAlt",
+        "arabicImageAlt",
+        "defaultColor",
+        "availableColors",
+        "specs",
+        "arabicSpecs",
+        "source",
+        "isActive",
+        "sortOrder",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreMeta": {
+      "title": "StoreMeta",
+      "description": "Publicly readable catalog synchronization metadata pointing to the linked Google Sheet.",
+      "type": "object",
+      "properties": {
+        "sheetUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "spreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sheetTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "productCount": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sheetUrl",
+        "sheetTitle",
+        "productCount",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "UserWishlist": {
+      "title": "UserWishlist",
+      "description": "Per-user saved wishlist piece identifiers.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pieceIds": {
+          "type": "array",
+          "description": "Bounded list of up to 40 wishlisted product IDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "pieceIds", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Authenticated customer WhatsApp capsule order header.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["submitted", "confirmed", "fulfilled", "cancelled"]
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "discountAmount": {
+          "type": "number"
+        },
+        "shippingCost": {
+          "type": "number"
+        },
+        "finalTotal": {
+          "type": "number"
+        },
+        "whatsappSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderNumber",
+        "userId",
+        "customerEmail",
+        "status",
+        "itemCount",
+        "subtotal",
+        "discountAmount",
+        "shippingCost",
+        "finalTotal",
+        "whatsappSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Line item belonging to a parent Order document.",
+      "type": "object",
+      "properties": {
+        "pieceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pieceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "arabicPieceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "colorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "size": {
+          "type": "string",
+          "enum": ["XS", "S", "M", "L", "XL", "XXL", "One Size"]
+        },
+        "qty": {
+          "type": "number"
+        },
+        "unitPrice": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "pieceId",
+        "pieceName",
+        "arabicPieceName",
+        "colorId",
+        "size",
+        "qty",
+        "unitPrice"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted store administrator directory record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "Designer": {
+      "title": "Designer",
+      "description": "Lavender Atelier house or guest fashion designer profile with linked SKU codes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "arabicName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "specialty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "arabicSpecialty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "arabicBio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "monogram": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "linkedCodes": {
+          "type": "array",
+          "description": "Bounded list of up to 40 catalog SKU codes linked to this designer."
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "arabicName",
+        "specialty",
+        "arabicSpecialty",
+        "bio",
+        "arabicBio",
+        "monogram",
+        "linkedCodes",
+        "isActive",
+        "sortOrder",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Storefront capsule catalog synced from Google Sheets."
+    },
+    "/storeMeta/{docId}": {
+      "schema": { "$ref": "#/entities/StoreMeta" },
+      "description": "Non-PII metadata tracking the active Google Sheets sync source."
+    },
+    "/users/{userId}/wishlists/{wishlistId}": {
+      "schema": { "$ref": "#/entities/UserWishlist" },
+      "description": "Private per-user saved wishlist items."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Authenticated customer WhatsApp capsule orders."
+    },
+    "/orders/{orderId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Subcollection storing bounded line items for each customer order."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted admin lookup table managed outside client writes."
+    },
+    "/designers/{designerId}": {
+      "schema": { "$ref": "#/entities/Designer" },
+      "description": "Lavender Atelier house and guest fashion designers with linked SKU collections."
+    }
+  }
+}

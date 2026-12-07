@@ -1,25 +1,91 @@
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Lenis from 'lenis';
+import { User } from 'firebase/auth';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import {
   CAPSULE_PIECES,
+  CapsulePiece,
+  CATEGORY_FILTERS,
+  CATEGORY_LABELS,
   CategoryFilter,
   COLOR_MAP,
   ColorId,
   CURATED_LOOKS,
   CuratedLook,
+  DENIM_CUTS,
+  DENIM_SUBCATEGORY_LABELS,
+  DenimCutId,
+  DenimSubcategory,
+  FABRIC_LABELS,
+  FABRIC_TROUSER_TYPES,
+  FabricTrouserType,
+  FabricType,
   FREE_SHIPPING_THRESHOLD,
   getBundleDiscountRate,
-  HERO_LOOKBOOK_IMAGE,
+  HERO_STOREFRONT_IMAGE,
+  HOUSE_COLORS,
+  Language,
+  LUXURY_PACKAGING_IMAGE,
+  SIZE_GUIDE_BY_CATEGORY,
   SIZES,
   SizeLabel,
   STANDARD_SHIPPING_FEE,
+  TOPS_SUBCATEGORIES,
+  TopsSubcategory,
+  COAT_SUBCATEGORIES,
+  CoatSubcategory,
+  SEASON_OPTIONS,
+  SeasonId,
+  SEASON_LABEL_MAP,
+  OCCASION_OPTIONS,
+  OccasionId,
+  OCCASION_LABEL_MAP,
+  getPieceSeasonTags,
+  getPieceOccasionTags,
+  getPiecePrimarySeason,
+  getPiecePrimaryOccasion,
 } from './data/capsule';
+import { DENIM_CATALOG_PIECES } from './data/denimCatalog';
+import { FABRIC_TROUSERS_CATALOG } from './data/fabricsCatalog';
+import { TOPS_BLOUSES_CATALOG } from './data/topsCatalog';
+import { COATS_JACKETS_CATALOG } from './data/coatsCatalog';
+import { fetchGoogleSheetsCatalog } from './data/sheetsCatalog';
+import {
+  BRAND_PHILOSOPHY,
+  BRAND_TAGLINE,
+  LavenderStoryChapter,
+  SHARE_LEAD_TEXT,
+} from './data/brandStories';
+import {
+  CUSTOM_DESIGNERS_STORAGE_KEY,
+  DEFAULT_DESIGNERS,
+  DesignerProfile,
+  findDesignerBySku,
+  normalizeSkuCode,
+} from './data/designersAtelier';
 import { AtelierGarmentPlate } from './components/AtelierGarmentPlate';
+import { AddModelModal } from './components/AddModelModal';
+import { DesignersAtelierSection } from './components/DesignersAtelierSection';
+import {
+  AdminModalTab,
+  GoogleSheetsCatalogModal,
+} from './components/GoogleSheetsCatalogModal';
+import { LavenderStoriesSection } from './components/LavenderStoriesSection';
+import { subscribeFirebaseAuth } from './firebase/client';
+import {
+  deleteProductFromFirestore,
+  loadFirestoreCatalog,
+  loadFirestoreDesigners,
+  loadUserWishlist,
+  saveOrderToFirestore,
+  saveUserWishlist,
+  upsertSingleProductInFirestore,
+} from './firebase/firestoreStore';
 
-// Setting: Replace with your WhatsApp business phone number
-const WHATSAPP_NUMBER = "00963948 899 236";
-const WHATSAPP_E164 = WHATSAPP_NUMBER.replace(/\D/g, '').replace(/^00/, '');
+// Official Lavender Fields WhatsApp Business Contact
+const WHATSAPP_NUMBER = '0982131554';
+const WHATSAPP_E164 = '963982131554';
+const TEL_E164 = '+963982131554';
 
 interface BagItem {
   pieceId: string;
@@ -40,21 +106,69 @@ interface OrderReceipt {
   savedAmount: number;
   whatsappHref: string;
   messageText: string;
+  savedToFirebase?: boolean;
 }
-
-const CATEGORY_FILTERS: CategoryFilter[] = [
-  'All',
-  'Outerwear & Tailoring',
-  'Trousers & Skirts',
-  'Silk & Knitwear',
-];
 
 function formatMoney(amount: number): string {
   return Number.isInteger(amount) ? `$${amount}` : `$${amount.toFixed(2)}`;
 }
 
+function getSizeRowCountClass(count: number): string {
+  if (count === 1) return 'is-one';
+  if (count === 2) return 'is-two';
+  if (count === 3) return 'is-three';
+  if (count === 4) return 'is-four';
+  if (count === 5) return 'is-five';
+  if (count === 6) return 'is-six';
+  if (count >= 7) return 'is-seven';
+  return '';
+}
+
 export default function App() {
+  const [lang, setLang] = useState<Language>(() => {
+    try {
+      const saved = window.localStorage.getItem('lf_lang_v1');
+      return saved === 'ar' ? 'ar' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+  const isAr = lang === 'ar';
+  const [catalogPieces, setCatalogPieces] = useState<CapsulePiece[]>(CAPSULE_PIECES);
   const [activeFilter, setActiveFilter] = useState<CategoryFilter>('All');
+  const [seasonFilter, setSeasonFilter] = useState<'all' | SeasonId>('all');
+  const [occasionFilter, setOccasionFilter] = useState<'all' | OccasionId>('all');
+  const [designerFilterId, setDesignerFilterId] = useState<string | null>(null);
+  const [designers, setDesigners] = useState<DesignerProfile[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(CUSTOM_DESIGNERS_STORAGE_KEY);
+      if (!saved) return DEFAULT_DESIGNERS;
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) && parsed.length > 0
+        ? (parsed as DesignerProfile[])
+        : DEFAULT_DESIGNERS;
+    } catch {
+      return DEFAULT_DESIGNERS;
+    }
+  });
+  const [priceSort, setPriceSort] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
+  const [colorFilter, setColorFilter] = useState<'all' | ColorId>('all');
+  const [fabricFilter, setFabricFilter] = useState<FabricType>('all');
+  const [showWishlistOnly, setShowWishlistOnly] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [wishlist, setWishlist] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('lf_wishlist_v1');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const wishlistRef = useRef<string[]>(wishlist);
+  wishlistRef.current = wishlist;
 
   // Per-look size selection for the 2x2 Curated Outfit Lookbook
   const [lookSizes, setLookSizes] = useState<Record<string, SizeLabel>>(() =>
@@ -67,21 +181,121 @@ export default function App() {
     )
   );
 
-  // Per-piece configuration used in Quick-View Modal & Complete Capsule Suite
+  // Custom owner-added models & admin edits persisted locally (and synced to Firestore when signed in)
+  const [customModels, setCustomModels] = useState<CapsulePiece[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('lf_custom_models_v1');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? (parsed as CapsulePiece[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [editedModels, setEditedModels] = useState<Record<string, CapsulePiece>>(() => {
+    try {
+      const saved = window.localStorage.getItem('lf_edited_models_v1');
+      if (!saved) return {};
+      const parsed = JSON.parse(saved);
+      return parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, CapsulePiece>)
+        : {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Per-piece configuration used in Quick-View Modal & Product Cards
   const [selections, setSelections] = useState<Record<string, PieceSelection>>(
     () =>
-      CAPSULE_PIECES.reduce(
+      [
+        ...CAPSULE_PIECES,
+        ...DENIM_CATALOG_PIECES,
+        ...FABRIC_TROUSERS_CATALOG,
+        ...TOPS_BLOUSES_CATALOG,
+        ...COATS_JACKETS_CATALOG,
+      ].reduce(
         (acc, piece) => {
-          acc[piece.id] = { colorId: piece.defaultColor, size: 'M' };
+          const allowed = piece.availableSizes ?? SIZES;
+          acc[piece.id] = {
+            colorId: piece.defaultColor,
+            size: allowed.includes('M') ? 'M' : (allowed[0] ?? 'M'),
+          };
           return acc;
         },
         {} as Record<string, PieceSelection>
       )
   );
 
-  // Quick-View Modal state
+  // Quick-View, Denim & Fabrics Dropdowns, Mobile Navigation, Add/Edit Model, Admin Mode & Google Sheets Modal state
   const [quickViewPieceId, setQuickViewPieceId] = useState<string | null>(null);
   const [qvShowAtelierPlate, setQvShowAtelierPlate] = useState<boolean>(false);
+  const [sizeGuideOpen, setSizeGuideOpen] = useState<boolean>(false);
+  const [sheetsModalOpen, setSheetsModalOpen] = useState<boolean>(false);
+  const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('sheets');
+  const [adminMode, setAdminMode] = useState<boolean>(false);
+  const [adminStatusNote, setAdminStatusNote] = useState<string | null>(null);
+  const [deletedModelIds, setDeletedModelIds] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('lf_deleted_models_v1');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [quickPriceId, setQuickPriceId] = useState<string | null>(null);
+  const [quickPriceDraft, setQuickPriceDraft] = useState<string>('');
+  const [editingPiece, setEditingPiece] = useState<CapsulePiece | null>(null);
+  const [addModelOpen, setAddModelOpen] = useState<boolean>(false);
+  const [addModelSeed, setAddModelSeed] = useState<{
+    category: Exclude<CategoryFilter, 'All'>;
+    denimSub: DenimSubcategory;
+    denimCut: DenimCutId;
+    fabricTrouserType: FabricTrouserType;
+    topSubcategory: TopsSubcategory;
+    coatSubcategory: CoatSubcategory;
+    season: SeasonId;
+    occasion: OccasionId;
+  }>({
+    category: 'Coats & Jackets',
+    denimSub: 'jeans',
+    denimCut: 'straight-leg',
+    fabricTrouserType: 'wool',
+    topSubcategory: 'knit-sweaters',
+    coatSubcategory: 'wool-overcoats',
+    season: 'winter',
+    occasion: 'work',
+  });
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [mobileSeasonsOpen, setMobileSeasonsOpen] = useState<boolean>(false);
+  const [mobileDenimOpen, setMobileDenimOpen] = useState<boolean>(false);
+  const [mobileFabricsOpen, setMobileFabricsOpen] = useState<boolean>(false);
+  const [mobileTopsOpen, setMobileTopsOpen] = useState<boolean>(false);
+  const [mobileCoatsOpen, setMobileCoatsOpen] = useState<boolean>(false);
+  const [seasonsDropdownOpen, setSeasonsDropdownOpen] = useState<boolean>(false);
+  const [denimDropdownOpen, setDenimDropdownOpen] = useState<boolean>(false);
+  const [fabricsDropdownOpen, setFabricsDropdownOpen] = useState<boolean>(false);
+  const [topsDropdownOpen, setTopsDropdownOpen] = useState<boolean>(false);
+  const [coatsDropdownOpen, setCoatsDropdownOpen] = useState<boolean>(false);
+  const [activeDenimSub, setActiveDenimSub] = useState<'all' | DenimSubcategory>('all');
+  const [activeDenimCut, setActiveDenimCut] = useState<'all' | DenimCutId>('all');
+  const [activeFabricTrouser, setActiveFabricTrouser] = useState<'all' | FabricTrouserType>('all');
+  const [activeTopSubcategory, setActiveTopSubcategory] = useState<'all' | TopsSubcategory>('all');
+  const [activeCoatSubcategory, setActiveCoatSubcategory] = useState<'all' | CoatSubcategory>('all');
+  const seasonsDropdownRef = useRef<HTMLDivElement | null>(null);
+  const denimDropdownRef = useRef<HTMLDivElement | null>(null);
+  const fabricsDropdownRef = useRef<HTMLDivElement | null>(null);
+  const topsDropdownRef = useRef<HTMLDivElement | null>(null);
+  const coatsDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  // Story chapter spotlight & share confirmation toast
+  const [focusedStoryId, setFocusedStoryId] = useState<string | null>(null);
+  const [shareToastMsg, setShareToastMsg] = useState<string | null>(null);
 
   // Broken-image resilient fallback tracker
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
@@ -166,32 +380,1018 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const html = document.documentElement;
+    html.lang = isAr ? 'ar' : 'en';
+    html.dir = isAr ? 'rtl' : 'ltr';
+    document.title = isAr
+      ? 'لافندر فيلدز — أناقة في كل تفصيل'
+      : 'LAVENDER FIELDS — Elegance in Every Detail';
+    try {
+      window.localStorage.setItem('lf_lang_v1', lang);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [isAr, lang]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('lf_wishlist_v1', JSON.stringify(wishlist));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [wishlist]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeFirebaseAuth(({ authReady: ready, user }) => {
+      setAuthReady(ready);
+      setFirebaseUser(user);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || !firebaseUser.emailVerified) return;
+    let active = true;
+    loadUserWishlist(firebaseUser.uid)
+      .then((remoteIds) => {
+        if (!active || !remoteIds) return;
+        const localIds = wishlistRef.current;
+        const merged = Array.from(new Set([...remoteIds, ...localIds])).slice(0, 40);
+        setWishlist(merged);
+        if (merged.length > remoteIds.length) {
+          saveUserWishlist(firebaseUser.uid, merged).catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Keep localStorage wishlist when offline or unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let liveSheetApplied = false;
+
+    const applyPiecesWithSelections = (pieces: CapsulePiece[]) => {
+      setCatalogPieces(pieces);
+      setSelections((prev) => {
+        const next = { ...prev };
+        for (const piece of pieces) {
+          const existing = next[piece.id];
+          if (!existing) {
+            next[piece.id] = { colorId: piece.defaultColor, size: 'M' };
+          } else if (!piece.availableColors.includes(existing.colorId)) {
+            next[piece.id] = { ...existing, colorId: piece.defaultColor };
+          }
+        }
+        return next;
+      });
+    };
+
+    loadFirestoreCatalog()
+      .then((cachedPieces) => {
+        if (!liveSheetApplied && cachedPieces && cachedPieces.length > 0) {
+          applyPiecesWithSelections(cachedPieces);
+        }
+      })
+      .catch(() => {});
+
+    loadFirestoreDesigners()
+      .then((cloudDesigners) => {
+        if (cloudDesigners && cloudDesigners.length > 0) {
+          setDesigners(cloudDesigners);
+        }
+      })
+      .catch(() => {});
+
+    fetchGoogleSheetsCatalog(controller.signal)
+      .then((sheetPieces) => {
+        if (!sheetPieces || sheetPieces.length === 0) return;
+        liveSheetApplied = true;
+        applyPiecesWithSelections(sheetPieces);
+      })
+      .catch(() => {
+        // Keep Firestore catalog or built-in CAPSULE_PIECES seamlessly as fallback
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, []);
+
+  const applyCatalogPieces = (pieces: CapsulePiece[]) => {
+    setCatalogPieces(pieces);
+    setSelections((prev) => {
+      const next = { ...prev };
+      for (const piece of pieces) {
+        const existing = next[piece.id];
+        if (!existing) {
+          next[piece.id] = { colorId: piece.defaultColor, size: 'M' };
+        } else if (!piece.availableColors.includes(existing.colorId)) {
+          next[piece.id] = { ...existing, colorId: piece.defaultColor };
+        }
+      }
+      return next;
+    });
+  };
+
+  const resetCatalogPieces = () => {
+    setCatalogPieces(CAPSULE_PIECES);
+  };
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('lf_custom_models_v1', JSON.stringify(customModels));
+    } catch {
+      // Exceeded storage quota; keep in-memory
+    }
+  }, [customModels]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('lf_edited_models_v1', JSON.stringify(editedModels));
+    } catch {
+      // Exceeded storage quota; keep in-memory
+    }
+  }, [editedModels]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'lf_deleted_models_v1',
+        JSON.stringify(deletedModelIds)
+      );
+    } catch {
+      // Exceeded storage quota; keep in-memory
+    }
+  }, [deletedModelIds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        CUSTOM_DESIGNERS_STORAGE_KEY,
+        JSON.stringify(designers)
+      );
+    } catch {
+      // Exceeded storage quota; keep in-memory
+    }
+  }, [designers]);
+
+  useEffect(() => {
+    if (!adminMode) {
+      setPendingDeleteId(null);
+      setQuickPriceId(null);
+    }
+  }, [adminMode]);
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (seasonsDropdownRef.current && !seasonsDropdownRef.current.contains(target)) {
+        setSeasonsDropdownOpen(false);
+      }
+      if (denimDropdownRef.current && !denimDropdownRef.current.contains(target)) {
+        setDenimDropdownOpen(false);
+      }
+      if (fabricsDropdownRef.current && !fabricsDropdownRef.current.contains(target)) {
+        setFabricsDropdownOpen(false);
+      }
+      if (topsDropdownRef.current && !topsDropdownRef.current.contains(target)) {
+        setTopsDropdownOpen(false);
+      }
+      if (coatsDropdownRef.current && !coatsDropdownRef.current.contains(target)) {
+        setCoatsDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setAdminMode((prev) => !prev);
+        return;
+      }
       if (e.key === 'Escape') {
-        if (quickViewPieceId) {
+        if (addModelOpen) {
+          setAddModelOpen(false);
+          setEditingPiece(null);
+        } else if (sheetsModalOpen) {
+          setSheetsModalOpen(false);
+        } else if (quickViewPieceId) {
           setQuickViewPieceId(null);
+          setSizeGuideOpen(false);
         } else if (drawerOpen) {
           setDrawerOpen(false);
+        } else if (seasonsDropdownOpen) {
+          setSeasonsDropdownOpen(false);
+        } else if (denimDropdownOpen) {
+          setDenimDropdownOpen(false);
+        } else if (fabricsDropdownOpen) {
+          setFabricsDropdownOpen(false);
+        } else if (topsDropdownOpen) {
+          setTopsDropdownOpen(false);
+        } else if (coatsDropdownOpen) {
+          setCoatsDropdownOpen(false);
         }
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, quickViewPieceId]);
+  }, [
+    addModelOpen,
+    coatsDropdownOpen,
+    denimDropdownOpen,
+    drawerOpen,
+    fabricsDropdownOpen,
+    quickViewPieceId,
+    seasonsDropdownOpen,
+    sheetsModalOpen,
+    topsDropdownOpen,
+  ]);
 
   const openQuickView = (pieceId: string) => {
     setQuickViewPieceId(pieceId);
     setQvShowAtelierPlate(false);
+    setSizeGuideOpen(false);
   };
+
+  const toggleWishlist = (pieceId: string) => {
+    setWishlist((prev) => {
+      const next = prev.includes(pieceId)
+        ? prev.filter((id) => id !== pieceId)
+        : [...prev, pieceId];
+      if (firebaseUser?.uid && firebaseUser.emailVerified) {
+        saveUserWishlist(firebaseUser.uid, next).catch(() => {});
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!shareToastMsg) return;
+    const timer = window.setTimeout(() => setShareToastMsg(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [shareToastMsg]);
+
+  const navigateToStoryChapter = (storyId: string) => {
+    setFocusedStoryId(storyId);
+    document
+      .getElementById(storyId)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const triggerBrandedShare = async (
+    itemTitle: string,
+    shareUrl: string
+  ) => {
+    const shareText = `${SHARE_LEAD_TEXT} — ${itemTitle}`;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({
+          title: 'LAVENDER FIELDS · لافندر فيلدز',
+          text: shareText,
+          url: shareUrl,
+        });
+        setShareToastMsg(
+          isAr
+            ? `تمت مشاركة "${itemTitle}" بشعار لافندر الرسمي.`
+            : `Shared "${itemTitle}" with the official Lavender Fields tagline.`
+        );
+        return;
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
+      setShareToastMsg(
+        isAr
+          ? `تم نسخ نص المشاركة والرابط: "${SHARE_LEAD_TEXT}"`
+          : `Copied share message & link starting with "${SHARE_LEAD_TEXT}"`
+      );
+    } catch {
+      setShareToastMsg(`${shareText} — ${shareUrl}`);
+    }
+  };
+
+  const handleSharePiece = (piece: CapsulePiece) => {
+    const baseUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : '';
+    const deepLink = `${baseUrl}?model=${encodeURIComponent(piece.code)}#collection`;
+    const label = isAr
+      ? `${piece.arabicName} (${piece.code})`
+      : `${piece.name} (${piece.code})`;
+    void triggerBrandedShare(label, deepLink);
+  };
+
+  const handleShareStory = (chapter: LavenderStoryChapter) => {
+    const baseUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : '';
+    const deepLink = `${baseUrl}?story=${encodeURIComponent(chapter.id)}#${chapter.id}`;
+    const label = isAr ? chapter.chapterNameAr : chapter.chapterNameEn;
+    void triggerBrandedShare(label, deepLink);
+  };
+
+  const resetGalleryFilters = () => {
+    setActiveFilter('All');
+    setSeasonFilter('all');
+    setOccasionFilter('all');
+    setDesignerFilterId(null);
+    setPriceSort('featured');
+    setColorFilter('all');
+    setFabricFilter('all');
+    setShowWishlistOnly(false);
+  };
+
+  const handleSaveDesigner = (saved: DesignerProfile) => {
+    setDesigners((prev) => {
+      const idx = prev.findIndex((d) => d.id === saved.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [...prev, saved];
+    });
+  };
+
+  const handleDeleteDesigner = (designerId: string) => {
+    setDesigners((prev) => prev.filter((d) => d.id !== designerId));
+    setDesignerFilterId((prev) => (prev === designerId ? null : prev));
+  };
+
+  const handleResetDesigners = () => {
+    setDesigners(DEFAULT_DESIGNERS);
+    setDesignerFilterId(null);
+  };
+
+  const handleViewDesignerDesigns = (designer: DesignerProfile) => {
+    setActiveFilter('All');
+    setSeasonFilter('all');
+    setOccasionFilter('all');
+    setPriceSort('featured');
+    setColorFilter('all');
+    setFabricFilter('all');
+    setShowWishlistOnly(false);
+    setDesignerFilterId(designer.id);
+    document
+      .getElementById('collection')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const getPieceSelection = (piece: CapsulePiece): PieceSelection => {
+    const allowedSizes = piece.availableSizes ?? SIZES;
+    const saved = selections[piece.id];
+    const defaultSize: SizeLabel = allowedSizes.includes('M')
+      ? 'M'
+      : allowedSizes[0] ?? 'M';
+    if (!saved) {
+      return { colorId: piece.defaultColor, size: defaultSize };
+    }
+    return {
+      colorId: piece.availableColors.includes(saved.colorId)
+        ? saved.colorId
+        : piece.defaultColor,
+      size: allowedSizes.includes(saved.size) ? saved.size : defaultSize,
+    };
+  };
+
+  const openAddModelModal = (
+    cat?: Exclude<CategoryFilter, 'All'>,
+    sub: DenimSubcategory = 'jeans',
+    cut: DenimCutId = 'straight-leg',
+    fabTrouser: FabricTrouserType = 'wool',
+    topSub: TopsSubcategory = 'knit-sweaters',
+    coatSub: CoatSubcategory = 'wool-overcoats',
+    seedSeason?: SeasonId,
+    seedOccasion?: OccasionId
+  ) => {
+    const resolvedCat =
+      cat ?? (activeFilter !== 'All' ? activeFilter : 'Coats & Jackets');
+    setEditingPiece(null);
+    setAddModelSeed({
+      category: resolvedCat,
+      denimSub: sub,
+      denimCut: cut,
+      fabricTrouserType: fabTrouser,
+      topSubcategory: topSub,
+      coatSubcategory: coatSub,
+      season: seedSeason ?? (seasonFilter !== 'all' ? seasonFilter : 'winter'),
+      occasion:
+        seedOccasion ?? (occasionFilter !== 'all' ? occasionFilter : 'work'),
+    });
+    setAddModelOpen(true);
+  };
+
+  const openEditModelModal = (piece: CapsulePiece) => {
+    setEditingPiece(piece);
+    setAddModelSeed({
+      category: piece.category,
+      denimSub: piece.denimSubcategory ?? 'jeans',
+      denimCut: piece.denimCut ?? 'straight-leg',
+      fabricTrouserType: piece.fabricTrouserType ?? 'wool',
+      topSubcategory: piece.topSubcategory ?? 'knit-sweaters',
+      coatSubcategory: piece.coatSubcategory ?? 'wool-overcoats',
+      season: getPiecePrimarySeason(piece),
+      occasion: getPiecePrimaryOccasion(piece),
+    });
+    setAddModelOpen(true);
+  };
+
+  const handleAddCustomPiece = (savedPiece: CapsulePiece) => {
+    const isUpdate = Boolean(editingPiece);
+    if (isUpdate) {
+      setEditedModels((prev) => ({
+        ...prev,
+        [savedPiece.id]: savedPiece,
+      }));
+      setCustomModels((prev) =>
+        prev.map((item) => (item.id === savedPiece.id ? savedPiece : item))
+      );
+      setAdminStatusNote(
+        isAr
+          ? `تم تحديث الموديل (${savedPiece.code}) بنجاح`
+          : `Updated model (${savedPiece.code})`
+      );
+    } else {
+      setCustomModels((prev) => [savedPiece, ...prev]);
+      setAdminStatusNote(
+        isAr
+          ? `تمت إضافة الموديل (${savedPiece.code}) بنجاح`
+          : `Added new model (${savedPiece.code})`
+      );
+    }
+
+    setSelections((prev) => ({
+      ...prev,
+      [savedPiece.id]: {
+        colorId: savedPiece.defaultColor,
+        size: savedPiece.availableSizes?.includes('M')
+          ? 'M'
+          : savedPiece.availableSizes?.[0] ?? 'M',
+      },
+    }));
+    setBrokenImages((prev) => ({ ...prev, [savedPiece.id]: false }));
+    setEditingPiece(null);
+
+    upsertSingleProductInFirestore(savedPiece).catch(() => {
+      // Keep local persistence immediately even when offline or guest
+    });
+
+    if (savedPiece.category === 'Denim') {
+      setActiveDenimSub(savedPiece.denimSubcategory ?? 'all');
+      setActiveDenimCut(
+        savedPiece.denimSubcategory === 'jeans' && savedPiece.denimCut
+          ? savedPiece.denimCut
+          : 'all'
+      );
+      if (!isUpdate) {
+        setTimeout(() => {
+          document
+            .getElementById('denim-section')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    } else if (savedPiece.category === 'Fabric Trousers' && savedPiece.fabricTrouserType) {
+      setActiveFabricTrouser(savedPiece.fabricTrouserType);
+      if (!isUpdate) {
+        setTimeout(() => {
+          document
+            .getElementById('fabrics-section')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    } else if (savedPiece.category === 'Shirts & Blouses' && savedPiece.topSubcategory) {
+      setActiveTopSubcategory(savedPiece.topSubcategory);
+      if (!isUpdate) {
+        setTimeout(() => {
+          document
+            .getElementById('tops-section')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    } else if (savedPiece.category === 'Coats & Jackets' && savedPiece.coatSubcategory) {
+      setActiveCoatSubcategory(savedPiece.coatSubcategory);
+      if (!isUpdate) {
+        setTimeout(() => {
+          document
+            .getElementById('coats-section')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    } else if (!isUpdate) {
+      setActiveFilter(savedPiece.category);
+    }
+  };
+
+  const handleQuickPriceSave = (piece: CapsulePiece) => {
+    const parsedPrice = Number(quickPriceDraft.trim());
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      setAdminStatusNote(
+        isAr ? 'أدخلي سعراً صحيحاً أكبر من 0' : 'Please enter a valid price > 0'
+      );
+      return;
+    }
+    const normalizedPrice = Math.round(parsedPrice * 100) / 100;
+    const updatedPiece: CapsulePiece = {
+      ...piece,
+      price: normalizedPrice,
+    };
+
+    setEditedModels((prev) => ({
+      ...prev,
+      [piece.id]: updatedPiece,
+    }));
+    setCustomModels((prev) =>
+      prev.map((item) => (item.id === piece.id ? updatedPiece : item))
+    );
+    setQuickPriceId(null);
+    setPendingDeleteId(null);
+    setAdminStatusNote(
+      isAr
+        ? `تم تحديث سعر (${piece.code}) إلى ${formatMoney(normalizedPrice)}`
+        : `Updated price for (${piece.code}) to ${formatMoney(normalizedPrice)}`
+    );
+
+    upsertSingleProductInFirestore(updatedPiece).catch(() => {
+      // Local edit persists immediately when offline or guest
+    });
+  };
+
+  const handleDeletePiece = (pieceId: string) => {
+    const targetPiece = [
+      ...customModels,
+      ...catalogPieces,
+      ...DENIM_CATALOG_PIECES,
+      ...FABRIC_TROUSERS_CATALOG,
+      ...TOPS_BLOUSES_CATALOG,
+      ...COATS_JACKETS_CATALOG,
+      ...CAPSULE_PIECES,
+    ].find((item) => item.id === pieceId);
+
+    setDeletedModelIds((prev) =>
+      prev.includes(pieceId) ? prev : [...prev, pieceId]
+    );
+    setCustomModels((prev) => prev.filter((item) => item.id !== pieceId));
+    setEditedModels((prev) => {
+      if (!(pieceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pieceId];
+      return next;
+    });
+    setBag((prev) => prev.filter((item) => item.pieceId !== pieceId));
+    setWishlist((prev) => prev.filter((id) => id !== pieceId));
+
+    if (quickViewPieceId === pieceId) {
+      setQuickViewPieceId(null);
+      setSizeGuideOpen(false);
+    }
+    if (editingPiece?.id === pieceId) {
+      setAddModelOpen(false);
+      setEditingPiece(null);
+    }
+    setPendingDeleteId(null);
+    setQuickPriceId(null);
+    setAdminStatusNote(
+      isAr
+        ? `تم حذف المنتج (${targetPiece?.code ?? pieceId})`
+        : `Deleted product (${targetPiece?.code ?? pieceId})`
+    );
+
+    deleteProductFromFirestore(pieceId).catch(() => {
+      // Local deletion remains persistent cleanly
+    });
+  };
+
+  const handleRestoreDeletedModels = () => {
+    setDeletedModelIds([]);
+    setPendingDeleteId(null);
+    setAdminStatusNote(
+      isAr ? 'تمت استعادة المنتجات المحذوفة' : 'Restored deleted catalog products'
+    );
+  };
+
+  const renderCardAdminControls = (piece: CapsulePiece) => {
+    if (!adminMode) return null;
+    const isConfirmingDelete = pendingDeleteId === piece.id;
+
+    return (
+      <div
+        className="card-admin-bar"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          className="card-admin-edit-btn"
+          onClick={() => {
+            setPendingDeleteId(null);
+            setQuickPriceId(null);
+            openEditModelModal(piece);
+          }}
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5Z"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>{isAr ? 'تعديل' : 'Edit'}</span>
+        </button>
+
+        <button
+          type="button"
+          className="card-admin-price-btn"
+          onClick={() => {
+            setPendingDeleteId(null);
+            setQuickPriceId(piece.id);
+            setQuickPriceDraft(String(piece.price));
+          }}
+        >
+          <span>{isAr ? 'السعر' : 'Price'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`card-admin-delete-btn${
+            isConfirmingDelete ? ' is-confirming' : ''
+          }`}
+          onClick={() => {
+            if (isConfirmingDelete) {
+              handleDeletePiece(piece.id);
+            } else {
+              setQuickPriceId(null);
+              setPendingDeleteId(piece.id);
+            }
+          }}
+        >
+          <span>
+            {isConfirmingDelete
+              ? isAr
+                ? 'تأكيد؟'
+                : 'Confirm?'
+              : isAr
+                ? 'حذف'
+                : 'Delete'}
+          </span>
+        </button>
+      </div>
+    );
+  };
+
+  const renderCardPriceBlock = (piece: CapsulePiece) => {
+    if (adminMode && quickPriceId === piece.id) {
+      return (
+        <form
+          className="admin-inline-price-form"
+          onClick={(e) => e.stopPropagation()}
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleQuickPriceSave(piece);
+          }}
+        >
+          <input
+            type="number"
+            min="1"
+            step="0.01"
+            className="admin-inline-price-input"
+            value={quickPriceDraft}
+            aria-label={isAr ? `تعديل سعر ${piece.arabicName}` : `Edit price for ${piece.name}`}
+            autoFocus
+            onChange={(e) => setQuickPriceDraft(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="admin-inline-price-save"
+            aria-label={isAr ? 'حفظ السعر' : 'Save price'}
+          >
+            ✓
+          </button>
+          <button
+            type="button"
+            className="admin-inline-price-cancel"
+            aria-label={isAr ? 'إلغاء' : 'Cancel'}
+            onClick={() => setQuickPriceId(null)}
+          >
+            ✕
+          </button>
+        </form>
+      );
+    }
+
+    if (adminMode) {
+      return (
+        <button
+          type="button"
+          className="gallery-price-admin-btn tabular-nums"
+          title={isAr ? 'اضغطي لتعديل السعر مباشرة' : 'Click to edit price directly'}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPendingDeleteId(null);
+            setQuickPriceId(piece.id);
+            setQuickPriceDraft(String(piece.price));
+          }}
+        >
+          <span>{formatMoney(piece.price)}</span>
+        </button>
+      );
+    }
+
+    return <span className="gallery-price tabular-nums">{formatMoney(piece.price)}</span>;
+  };
+
+  const closeAllNavigationMenus = () => {
+    setSeasonsDropdownOpen(false);
+    setDenimDropdownOpen(false);
+    setFabricsDropdownOpen(false);
+    setTopsDropdownOpen(false);
+    setCoatsDropdownOpen(false);
+    setMobileNavOpen(false);
+    setMobileSeasonsOpen(false);
+    setMobileDenimOpen(false);
+    setMobileFabricsOpen(false);
+    setMobileTopsOpen(false);
+    setMobileCoatsOpen(false);
+  };
+
+  const navigateToSeason = (seasonId: 'all' | SeasonId) => {
+    setSeasonFilter(seasonId);
+    setOccasionFilter('all');
+    setActiveFilter('All');
+    closeAllNavigationMenus();
+    document
+      .getElementById('collection')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const navigateToOccasion = (occasionId: 'all' | OccasionId) => {
+    setOccasionFilter(occasionId);
+    setActiveFilter('All');
+    closeAllNavigationMenus();
+    document
+      .getElementById('collection')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const navigateToDenim = (
+    sub: 'all' | DenimSubcategory,
+    cut: 'all' | DenimCutId = 'all'
+  ) => {
+    setActiveDenimSub(sub);
+    setActiveDenimCut(cut);
+    closeAllNavigationMenus();
+    document
+      .getElementById('denim-section')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const navigateToFabric = (fabricId: 'all' | FabricTrouserType) => {
+    setActiveFabricTrouser(fabricId);
+    closeAllNavigationMenus();
+    document
+      .getElementById('fabrics-section')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const navigateToTop = (topSubId: 'all' | TopsSubcategory) => {
+    setActiveTopSubcategory(topSubId);
+    closeAllNavigationMenus();
+    document
+      .getElementById('tops-section')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const navigateToCoat = (coatSubId: 'all' | CoatSubcategory) => {
+    setActiveCoatSubcategory(coatSubId);
+    closeAllNavigationMenus();
+    document
+      .getElementById('coats-section')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const deletedIdSet = useMemo(() => new Set(deletedModelIds), [deletedModelIds]);
+
+  const storeCollectionPieces = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: CapsulePiece[] = [];
+    for (const raw of [...customModels, ...catalogPieces]) {
+      const p = editedModels[raw.id] ?? raw;
+      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
+        seen.add(p.id);
+        combined.push(p);
+      }
+    }
+    return combined;
+  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+
+  const denimCatalogCombined = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: CapsulePiece[] = [];
+    for (const raw of [
+      ...customModels.filter((item) => item.category === 'Denim'),
+      ...catalogPieces.filter((item) => item.category === 'Denim'),
+      ...DENIM_CATALOG_PIECES,
+    ]) {
+      const p = editedModels[raw.id] ?? raw;
+      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
+        seen.add(p.id);
+        combined.push(p);
+      }
+    }
+    return combined;
+  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+
+  const fabricsCatalogCombined = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: CapsulePiece[] = [];
+    for (const raw of [
+      ...customModels.filter(
+        (item) => item.category === 'Fabric Trousers' || Boolean(item.fabricTrouserType)
+      ),
+      ...catalogPieces.filter(
+        (item) => item.category === 'Fabric Trousers' || Boolean(item.fabricTrouserType)
+      ),
+      ...FABRIC_TROUSERS_CATALOG,
+    ]) {
+      const p = editedModels[raw.id] ?? raw;
+      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
+        seen.add(p.id);
+        combined.push(p);
+      }
+    }
+    return combined;
+  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+
+  const topsCatalogCombined = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: CapsulePiece[] = [];
+    for (const raw of [
+      ...customModels.filter(
+        (item) => item.category === 'Shirts & Blouses' || Boolean(item.topSubcategory)
+      ),
+      ...catalogPieces.filter(
+        (item) => item.category === 'Shirts & Blouses' || Boolean(item.topSubcategory)
+      ),
+      ...TOPS_BLOUSES_CATALOG,
+    ]) {
+      const p = editedModels[raw.id] ?? raw;
+      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
+        seen.add(p.id);
+        combined.push(p);
+      }
+    }
+    return combined;
+  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+
+  const coatsCatalogCombined = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: CapsulePiece[] = [];
+    for (const raw of [
+      ...customModels.filter(
+        (item) => item.category === 'Coats & Jackets' || Boolean(item.coatSubcategory)
+      ),
+      ...catalogPieces.filter(
+        (item) => item.category === 'Coats & Jackets' || Boolean(item.coatSubcategory)
+      ),
+      ...COATS_JACKETS_CATALOG,
+    ]) {
+      const p = editedModels[raw.id] ?? raw;
+      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
+        seen.add(p.id);
+        combined.push(p);
+      }
+    }
+    return combined;
+  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+
+  const allPiecesForLookup = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: CapsulePiece[] = [];
+    for (const raw of [
+      ...customModels,
+      ...catalogPieces,
+      ...DENIM_CATALOG_PIECES,
+      ...FABRIC_TROUSERS_CATALOG,
+      ...TOPS_BLOUSES_CATALOG,
+      ...COATS_JACKETS_CATALOG,
+      ...CAPSULE_PIECES,
+    ]) {
+      const p = editedModels[raw.id] ?? raw;
+      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
+        seen.add(p.id);
+        combined.push(p);
+      }
+    }
+    return combined;
+  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedModelCode = params.get('model');
+    const sharedStory = params.get('story');
+    if (sharedStory) {
+      setFocusedStoryId(sharedStory);
+      setTimeout(() => {
+        document
+          .getElementById(sharedStory)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 240);
+    } else if (sharedModelCode) {
+      const matched = allPiecesForLookup.find(
+        (p) => p.code.toLowerCase() === sharedModelCode.toLowerCase()
+      );
+      if (matched) {
+        setQuickViewPieceId(matched.id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const coatsFilteredPieces = useMemo(() => {
+    return coatsCatalogCombined.filter((piece) => {
+      if (
+        activeCoatSubcategory !== 'all' &&
+        piece.coatSubcategory !== activeCoatSubcategory
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeCoatSubcategory, coatsCatalogCombined]);
+
+  const topsFilteredPieces = useMemo(() => {
+    return topsCatalogCombined.filter((piece) => {
+      if (
+        activeTopSubcategory !== 'all' &&
+        piece.topSubcategory !== activeTopSubcategory
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeTopSubcategory, topsCatalogCombined]);
+
+  const denimFilteredPieces = useMemo(() => {
+    return denimCatalogCombined.filter((piece) => {
+      if (
+        activeDenimSub !== 'all' &&
+        piece.denimSubcategory !== activeDenimSub
+      ) {
+        return false;
+      }
+      if (activeDenimCut !== 'all' && piece.denimCut !== activeDenimCut) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeDenimCut, activeDenimSub, denimCatalogCombined]);
+
+  const fabricsFilteredPieces = useMemo(() => {
+    return fabricsCatalogCombined.filter((piece) => {
+      if (
+        activeFabricTrouser !== 'all' &&
+        piece.fabricTrouserType !== activeFabricTrouser
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeFabricTrouser, fabricsCatalogCombined]);
 
   const updatePieceSelection = (
     pieceId: string,
     patch: Partial<PieceSelection>
   ) => {
-    setSelections((prev) => ({
-      ...prev,
-      [pieceId]: { ...prev[pieceId], ...patch },
-    }));
+    setSelections((prev) => {
+      const fallbackPiece = allPiecesForLookup.find((p) => p.id === pieceId);
+      const current = prev[pieceId] ?? {
+        colorId: fallbackPiece?.defaultColor ?? 'pastel-lavender',
+        size: 'M' as SizeLabel,
+      };
+      return {
+        ...prev,
+        [pieceId]: { ...current, ...patch },
+      };
+    });
   };
 
   const addItemsToBag = (itemsToAdd: { pieceId: string; colorId: ColorId; size: SizeLabel }[]) => {
@@ -236,18 +1436,26 @@ export default function App() {
   };
 
   const handleAddFromQuickView = (pieceId: string) => {
-    const cfg = selections[pieceId];
+    const piece = allPiecesForLookup.find((p) => p.id === pieceId);
+    const cfg = selections[pieceId] ?? {
+      colorId: piece?.defaultColor ?? 'pastel-lavender',
+      size: 'M' as SizeLabel,
+    };
     setQuickViewPieceId(null);
+    setSizeGuideOpen(false);
     addItemsToBag([{ pieceId, colorId: cfg.colorId, size: cfg.size }]);
   };
 
   const handleAddCompleteCapsule = () => {
     addItemsToBag(
-      CAPSULE_PIECES.map((piece) => ({
-        pieceId: piece.id,
-        colorId: selections[piece.id].colorId,
-        size: selections[piece.id].size,
-      }))
+      catalogPieces.map((piece) => {
+        const cfg = getPieceSelection(piece);
+        return {
+          pieceId: piece.id,
+          colorId: cfg.colorId,
+          size: cfg.size,
+        };
+      })
     );
   };
 
@@ -272,17 +1480,130 @@ export default function App() {
     setBag((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  // Filtered capsule pieces for 3-column gallery
+  const activeDesignerFilter = useMemo(
+    () =>
+      designerFilterId
+        ? designers.find((d) => d.id === designerFilterId) ?? null
+        : null,
+    [designerFilterId, designers]
+  );
+
+  // Filtered & sorted capsule pieces for 3-column gallery
+  const hasActiveFilters =
+    activeFilter !== 'All' ||
+    seasonFilter !== 'all' ||
+    occasionFilter !== 'all' ||
+    designerFilterId !== null ||
+    priceSort !== 'featured' ||
+    colorFilter !== 'all' ||
+    fabricFilter !== 'all' ||
+    showWishlistOnly;
+
+  const isSmartCrossCatalogActive =
+    activeFilter === 'All' &&
+    (seasonFilter !== 'all' ||
+      occasionFilter !== 'all' ||
+      designerFilterId !== null);
+
+  const sourceCatalogCount = isSmartCrossCatalogActive
+    ? allPiecesForLookup.length
+    : storeCollectionPieces.length;
+
   const visiblePieces = useMemo(() => {
-    if (activeFilter === 'All') return CAPSULE_PIECES;
-    return CAPSULE_PIECES.filter((p) => p.category === activeFilter);
-  }, [activeFilter]);
+    const sourceList =
+      activeFilter === 'Denim'
+        ? denimCatalogCombined
+        : activeFilter === 'Fabric Trousers'
+          ? fabricsCatalogCombined
+          : activeFilter === 'Shirts & Blouses'
+            ? topsCatalogCombined
+            : activeFilter === 'Coats & Jackets'
+              ? coatsCatalogCombined
+              : isSmartCrossCatalogActive
+                ? allPiecesForLookup
+                : storeCollectionPieces;
+
+    const filtered = sourceList.filter((piece) => {
+      if (activeFilter !== 'All' && piece.category !== activeFilter) {
+        return false;
+      }
+      if (activeDesignerFilter) {
+        const pieceSku = normalizeSkuCode(piece.code);
+        const matchesDesigner = activeDesignerFilter.linkedCodes.some(
+          (code) => normalizeSkuCode(code) === pieceSku
+        );
+        if (!matchesDesigner) {
+          return false;
+        }
+      }
+      if (
+        seasonFilter !== 'all' &&
+        !getPieceSeasonTags(piece).includes(seasonFilter)
+      ) {
+        return false;
+      }
+      if (
+        occasionFilter !== 'all' &&
+        !getPieceOccasionTags(piece).includes(occasionFilter)
+      ) {
+        return false;
+      }
+      if (fabricFilter !== 'all' && piece.fabricType !== fabricFilter) {
+        return false;
+      }
+      if (
+        colorFilter !== 'all' &&
+        !piece.availableColors.includes(colorFilter)
+      ) {
+        return false;
+      }
+      if (showWishlistOnly && !wishlist.includes(piece.id)) {
+        return false;
+      }
+      return true;
+    });
+
+    if (priceSort === 'price-asc') {
+      return [...filtered].sort((a, b) => a.price - b.price);
+    }
+    if (priceSort === 'price-desc') {
+      return [...filtered].sort((a, b) => b.price - a.price);
+    }
+    return filtered;
+  }, [
+    activeDesignerFilter,
+    activeFilter,
+    allPiecesForLookup,
+    coatsCatalogCombined,
+    colorFilter,
+    denimCatalogCombined,
+    fabricFilter,
+    fabricsCatalogCombined,
+    isSmartCrossCatalogActive,
+    occasionFilter,
+    priceSort,
+    seasonFilter,
+    showWishlistOnly,
+    storeCollectionPieces,
+    topsCatalogCombined,
+    wishlist,
+  ]);
+
+  const availableFilterColors = useMemo(() => {
+    const present = new Set<ColorId>();
+    for (const piece of allPiecesForLookup) {
+      for (const cid of piece.availableColors) {
+        present.add(cid);
+      }
+    }
+    return HOUSE_COLORS.filter((c) => present.has(c.id));
+  }, [allPiecesForLookup]);
 
   // Bag totals & automatic bundle + free shipping math
   const bagSummary = useMemo(() => {
     const totalQty = bag.reduce((sum, item) => sum + item.qty, 0);
     const subtotal = bag.reduce((sum, item) => {
-      const piece = CAPSULE_PIECES.find((p) => p.id === item.pieceId);
+      const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
       return sum + (piece?.price ?? 0) * item.qty;
     }, 0);
 
@@ -310,14 +1631,14 @@ export default function App() {
       finalTotal,
       amountToFreeShipping,
     };
-  }, [bag]);
+  }, [allPiecesForLookup, bag]);
 
   const whatsappOrderMessage = useMemo(() => {
     if (bag.length === 0) return '';
 
     const itemLinesEn = bag
       .map((item) => {
-        const piece = CAPSULE_PIECES.find((p) => p.id === item.pieceId);
+        const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
         if (!piece) return '';
         const color = COLOR_MAP[item.colorId];
         const lineTotal = piece.price * item.qty;
@@ -328,7 +1649,7 @@ export default function App() {
 
     const itemLinesAr = bag
       .map((item) => {
-        const piece = CAPSULE_PIECES.find((p) => p.id === item.pieceId);
+        const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
         if (!piece) return '';
         const color = COLOR_MAP[item.colorId];
         const lineTotal = piece.price * item.qty;
@@ -381,7 +1702,7 @@ export default function App() {
       shippingLineAr,
       `الإجمالي النهائي: ${formatMoney(bagSummary.finalTotal)}`,
     ].join('\n');
-  }, [bag, bagSummary]);
+  }, [allPiecesForLookup, bag, bagSummary]);
 
   const whatsappHref = useMemo(() => {
     return `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(whatsappOrderMessage)}`;
@@ -390,14 +1711,55 @@ export default function App() {
   const handleWhatsAppOrder = () => {
     if (bag.length === 0) return;
     setCopiedMessage(false);
+    const orderNumber = `LF-${Math.floor(4100 + Math.random() * 800)}`;
+    const snapshotItems = bag
+      .map((item) => {
+        const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
+        if (!piece) return null;
+        return {
+          pieceId: piece.id,
+          pieceName: piece.name,
+          arabicPieceName: piece.arabicName,
+          colorId: item.colorId,
+          size: item.size,
+          qty: item.qty,
+          unitPrice: piece.price,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
     setOrderReceipt({
-      orderNumber: `LF-${Math.floor(4100 + Math.random() * 800)}`,
+      orderNumber,
       itemCount: bagSummary.totalQty,
       totalPaid: bagSummary.finalTotal,
       savedAmount: bagSummary.discountAmount,
       whatsappHref,
       messageText: whatsappOrderMessage,
+      savedToFirebase: false,
     });
+
+    if (firebaseUser?.uid && firebaseUser.emailVerified && snapshotItems.length > 0) {
+      saveOrderToFirestore({
+        orderNumber,
+        itemCount: bagSummary.totalQty,
+        subtotal: bagSummary.subtotal,
+        discountAmount: bagSummary.discountAmount,
+        shippingCost: bagSummary.shippingCost,
+        finalTotal: bagSummary.finalTotal,
+        whatsappSummary: whatsappOrderMessage,
+        items: snapshotItems,
+      })
+        .then((savedId) => {
+          if (!savedId) return;
+          setOrderReceipt((prev) =>
+            prev && prev.orderNumber === orderNumber
+              ? { ...prev, savedToFirebase: true }
+              : prev
+          );
+        })
+        .catch(() => {});
+    }
+
     setBag([]);
   };
 
@@ -411,44 +1773,591 @@ export default function App() {
   };
 
   const quickViewPiece = useMemo(
-    () => CAPSULE_PIECES.find((p) => p.id === quickViewPieceId) ?? null,
-    [quickViewPieceId]
+    () => allPiecesForLookup.find((p) => p.id === quickViewPieceId) ?? null,
+    [allPiecesForLookup, quickViewPieceId]
   );
 
-  const fullCapsuleBaseTotal = CAPSULE_PIECES.reduce(
+  const fullCapsuleBaseTotal = catalogPieces.reduce(
     (sum, p) => sum + p.price,
     0
   );
   const fullCapsuleDiscountedTotal = Math.round(fullCapsuleBaseTotal * 0.8);
   const bundleProgressPct = Math.min(100, (bagSummary.totalQty / 4) * 100);
 
+  const buildPieceWhatsappHref = (
+    piece: CapsulePiece,
+    sel: PieceSelection
+  ): string => {
+    const color = COLOR_MAP[sel.colorId] ?? COLOR_MAP[piece.defaultColor];
+    const message = isAr
+      ? [
+          'مرحباً بوتيك لافندر فيلدز (Lavender Fields)، أود طلب الموديل التالي:',
+          `• كود الموديل (SKU): ${piece.code}`,
+          `• اسم الموديل: ${piece.arabicName}`,
+          `• اللون المختار: ${color?.arabicName ?? color?.name ?? ''}`,
+          `• المقاس المختار: ${sel.size}`,
+          `• السعر: ${formatMoney(piece.price)}`,
+        ].join('\n')
+      : [
+          'Hello Lavender Fields Boutique, I would like to order:',
+          `• SKU: ${piece.code}`,
+          `• Model: ${piece.name}`,
+          `• Selected Color: ${color?.name ?? ''}`,
+          `• Selected Size: ${sel.size}`,
+          `• Price: ${formatMoney(piece.price)}`,
+        ].join('\n');
+    return `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(message)}`;
+  };
+
+  const directWhatsappInquiryHref = useMemo(() => {
+    const text = isAr
+      ? 'مرحباً بوتيك لافندر فيلدز (Lavender Fields)، أرغب بالاستفسار عن التشكيلة الشتوية.'
+      : 'Hello Lavender Fields Boutique, I would like to inquire about the Winter Collection.';
+    return `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(text)}`;
+  }, [isAr]);
+
+  const pieceWord = (count: number) =>
+    isAr
+      ? count === 1
+        ? 'قطعة'
+        : count >= 2 && count <= 10
+          ? 'قطع'
+          : 'قطعة'
+      : count === 1
+        ? 'piece'
+        : 'pieces';
+
   return (
     <>
       {/* TOP BAR CONTRACT: 3 Zones */}
       <header className="site-header">
         <div className="container header-inner">
-          <a href="#hero" className="brand-wordmark">
-            LAVENDER FIELDS
+          <a href="#hero" className="brand-lockup">
+            <span className="lf-monogram" aria-hidden="true">
+              LF
+            </span>
+            <span className="brand-wordmark">
+              {isAr ? 'لافندر فيلدز' : 'LAVENDER FIELDS'}
+            </span>
           </a>
 
-          <nav className="header-nav" aria-label="Primary navigation">
-            <a href="#lookbook" className="nav-link">
-              Lookbook
+          <nav
+            className="header-nav"
+            aria-label={isAr ? 'القائمة الرئيسية' : 'Primary navigation'}
+          >
+            <a href="#hero" className="nav-link">
+              {isAr ? 'الرئيسية' : 'Home'}
             </a>
             <a href="#collection" className="nav-link">
-              Collection
+              {isAr ? 'التشكيلة الشتوية' : 'Winter Collection'}
             </a>
-            <a href="#bundle-offer" className="nav-link">
-              Bundle Offer
+
+            <div
+              ref={seasonsDropdownRef}
+              className="nav-dropdown-wrap"
+              onMouseEnter={() => setSeasonsDropdownOpen(true)}
+              onMouseLeave={() => setSeasonsDropdownOpen(false)}
+            >
+              <button
+                type="button"
+                className={`nav-link nav-dropdown-trigger${seasonsDropdownOpen ? ' is-open' : ''}`}
+                aria-expanded={seasonsDropdownOpen}
+                aria-haspopup="true"
+                onClick={() => setSeasonsDropdownOpen((prev) => !prev)}
+              >
+                <span>{isAr ? 'المواسم والمناسبات' : 'Seasons & Occasions'}</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+
+              {seasonsDropdownOpen && (
+                <div
+                  className="nav-dropdown-panel is-seasons"
+                  role="menu"
+                  aria-label={
+                    isAr
+                      ? 'المواسم الأربعة والمناسبات الخاصة'
+                      : 'Seasons and Occasions navigation'
+                  }
+                >
+                  <div className="nav-seasons-grid">
+                    <div className="nav-seasons-col">
+                      <span className="nav-seasons-heading">
+                        {isAr ? 'أولاً: المواسم الأربعة' : 'Four Seasons'}
+                      </span>
+                      <div className="nav-season-list">
+                        {SEASON_OPTIONS.map((seasonItem) => (
+                          <button
+                            key={seasonItem.id}
+                            type="button"
+                            className={`nav-season-btn${
+                              seasonItem.isActiveNow ? ' is-featured-now' : ''
+                            }`}
+                            onClick={() => navigateToSeason(seasonItem.id)}
+                          >
+                            <div className="nav-season-title-row">
+                              <strong>
+                                {isAr ? seasonItem.ar : seasonItem.en}
+                              </strong>
+                              {seasonItem.isActiveNow && (
+                                <span className="nav-season-status">
+                                  {isAr
+                                    ? seasonItem.arBadge
+                                    : seasonItem.enBadge}
+                                </span>
+                              )}
+                            </div>
+                            <span className="nav-season-desc">
+                              {isAr
+                                ? seasonItem.arSubtitle
+                                : seasonItem.enSubtitle}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nav-seasons-col is-occasions">
+                      <div>
+                        <span className="nav-seasons-heading">
+                          {isAr ? 'ثانياً: المناسبات الخاصة' : 'Special Occasions'}
+                        </span>
+                        <div className="nav-season-list" style={{ marginTop: 10 }}>
+                          {OCCASION_OPTIONS.map((occ) => (
+                            <button
+                              key={occ.id}
+                              type="button"
+                              className="nav-season-btn"
+                              onClick={() => navigateToOccasion(occ.id)}
+                            >
+                              <div className="nav-season-title-row">
+                                <strong>{isAr ? occ.ar : occ.en}</strong>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="nav-dropdown-all-btn"
+                        onClick={() => navigateToSeason('winter')}
+                      >
+                        {isAr
+                          ? 'تسوّقي تشكيلة الشتاء النشطة الآن'
+                          : 'Shop Active Winter Collection'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              ref={denimDropdownRef}
+              className="nav-dropdown-wrap"
+              onMouseEnter={() => setDenimDropdownOpen(true)}
+              onMouseLeave={() => setDenimDropdownOpen(false)}
+            >
+              <button
+                type="button"
+                className={`nav-link nav-dropdown-trigger${denimDropdownOpen ? ' is-open' : ''}`}
+                aria-expanded={denimDropdownOpen}
+                aria-haspopup="true"
+                onClick={() => setDenimDropdownOpen((prev) => !prev)}
+              >
+                <span>{isAr ? 'الجينز' : 'Denim'}</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+
+              {denimDropdownOpen && (
+                <div
+                  className="nav-dropdown-panel"
+                  role="menu"
+                  aria-label={isAr ? 'أقسام الجينز' : 'Denim sub-sections'}
+                >
+                  <div className="nav-dropdown-cols">
+                    <div className="nav-dropdown-col">
+                      <button
+                        type="button"
+                        className="nav-dropdown-sublink"
+                        onClick={() => navigateToDenim('jeans', 'all')}
+                      >
+                        <strong>{DENIM_SUBCATEGORY_LABELS.jeans[lang]}</strong>
+                        <span>
+                          {isAr ? '10 قصّات مودرن متوفرة' : '10 signature cuts'}
+                        </span>
+                      </button>
+
+                      <div className="nav-cuts-grid">
+                        {DENIM_CUTS.map((cut) => (
+                          <button
+                            key={cut.id}
+                            type="button"
+                            className="nav-cut-btn"
+                            onClick={() => navigateToDenim('jeans', cut.id)}
+                          >
+                            {isAr ? cut.ar : cut.en}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nav-dropdown-col is-narrow">
+                      <button
+                        type="button"
+                        className="nav-dropdown-sublink"
+                        onClick={() => navigateToDenim('denim-skirts', 'all')}
+                      >
+                        <strong>
+                          {DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]}
+                        </strong>
+                        <span>
+                          {isAr
+                            ? 'تنانير ميدي وماكسي كلوش'
+                            : 'Midi & flared maxi skirts'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="nav-dropdown-all-btn"
+                        onClick={() => navigateToDenim('all', 'all')}
+                      >
+                        {isAr ? 'عرض جميع موديلات الجينز' : 'View All Denim Pieces'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              ref={fabricsDropdownRef}
+              className="nav-dropdown-wrap"
+              onMouseEnter={() => setFabricsDropdownOpen(true)}
+              onMouseLeave={() => setFabricsDropdownOpen(false)}
+            >
+              <button
+                type="button"
+                className={`nav-link nav-dropdown-trigger${fabricsDropdownOpen ? ' is-open' : ''}`}
+                aria-expanded={fabricsDropdownOpen}
+                aria-haspopup="true"
+                onClick={() => setFabricsDropdownOpen((prev) => !prev)}
+              >
+                <span>{isAr ? 'الأقمشة' : 'Fabrics'}</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+
+              {fabricsDropdownOpen && (
+                <div
+                  className="nav-dropdown-panel is-fabrics"
+                  role="menu"
+                  aria-label={
+                    isAr
+                      ? 'بناطيل حسب نوع القماش'
+                      : 'Trousers by Fabric subsections'
+                  }
+                >
+                  <div className="nav-fabrics-panel-inner">
+                    <button
+                      type="button"
+                      className="nav-dropdown-sublink"
+                      onClick={() => navigateToFabric('all')}
+                    >
+                      <strong>
+                        {isAr
+                          ? 'بناطيل حسب نوع القماش'
+                          : 'Trousers by Fabric'}
+                      </strong>
+                      <span>
+                        {isAr
+                          ? '10 أقمشة شتوية فاخرة معتمدة عالمياً'
+                          : '10 signature winter trouser fabrics'}
+                      </span>
+                    </button>
+
+                    <div className="nav-cuts-grid">
+                      {FABRIC_TROUSER_TYPES.map((fab) => (
+                        <button
+                          key={fab.id}
+                          type="button"
+                          className="nav-cut-btn"
+                          onClick={() => navigateToFabric(fab.id)}
+                          title={isAr ? fab.arDesc : fab.enDesc}
+                        >
+                          {isAr ? fab.ar : `${fab.en} (${fab.ar.split(' (')[0]})`}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="nav-dropdown-all-btn"
+                      onClick={() => navigateToFabric('all')}
+                    >
+                      {isAr
+                        ? 'عرض جميع بناطيل الأقمشة الشتوية'
+                        : 'View All Fabric Trousers'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              ref={topsDropdownRef}
+              className="nav-dropdown-wrap"
+              onMouseEnter={() => setTopsDropdownOpen(true)}
+              onMouseLeave={() => setTopsDropdownOpen(false)}
+            >
+              <button
+                type="button"
+                className={`nav-link nav-dropdown-trigger${topsDropdownOpen ? ' is-open' : ''}`}
+                aria-expanded={topsDropdownOpen}
+                aria-haspopup="true"
+                onClick={() => setTopsDropdownOpen((prev) => !prev)}
+              >
+                <span>{isAr ? 'البلوز والكنزات' : 'Tops & Blouses'}</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+
+              {topsDropdownOpen && (
+                <div
+                  className="nav-dropdown-panel is-tops"
+                  role="menu"
+                  aria-label={
+                    isAr
+                      ? 'أقسام البلوز والكنزات العشرة'
+                      : 'Tops & Blouses subcategories'
+                  }
+                >
+                  <div className="nav-fabrics-panel-inner">
+                    <button
+                      type="button"
+                      className="nav-dropdown-sublink"
+                      onClick={() => navigateToTop('all')}
+                    >
+                      <strong>
+                        {isAr ? 'البلوز والكنزات' : 'Tops & Blouses'}
+                      </strong>
+                      <span>
+                        {isAr
+                          ? '10 تصنيفات شتوية عالمية من الكنزات والبلوزات'
+                          : '10 curated knitwear, shirts & satin evening styles'}
+                      </span>
+                    </button>
+
+                    <div className="nav-cuts-grid">
+                      {TOPS_SUBCATEGORIES.map((sub) => (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          className="nav-cut-btn"
+                          onClick={() => navigateToTop(sub.id)}
+                          title={isAr ? sub.arDesc : sub.enDesc}
+                        >
+                          {isAr ? sub.ar : `${sub.en} (${sub.ar.split(' (')[0]})`}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="nav-dropdown-all-btn"
+                      onClick={() => navigateToTop('all')}
+                    >
+                      {isAr
+                        ? 'عرض جميع البلوز والكنزات الشتوية'
+                        : 'View All Tops & Blouses'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              ref={coatsDropdownRef}
+              className="nav-dropdown-wrap"
+              onMouseEnter={() => setCoatsDropdownOpen(true)}
+              onMouseLeave={() => setCoatsDropdownOpen(false)}
+            >
+              <button
+                type="button"
+                className={`nav-link nav-dropdown-trigger${coatsDropdownOpen ? ' is-open' : ''}`}
+                aria-expanded={coatsDropdownOpen}
+                aria-haspopup="true"
+                onClick={() => setCoatsDropdownOpen((prev) => !prev)}
+              >
+                <span>{isAr ? 'المعاطف والجاكيتات' : 'Coats & Jackets'}</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+
+              {coatsDropdownOpen && (
+                <div
+                  className="nav-dropdown-panel is-coats"
+                  role="menu"
+                  aria-label={
+                    isAr
+                      ? 'أقسام المعاطف والجاكيتات العشرة'
+                      : 'Coats & Jackets subcategories'
+                  }
+                >
+                  <div className="nav-fabrics-panel-inner">
+                    <button
+                      type="button"
+                      className="nav-dropdown-sublink"
+                      onClick={() => navigateToCoat('all')}
+                    >
+                      <strong>
+                        {isAr ? 'المعاطف والجاكيتات' : 'Coats & Jackets'}
+                      </strong>
+                      <span>
+                        {isAr
+                          ? '10 تصنيفات شتوية عالمية من المعاطف والجاكيتات'
+                          : '10 signature wool overcoats, trenches, blazers & puffers'}
+                      </span>
+                    </button>
+
+                    <div className="nav-cuts-grid">
+                      {COAT_SUBCATEGORIES.map((sub) => (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          className="nav-cut-btn"
+                          onClick={() => navigateToCoat(sub.id)}
+                          title={isAr ? sub.arDesc : sub.enDesc}
+                        >
+                          {isAr ? sub.ar : `${sub.en} (${sub.ar.split(' (')[0]})`}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="nav-dropdown-all-btn"
+                      onClick={() => navigateToCoat('all')}
+                    >
+                      {isAr
+                        ? 'عرض جميع المعاطف والجاكيتات الشتوية'
+                        : 'View All Coats & Jackets'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <a href="#designers-atelier" className="nav-link">
+              {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
+            </a>
+            <a href="#boutique-story" className="nav-link">
+              {isAr ? 'قصة البوتيك' : 'Boutique Story'}
+            </a>
+            <a href="#contact" className="nav-link">
+              {isAr ? 'تواصل معنا' : 'Contact Us'}
             </a>
           </nav>
 
           <div className="header-actions">
             <button
               type="button"
+              className="lang-toggle-btn"
+              onClick={() => setLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
+              aria-label={
+                isAr
+                  ? 'تبديل اللغة إلى الإنجليزية'
+                  : 'Switch language to Arabic'
+              }
+            >
+              <span className={`lang-toggle-option${isAr ? ' is-active' : ''}`}>
+                عربي
+              </span>
+              <span className="lang-toggle-sep" aria-hidden="true">
+                /
+              </span>
+              <span className={`lang-toggle-option${!isAr ? ' is-active' : ''}`}>
+                English
+              </span>
+            </button>
+
+            <button
+              type="button"
               className="bag-cta-btn"
               onClick={() => setDrawerOpen(true)}
-              aria-label={`Open shopping bag, ${bagSummary.totalQty} items`}
+              aria-label={
+                isAr
+                  ? `فتح حقيبة التسوق، ${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)}`
+                  : `Open shopping bag, ${bagSummary.totalQty} items`
+              }
             >
               <svg
                 width="16"
@@ -470,17 +2379,304 @@ export default function App() {
                   strokeLinecap="round"
                 />
               </svg>
-              <span>Bag</span>
+              <span>{isAr ? 'الحقيبة' : 'Bag'}</span>
               <span className="bag-cta-count tabular-nums">
                 ({bagSummary.totalQty})
               </span>
+            </button>
+
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-expanded={mobileNavOpen}
+              aria-label={isAr ? 'فتح قائمة التنقل' : 'Toggle navigation menu'}
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d={mobileNavOpen ? 'M18 6L6 18M6 6l12 12' : 'M4 7h16M4 12h16M4 17h16'}
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+              </svg>
             </button>
           </div>
         </div>
       </header>
 
+      {mobileNavOpen && (
+        <nav
+          className="mobile-nav-drawer"
+          aria-label={isAr ? 'التنقل السريع' : 'Mobile navigation'}
+        >
+          <a
+            href="#hero"
+            className="nav-link"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            {isAr ? 'الرئيسية' : 'Home'}
+          </a>
+          <a
+            href="#collection"
+            className="nav-link"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            {isAr ? 'التشكيلة الشتوية' : 'Winter Collection'}
+          </a>
+
+          <div className="mobile-nav-denim-group">
+            <button
+              type="button"
+              className="mobile-denim-toggle"
+              aria-expanded={mobileSeasonsOpen}
+              onClick={() => setMobileSeasonsOpen((prev) => !prev)}
+            >
+              <span>
+                {isAr
+                  ? 'المواسم والمناسبات (Seasons & Occasions)'
+                  : 'Seasons & Occasions (المواسم والمناسبات)'}
+              </span>
+              <span>{mobileSeasonsOpen ? '−' : '+'}</span>
+            </button>
+
+            {mobileSeasonsOpen && (
+              <div className="mobile-nav-submenu">
+                <span className="mobile-subhead-btn">
+                  {isAr ? 'المواسم الأربعة' : 'Four Seasons'}
+                </span>
+                <div className="mobile-cuts-wrap">
+                  {SEASON_OPTIONS.map((seasonItem) => (
+                    <button
+                      key={seasonItem.id}
+                      type="button"
+                      className="nav-cut-btn"
+                      onClick={() => navigateToSeason(seasonItem.id)}
+                    >
+                      {isAr
+                        ? seasonItem.ar
+                        : seasonItem.isActiveNow
+                          ? `${seasonItem.en} · Active`
+                          : seasonItem.en}
+                    </button>
+                  ))}
+                </div>
+                <span className="mobile-subhead-btn">
+                  {isAr ? 'المناسبات الخاصة' : 'Special Occasions'}
+                </span>
+                <div className="mobile-cuts-wrap">
+                  {OCCASION_OPTIONS.map((occ) => (
+                    <button
+                      key={occ.id}
+                      type="button"
+                      className="nav-cut-btn"
+                      onClick={() => navigateToOccasion(occ.id)}
+                    >
+                      {isAr ? occ.arShort : occ.enShort}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mobile-nav-denim-group">
+            <button
+              type="button"
+              className="mobile-denim-toggle"
+              aria-expanded={mobileDenimOpen}
+              onClick={() => setMobileDenimOpen((prev) => !prev)}
+            >
+              <span>{isAr ? 'الجينز (Denim)' : 'Denim (الجينز)'}</span>
+              <span>{mobileDenimOpen ? '−' : '+'}</span>
+            </button>
+
+            {mobileDenimOpen && (
+              <div className="mobile-nav-submenu">
+                <button
+                  type="button"
+                  className="mobile-subhead-btn"
+                  onClick={() => navigateToDenim('jeans', 'all')}
+                >
+                  {DENIM_SUBCATEGORY_LABELS.jeans[lang]}
+                </button>
+                <div className="mobile-cuts-wrap">
+                  {DENIM_CUTS.map((cut) => (
+                    <button
+                      key={cut.id}
+                      type="button"
+                      className="nav-cut-btn"
+                      onClick={() => navigateToDenim('jeans', cut.id)}
+                    >
+                      {isAr ? cut.ar : cut.en}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="mobile-subhead-btn"
+                  onClick={() => navigateToDenim('denim-skirts', 'all')}
+                >
+                  {DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="mobile-nav-denim-group">
+            <button
+              type="button"
+              className="mobile-denim-toggle"
+              aria-expanded={mobileFabricsOpen}
+              onClick={() => setMobileFabricsOpen((prev) => !prev)}
+            >
+              <span>{isAr ? 'الأقمشة (Fabrics)' : 'Fabrics (الأقمشة)'}</span>
+              <span>{mobileFabricsOpen ? '−' : '+'}</span>
+            </button>
+
+            {mobileFabricsOpen && (
+              <div className="mobile-nav-submenu">
+                <button
+                  type="button"
+                  className="mobile-subhead-btn"
+                  onClick={() => navigateToFabric('all')}
+                >
+                  {isAr
+                    ? 'بناطيل حسب نوع القماش (الكل)'
+                    : 'Trousers by Fabric (All)'}
+                </button>
+                <div className="mobile-cuts-wrap">
+                  {FABRIC_TROUSER_TYPES.map((fab) => (
+                    <button
+                      key={fab.id}
+                      type="button"
+                      className="nav-cut-btn"
+                      onClick={() => navigateToFabric(fab.id)}
+                    >
+                      {isAr ? fab.ar : fab.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mobile-nav-denim-group">
+            <button
+              type="button"
+              className="mobile-denim-toggle"
+              aria-expanded={mobileTopsOpen}
+              onClick={() => setMobileTopsOpen((prev) => !prev)}
+            >
+              <span>
+                {isAr
+                  ? 'البلوز والكنزات (Tops & Blouses)'
+                  : 'Tops & Blouses (البلوز والكنزات)'}
+              </span>
+              <span>{mobileTopsOpen ? '−' : '+'}</span>
+            </button>
+
+            {mobileTopsOpen && (
+              <div className="mobile-nav-submenu">
+                <button
+                  type="button"
+                  className="mobile-subhead-btn"
+                  onClick={() => navigateToTop('all')}
+                >
+                  {isAr
+                    ? 'جميع البلوز والكنزات (الكل)'
+                    : 'All Tops & Blouses'}
+                </button>
+                <div className="mobile-cuts-wrap">
+                  {TOPS_SUBCATEGORIES.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      className="nav-cut-btn"
+                      onClick={() => navigateToTop(sub.id)}
+                    >
+                      {isAr ? sub.ar : sub.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mobile-nav-denim-group">
+            <button
+              type="button"
+              className="mobile-denim-toggle"
+              aria-expanded={mobileCoatsOpen}
+              onClick={() => setMobileCoatsOpen((prev) => !prev)}
+            >
+              <span>
+                {isAr
+                  ? 'المعاطف والجاكيتات (Coats & Jackets)'
+                  : 'Coats & Jackets (المعاطف والجاكيتات)'}
+              </span>
+              <span>{mobileCoatsOpen ? '−' : '+'}</span>
+            </button>
+
+            {mobileCoatsOpen && (
+              <div className="mobile-nav-submenu">
+                <button
+                  type="button"
+                  className="mobile-subhead-btn"
+                  onClick={() => navigateToCoat('all')}
+                >
+                  {isAr
+                    ? 'جميع المعاطف والجاكيتات (الكل)'
+                    : 'All Coats & Jackets'}
+                </button>
+                <div className="mobile-cuts-wrap">
+                  {COAT_SUBCATEGORIES.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      className="nav-cut-btn"
+                      onClick={() => navigateToCoat(sub.id)}
+                    >
+                      {isAr ? sub.ar : sub.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <a
+            href="#designers-atelier"
+            className="nav-link"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
+          </a>
+          <a
+            href="#boutique-story"
+            className="nav-link"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            {isAr ? 'قصة البوتيك' : 'Boutique Story'}
+          </a>
+          <a
+            href="#contact"
+            className="nav-link"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            {isAr ? 'تواصل معنا' : 'Contact Us'}
+          </a>
+        </nav>
+      )}
+
       <main>
-        {/* 1) TOP HERO BANNER: Full-Width Warm Ivory Editorial Showcase */}
+        {/* 1) TOP HERO BANNER (Boutique Storefront + Direct Contact 0982131554) */}
         <section id="hero" className="hero-banner">
           <canvas
             ref={heroCanvasRef}
@@ -490,42 +2686,85 @@ export default function App() {
 
           <div className="container hero-banner-inner">
             <div className="hero-editorial-copy">
-              <div className="hero-serif-logo">LAVENDER FIELDS</div>
-              <h1 className="hero-title">The 7-Piece Capsule Wardrobe</h1>
+              <div className="hero-serif-logo">
+                {isAr ? 'لافندر فيلدز' : 'LAVENDER FIELDS'}
+              </div>
+              <p className="hero-slogan">{BRAND_TAGLINE.combined}</p>
+              <h1 className="hero-title">
+                {isAr
+                  ? 'بوتيك الأزياء النسائية الفاخرة'
+                  : 'Luxury Women’s Winter Boutique'}
+              </h1>
               <p className="hero-sub">
-                European quiet luxury composed in double-faced Australian merino,
-                19-momme mulberry silk, and Italian virgin wool. Seven timeless
-                silhouettes designed to pair effortlessly from morning salon to
-                evening reception.
+                {isAr
+                  ? 'تشكيلة شتوية حصرية من الجوخ الفاخر، والمخمل، والحرير بخطوط عاجية دافئة ولمسات برونزية وذهبية. تسوّقي أحدث الموديلات المصممة لترافق كل فصل من حكايتكِ.'
+                  : 'An exclusive winter capsule tailored in fine wool broadcloth, velvet, and silk in warm ivory, creamy beige, bronze, and gold tones — designed to accompany every chapter of your story.'}
               </p>
 
               <div className="hero-actions">
-                <a href="#lookbook" className="btn btn-primary">
-                  Explore the Collection
+                <a href="#collection" className="btn btn-primary">
+                  {isAr ? 'تسوّقي التشكيلة الشتوية' : 'Shop Winter Collection'}
                 </a>
-                <a href="#collection" className="btn btn-secondary">
-                  View Individual Pieces
+                <a href="#our-philosophy" className="btn btn-secondary">
+                  {isAr ? 'فلسفة لافندر' : 'Our Philosophy'}
+                </a>
+              </div>
+
+              <div className="hero-contact-strip">
+                <span>
+                  {isAr
+                    ? 'للطلب السريع والتواصل المباشر مع البوتيك:'
+                    : 'Direct Boutique Line & WhatsApp:'}
+                </span>
+                <a href={`tel:${TEL_E164}`} className="hero-phone-link">
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>{WHATSAPP_NUMBER}</span>
                 </a>
               </div>
 
               <div className="hero-offer-strip">
-                <strong>Capsule Bundle Privileges:</strong>
-                <span>2 pieces 10% off</span>
+                <strong>
+                  {isAr ? 'مزايا باقة الكبسولة:' : 'Capsule Bundle Privileges:'}
+                </strong>
+                <span>{isAr ? 'قطعتان خصم 10%' : '2 pieces 10% off'}</span>
                 <span aria-hidden="true">·</span>
-                <span>3 pieces 15% off</span>
+                <span>{isAr ? '3 قطع خصم 15%' : '3 pieces 15% off'}</span>
                 <span aria-hidden="true">·</span>
-                <span>4+ pieces 20% off</span>
+                <span>{isAr ? '4+ قطع خصم 20%' : '4+ pieces 20% off'}</span>
                 <span aria-hidden="true">·</span>
-                <strong>Free shipping over $150</strong>
+                <strong>
+                  {isAr
+                    ? 'شحن مجاني للطلبات فوق $150'
+                    : 'Free shipping over $150'}
+                </strong>
               </div>
             </div>
 
             <div className="hero-showcase-frame">
               {!brokenImages['hero'] ? (
                 <img
-                  src={HERO_LOOKBOOK_IMAGE}
-                  alt="Lavender Fields curated 7-piece capsule wardrobe displayed on a brushed bronze-gold rail against warm ivory plaster"
+                  src={HERO_STOREFRONT_IMAGE}
+                  alt={
+                    isAr
+                      ? 'واجهة بوتيك لافندر فيلدز للأزياء النسائية الفاخرة بالحجر العاجي والبيج الكريمي مع لمسات البرونز والذهب'
+                      : 'Lavender Fields luxury women’s boutique storefront in warm ivory travertine stone, creamy plaster, brushed bronze and champagne gold'
+                  }
                   className="hero-showcase-img"
+                  style={{ objectPosition: 'center center' }}
                   referrerPolicy="no-referrer"
                   onError={() =>
                     setBrokenImages((prev) => ({ ...prev, hero: true }))
@@ -534,12 +2773,154 @@ export default function App() {
               ) : (
                 <AtelierGarmentPlate
                   variant="solace"
-                  colorId="pastel-lavender"
-                  code="LF-CAPSULE"
-                  title="The 7-Piece Capsule Wardrobe"
-                  weightLabel="Italian Wool & Silk"
+                  colorId="warm-beige"
+                  code="LF-BOUTIQUE"
+                  title={
+                    isAr
+                      ? 'بوتيك لافندر فيلدز — أناقة في كل تفصيل'
+                      : 'Lavender Fields — Elegance in Every Detail'
+                  }
+                  weightLabel={
+                    isAr ? 'أزياء نسائية فاخرة' : 'Luxury Women’s Atelier'
+                  }
+                  lang={lang}
                 />
               )}
+              <div className="hero-frame-caption">
+                <span>
+                  <strong>LAVENDER FIELDS</strong> ·{' '}
+                  {isAr ? 'واجهة البوتيك الرئيسية' : 'Flagship Boutique Salon'}
+                </span>
+                <a href={`tel:${TEL_E164}`}>{WHATSAPP_NUMBER}</a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 1A) BRAND MANIFESTO: OUR PHILOSOPHY ("فلسفة لافندر") */}
+        <section
+          id="our-philosophy"
+          className="philosophy-section"
+          aria-labelledby="our-philosophy-heading"
+        >
+          <div className="container">
+            <div className="philosophy-card">
+              <p className="editorial-kicker" style={{ marginBottom: 0 }}>
+                {isAr ? BRAND_PHILOSOPHY.kickerAr : BRAND_PHILOSOPHY.kickerEn}
+              </p>
+              <h2 id="our-philosophy-heading" className="section-title">
+                {isAr ? BRAND_PHILOSOPHY.titleAr : BRAND_PHILOSOPHY.titleEn}
+              </h2>
+              <p className="philosophy-manifesto-text">
+                {isAr ? BRAND_PHILOSOPHY.bodyAr : BRAND_PHILOSOPHY.bodyEn}
+              </p>
+              <p className="philosophy-signature">
+                {isAr ? BRAND_TAGLINE.ar : BRAND_TAGLINE.en}
+              </p>
+
+              <div className="philosophy-milestones">
+                {BRAND_PHILOSOPHY.milestones.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="philosophy-milestone-btn"
+                    onClick={() => navigateToStoryChapter(item.storyId)}
+                  >
+                    {isAr ? item.ar : item.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 1A-2) LAVENDER STORIES CINEMA SECTION ("لافندر.. يرافقكِ في كل حكاية") */}
+        <LavenderStoriesSection
+          lang={lang}
+          focusedStoryId={focusedStoryId}
+          onExploreOccasion={navigateToOccasion}
+          onShareStory={handleShareStory}
+        />
+
+        {/* 1B) SEASONAL EDITORIAL BANNER: SHOP BY OCCASION */}
+        <section
+          id="shop-by-occasion"
+          className="occasions-banner-section"
+          aria-labelledby="occasions-banner-heading"
+        >
+          <div className="container">
+            <div className="occasions-season-strip">
+              <div className="occasions-season-copy">
+                <span className="occasions-season-kicker">
+                  {isAr
+                    ? 'نشطة ومميزة حالياً · التشكيلة الموسمية المعتمدة'
+                    : 'Active & Featured Season · Curated Atelier Capsule'}
+                </span>
+                <h2
+                  id="occasions-banner-heading"
+                  className="occasions-season-title"
+                >
+                  {isAr
+                    ? 'تشكيلة الشتاء (Winter Collection) — تسوّقي حسب المناسبة'
+                    : 'Winter Collection — Shop by Occasion'}
+                </h2>
+              </div>
+
+              <div className="occasions-season-actions">
+                <button
+                  type="button"
+                  className="occasions-season-btn"
+                  onClick={() => navigateToSeason('winter')}
+                >
+                  {isAr
+                    ? 'تصفّحي تشكيلة الشتاء النشطة'
+                    : 'Browse Winter Collection'}
+                </button>
+                <button
+                  type="button"
+                  className="occasions-season-link"
+                  onClick={() => navigateToOccasion('back-to-campus')}
+                >
+                  {isAr ? 'العودة للدراسة / الخريف' : 'Back to Campus Edit'}
+                </button>
+              </div>
+            </div>
+
+            <div className="occasions-grid">
+              {OCCASION_OPTIONS.filter((item) => item.showInBanner).map((occ) => (
+                <button
+                  key={occ.id}
+                  type="button"
+                  className="occasion-card"
+                  onClick={() => navigateToOccasion(occ.id)}
+                >
+                  <div className="occasion-card-visual">
+                    {occ.image && (
+                      <img
+                        src={occ.image}
+                        alt={isAr ? occ.arImageAlt ?? occ.arShort : occ.imageAlt ?? occ.enShort}
+                        className="occasion-card-img"
+                      />
+                    )}
+                    <div className="occasion-card-scrim" aria-hidden="true" />
+                    <h3 className="occasion-card-overlay-title">
+                      {isAr ? occ.arShort : occ.enShort}
+                    </h3>
+                  </div>
+
+                  <div className="occasion-card-body">
+                    <p className="occasion-card-desc">
+                      {isAr ? occ.arDesc : occ.enDesc}
+                    </p>
+                    <span className="occasion-card-cta">
+                      <span>
+                        {isAr ? 'تسوّقي هذه المناسبة' : 'Shop This Occasion'}
+                      </span>
+                      <span aria-hidden="true">{isAr ? '←' : '→'}</span>
+                    </span>
+                  </div>
+                </button>
+              ))}
             </div>
           </div>
         </section>
@@ -550,14 +2931,18 @@ export default function App() {
             <div className="section-header-editorial">
               <div>
                 <p className="editorial-kicker">
-                  Autumn / Winter Editorial · Styled Ensembles
+                  {isAr
+                    ? 'إصدار الخريف والشتاء · إطلالات منسّقة'
+                    : 'Autumn / Winter Editorial · Styled Ensembles'}
                 </p>
-                <h2 className="section-title">Curated Outfit Lookbook</h2>
+                <h2 className="section-title">
+                  {isAr ? 'كتالوج الإطلالات المنسّقة' : 'Curated Outfit Lookbook'}
+                </h2>
               </div>
               <p className="section-sub">
-                Four complete silhouettes styled by our Paris atelier. Select
-                your size and acquire an entire ensemble in one click with
-                automatic bundle savings.
+                {isAr
+                  ? 'أربع إطلالات متكاملة بتوقيع أتيليه باريس. اختاري مقاسكِ واقتني الإطلالة كاملة بنقرة واحدة مع خصم الباقة التلقائي.'
+                  : 'Four complete silhouettes styled by our Paris atelier. Select your size and acquire an entire ensemble in one click with automatic bundle savings.'}
               </p>
             </div>
 
@@ -566,9 +2951,9 @@ export default function App() {
                 const selectedLookSize = lookSizes[look.id] ?? 'M';
                 const lookPieces = look.items
                   .map((item) => {
-                    const piece = CAPSULE_PIECES.find(
-                      (p) => p.id === item.pieceId
-                    );
+                    const piece =
+                      catalogPieces.find((p) => p.id === item.pieceId) ??
+                      CAPSULE_PIECES.find((p) => p.id === item.pieceId);
                     if (!piece) return null;
                     return {
                       piece,
@@ -601,7 +2986,7 @@ export default function App() {
                       {!brokenImages[look.id] ? (
                         <img
                           src={customPhotos[look.id] ?? look.image}
-                          alt={look.imageAlt}
+                          alt={isAr ? look.arabicImageAlt : look.imageAlt}
                           className="look-img"
                           style={{
                             objectPosition: customPhotos[look.id]
@@ -620,9 +3005,10 @@ export default function App() {
                         <AtelierGarmentPlate
                           variant="belgravia"
                           colorId={look.items[0].colorId}
-                          code={look.number}
-                          title={look.title}
-                          weightLabel={`${lookPieces.length} Pieces`}
+                          code={isAr ? look.arabicNumber : look.number}
+                          title={isAr ? look.arabicTitle : look.title}
+                          weightLabel={`${lookPieces.length} ${pieceWord(lookPieces.length)}`}
+                          lang={lang}
                         />
                       )}
 
@@ -634,7 +3020,11 @@ export default function App() {
                           type="file"
                           accept="image/*"
                           className="sr-only-file"
-                          aria-label={`Upload custom photo for ${look.title}`}
+                          aria-label={
+                            isAr
+                              ? `رفع صورة مخصصة لإطلالة ${look.arabicTitle}`
+                              : `Upload custom photo for ${look.title}`
+                          }
                           onChange={(e) => handleCustomPhotoUpload(look.id, e)}
                         />
                         <svg
@@ -652,21 +3042,30 @@ export default function App() {
                             strokeLinejoin="round"
                           />
                         </svg>
-                        <span>Upload Custom Photo</span>
+                        <span>
+                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                        </span>
                       </label>
                     </div>
 
                     <div className="look-body">
                       <div className="look-header">
-                        <span className="look-number">{look.number}</span>
+                        <span className="look-number">
+                          {isAr ? look.arabicNumber : look.number}
+                        </span>
                         <span className="look-bundle-savings tabular-nums">
-                          {lookPieces.length} pieces ·{' '}
-                          {Math.round(lookDiscountRate * 100)}% bundle savings
+                          {isAr
+                            ? `${lookPieces.length} ${pieceWord(lookPieces.length)} · خصم الباقة ${Math.round(lookDiscountRate * 100)}%`
+                            : `${lookPieces.length} pieces · ${Math.round(lookDiscountRate * 100)}% bundle savings`}
                         </span>
                       </div>
 
-                      <h3 className="look-title">{look.title}</h3>
-                      <p className="look-subtitle">{look.subtitle}</p>
+                      <h3 className="look-title">
+                        {isAr ? look.arabicTitle : look.title}
+                      </h3>
+                      <p className="look-subtitle">
+                        {isAr ? look.arabicSubtitle : look.subtitle}
+                      </p>
 
                       <div className="look-pieces-list">
                         {lookPieces.map(({ piece, color }) => (
@@ -678,13 +3077,13 @@ export default function App() {
                               <span
                                 className="look-piece-swatch"
                                 style={{ backgroundColor: color.hex }}
-                                title={color.name}
+                                title={isAr ? color.arabicName : color.name}
                               />
                               <span className="look-piece-name">
-                                {piece.name}
+                                {isAr ? piece.arabicName : piece.name}
                               </span>
                               <span className="look-piece-color">
-                                · {color.name}
+                                · {isAr ? color.arabicName : color.name}
                               </span>
                             </div>
                             <span className="look-piece-price tabular-nums">
@@ -696,11 +3095,17 @@ export default function App() {
 
                       <div className="look-footer">
                         <div className="look-size-group">
-                          <span className="look-size-label">Size</span>
+                          <span className="look-size-label">
+                            {isAr ? 'المقاس' : 'Size'}
+                          </span>
                           <div
                             className="look-size-pills"
                             role="radiogroup"
-                            aria-label={`Select size for ${look.title}`}
+                            aria-label={
+                              isAr
+                                ? `اختاري المقاس لإطلالة ${look.arabicTitle}`
+                                : `Select size for ${look.title}`
+                            }
                           >
                             {SIZES.map((sz) => {
                               const isSelected = selectedLookSize === sz;
@@ -741,7 +3146,7 @@ export default function App() {
                             className="btn btn-primary"
                             onClick={() => handleShopLook(look)}
                           >
-                            Shop This Look
+                            {isAr ? 'تسوّقي هذه الإطلالة' : 'Shop This Look'}
                           </button>
                         </div>
                       </div>
@@ -759,15 +3164,121 @@ export default function App() {
             <div className="section-header-editorial">
               <div>
                 <p className="editorial-kicker">
-                  Individual Pieces · Select Color & Size
+                  {isAr
+                    ? 'إصدار شتاء لافندر فيلدز · مربوط مباشرة بجدول المنتجات'
+                    : 'Lavender Fields Winter Edit · Synced Live from Google Sheets'}
                 </p>
-                <h2 className="section-title">The 7-Piece Gallery</h2>
+                <h2 className="section-title">
+                  {isAr ? 'التشكيلة الشتوية' : 'Winter Collection'}
+                </h2>
               </div>
 
+              <p className="section-sub tabular-nums">
+                {isAr
+                  ? `تصفّحي أقسام البوتيك حسب الموسم والمناسبة ونوع القطعة واختاري اللون والمقاس مباشرة على البطاقة (${visiblePieces.length} من ${sourceCatalogCount} موديلات).`
+                  : `Filter simultaneously by season, occasion, and garment category, then select your shade & size directly on each card (${visiblePieces.length} of ${sourceCatalogCount} models).`}
+              </p>
+            </div>
+
+            {/* Smart Simultaneous Season & Occasion Filter Matrix */}
+            <div
+              className="smart-filter-matrix"
+              role="region"
+              aria-label={
+                isAr
+                  ? 'فلترة ذكية حسب الموسم والمناسبة'
+                  : 'Smart Season and Occasion filters'
+              }
+            >
+              <div className="smart-filter-row">
+                <span className="smart-filter-label">
+                  {isAr ? 'الموسم:' : 'Season:'}
+                </span>
+                <div className="smart-filter-buttons" role="group">
+                  <button
+                    type="button"
+                    aria-pressed={seasonFilter === 'all'}
+                    className={`smart-filter-btn${seasonFilter === 'all' ? ' is-active' : ''}`}
+                    onClick={() => setSeasonFilter('all')}
+                  >
+                    {isAr ? 'جميع المواسم' : 'All Seasons'}
+                  </button>
+                  {SEASON_OPTIONS.map((seasonItem) => {
+                    const isSelected = seasonFilter === seasonItem.id;
+                    return (
+                      <button
+                        key={seasonItem.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        className={`smart-filter-btn${
+                          seasonItem.isActiveNow ? ' is-featured-season' : ''
+                        }${isSelected ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setSeasonFilter((prev) =>
+                            prev === seasonItem.id ? 'all' : seasonItem.id
+                          )
+                        }
+                      >
+                        <span>
+                          {isAr
+                            ? seasonItem.ar.split(' (')[0]
+                            : seasonItem.en}
+                        </span>
+                        {seasonItem.isActiveNow && (
+                          <span className="smart-filter-active-note">
+                            {isAr ? '· نشطة الآن' : '· Active'}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="smart-filter-row">
+                <span className="smart-filter-label">
+                  {isAr ? 'المناسبة:' : 'Occasion:'}
+                </span>
+                <div className="smart-filter-buttons" role="group">
+                  <button
+                    type="button"
+                    aria-pressed={occasionFilter === 'all'}
+                    className={`smart-filter-btn${occasionFilter === 'all' ? ' is-active' : ''}`}
+                    onClick={() => setOccasionFilter('all')}
+                  >
+                    {isAr ? 'جميع المناسبات' : 'All Occasions'}
+                  </button>
+                  {OCCASION_OPTIONS.map((occ) => {
+                    const isSelected = occasionFilter === occ.id;
+                    return (
+                      <button
+                        key={occ.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        className={`smart-filter-btn${isSelected ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setOccasionFilter((prev) =>
+                            prev === occ.id ? 'all' : occ.id
+                          )
+                        }
+                      >
+                        {isAr ? occ.arShort : occ.enShort}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="category-tabs-wrap">
               <div
                 className="filter-tabs"
                 role="tablist"
-                aria-label="Filter collection by category"
+                aria-label={
+                  isAr
+                    ? 'أقسام بوتيك لافندر فيلدز'
+                    : 'Filter collection by boutique category'
+                }
               >
                 {CATEGORY_FILTERS.map((cat) => {
                   const isActive = activeFilter === cat;
@@ -780,7 +3291,7 @@ export default function App() {
                       className={`filter-tab-btn${isActive ? ' is-active' : ''}`}
                       onClick={() => setActiveFilter(cat)}
                     >
-                      {cat}
+                      {CATEGORY_LABELS[cat][lang]}
                     </button>
                   );
                 })}
@@ -795,16 +3306,16 @@ export default function App() {
                     bagSummary.totalQty >= 2 ? ' is-unlocked' : ''
                   }`}
                 >
-                  <span className="bundle-tier-marker" aria-hidden="true" />2
-                  pieces · 10% off
+                  <span className="bundle-tier-marker" aria-hidden="true" />
+                  {isAr ? 'قطعتان · خصم 10%' : '2 pieces · 10% off'}
                 </span>
                 <span
                   className={`bundle-tier-step${
                     bagSummary.totalQty >= 3 ? ' is-unlocked' : ''
                   }`}
                 >
-                  <span className="bundle-tier-marker" aria-hidden="true" />3
-                  pieces · 15% off
+                  <span className="bundle-tier-marker" aria-hidden="true" />
+                  {isAr ? '3 قطع · خصم 15%' : '3 pieces · 15% off'}
                 </span>
                 <span
                   className={`bundle-tier-step${
@@ -812,7 +3323,7 @@ export default function App() {
                   }`}
                 >
                   <span className="bundle-tier-marker" aria-hidden="true" />
-                  4+ pieces · 20% off
+                  {isAr ? '4+ قطع · خصم 20%' : '4+ pieces · 20% off'}
                 </span>
                 <span
                   className={`bundle-tier-step${
@@ -820,20 +3331,30 @@ export default function App() {
                   }`}
                 >
                   <span className="bundle-tier-marker" aria-hidden="true" />
-                  Free shipping $150+
+                  {isAr ? 'شحن مجاني +$150' : 'Free shipping $150+'}
                 </span>
               </div>
 
               <div className="bundle-status-summary tabular-nums">
                 {bagSummary.totalQty === 0 ? (
-                  <span>Click any piece to select color &amp; size</span>
+                  <span>
+                    {isAr
+                      ? 'اضغطي على أي قطعة لاختيار اللون والمقاس'
+                      : 'Click any piece to select color & size'}
+                  </span>
                 ) : (
                   <span>
-                    {bagSummary.totalQty}{' '}
-                    {bagSummary.totalQty === 1 ? 'piece' : 'pieces'} in bag
-                    {bagSummary.discountRate > 0
-                      ? ` · ${Math.round(bagSummary.discountRate * 100)}% off`
-                      : ''}
+                    {isAr
+                      ? `${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)} في الحقيبة${
+                          bagSummary.discountRate > 0
+                            ? ` · خصم ${Math.round(bagSummary.discountRate * 100)}%`
+                            : ''
+                        }`
+                      : `${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)} in bag${
+                          bagSummary.discountRate > 0
+                            ? ` · ${Math.round(bagSummary.discountRate * 100)}% off`
+                            : ''
+                        }`}
                   </span>
                 )}
                 <button
@@ -841,58 +3362,401 @@ export default function App() {
                   className="bundle-status-link"
                   onClick={() => setDrawerOpen(true)}
                 >
-                  Open Bag
+                  {isAr ? 'عرض الحقيبة' : 'Open Bag'}
                 </button>
               </div>
             </div>
 
+            {/* Filter & Sort Bar (Price, Color, Fabric, Wishlist) */}
+            <div
+              className="gallery-filter-bar"
+              role="region"
+              aria-label={
+                isAr
+                  ? 'تصفية وترتيب المنتجات'
+                  : 'Filter and sort collection pieces'
+              }
+            >
+              <div className="gallery-filter-controls">
+                <div className="filter-control-item">
+                  <label htmlFor="lf-price-sort" className="filter-control-label">
+                    {isAr ? 'الترتيب حسب السعر' : 'Sort by Price'}
+                  </label>
+                  <select
+                    id="lf-price-sort"
+                    className="filter-select"
+                    value={priceSort}
+                    onChange={(e) =>
+                      setPriceSort(
+                        e.target.value as 'featured' | 'price-asc' | 'price-desc'
+                      )
+                    }
+                  >
+                    <option value="featured">
+                      {isAr ? 'الترتيب المميّز' : 'Featured'}
+                    </option>
+                    <option value="price-asc">
+                      {isAr ? 'من الأقل إلى الأعلى' : 'Price: Low to High'}
+                    </option>
+                    <option value="price-desc">
+                      {isAr ? 'من الأعلى إلى الأقل' : 'Price: High to Low'}
+                    </option>
+                  </select>
+                </div>
+
+                <div className="filter-control-item">
+                  <label htmlFor="lf-fabric-filter" className="filter-control-label">
+                    {isAr ? 'نوع القماش' : 'Fabric'}
+                  </label>
+                  <select
+                    id="lf-fabric-filter"
+                    className="filter-select"
+                    value={fabricFilter}
+                    onChange={(e) =>
+                      setFabricFilter(e.target.value as FabricType)
+                    }
+                  >
+                    {(Object.keys(FABRIC_LABELS) as FabricType[]).map((key) => (
+                      <option key={key} value={key}>
+                        {FABRIC_LABELS[key][lang]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="filter-control-item">
+                  <span className="filter-control-label">
+                    {isAr ? 'اللون' : 'Color'}
+                  </span>
+                  <div
+                    className="color-filter-swatches"
+                    role="radiogroup"
+                    aria-label={
+                      isAr ? 'تصفية حسب اللون' : 'Filter by color'
+                    }
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={colorFilter === 'all'}
+                      className={`color-filter-all-btn${
+                        colorFilter === 'all' ? ' is-active' : ''
+                      }`}
+                      onClick={() => setColorFilter('all')}
+                    >
+                      {isAr ? 'الكل' : 'All'}
+                    </button>
+                    {availableFilterColors.map((c) => {
+                      const isSelected = colorFilter === c.id;
+                      const cLabel = isAr ? c.arabicName : c.name;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          aria-label={cLabel}
+                          title={cLabel}
+                          className={`color-filter-dot-btn${
+                            isSelected ? ' is-active' : ''
+                          }`}
+                          onClick={() =>
+                            setColorFilter((prev) =>
+                              prev === c.id ? 'all' : c.id
+                            )
+                          }
+                        >
+                          <span
+                            className="color-filter-dot-fill"
+                            style={{ backgroundColor: c.hex }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="gallery-filter-right">
+                <button
+                  type="button"
+                  className="add-model-trigger-btn"
+                  onClick={() => openAddModelModal()}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 5v14M5 12h14"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>{isAr ? '+ إضافة موديل جديد' : '+ Add New Model'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`wishlist-filter-btn${
+                    showWishlistOnly ? ' is-active' : ''
+                  }`}
+                  aria-pressed={showWishlistOnly}
+                  onClick={() => setShowWishlistOnly((prev) => !prev)}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill={showWishlistOnly || wishlist.length > 0 ? 'currentColor' : 'none'}
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>{isAr ? 'المفضلة' : 'Wishlist'}</span>
+                  <span className="tabular-nums">({wishlist.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="sheets-trigger-btn"
+                  onClick={() => {
+                    setAdminModalTab('sheets');
+                    setSheetsModalOpen(true);
+                  }}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M14 2v6h6M8 13h8M8 17h8M11 10v10"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>{isAr ? 'ربط Sheets و Firebase' : 'Sheets & Firebase'}</span>
+                </button>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="filter-reset-btn"
+                    onClick={resetGalleryFilters}
+                  >
+                    {isAr ? 'إعادة ضبط' : 'Reset'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {activeDesignerFilter && (
+              <div
+                className="designer-filter-banner"
+                role="status"
+                aria-live="polite"
+              >
+                <div className="designer-filter-banner-info">
+                  <span className="designer-monogram-inline">
+                    {activeDesignerFilter.monogram}
+                  </span>
+                  <div>
+                    <strong>
+                      {isAr
+                        ? `تصاميم المصممة: ${activeDesignerFilter.arabicName}`
+                        : `Filtered by Designer: ${activeDesignerFilter.name}`}
+                    </strong>
+                    <span className="designer-filter-sub">
+                      {isAr
+                        ? `${activeDesignerFilter.arabicSpecialty} · ${visiblePieces.length} موديل مطابق`
+                        : `${activeDesignerFilter.specialty} · ${visiblePieces.length} matching silhouettes`}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary designer-filter-clear"
+                  onClick={() => setDesignerFilterId(null)}
+                >
+                  {isAr ? 'عرض جميع التصاميم' : 'Show All Designers'}
+                </button>
+              </div>
+            )}
+
             {/* Compact 3-Column Gallery */}
             <div className="gallery-grid">
-              {visiblePieces.map((piece) => {
-                const defaultColorObj = COLOR_MAP[piece.defaultColor];
-                const currentSelection = selections[piece.id];
-                const activeColorObj = COLOR_MAP[currentSelection.colorId];
-
-                return (
-                  <article
-                    key={piece.id}
-                    className="gallery-card"
-                    onClick={() => openQuickView(piece.id)}
+              {visiblePieces.length === 0 ? (
+                <div className="gallery-empty-state">
+                  <p>
+                    {showWishlistOnly && wishlist.length === 0
+                      ? isAr
+                        ? 'قائمة المفضلة فارغة حالياً. اضغطي على أيقونة القلب لحفظ القطع التي تعجبكِ.'
+                        : 'Your wishlist is currently empty. Tap the heart icon on any piece to save it.'
+                      : isAr
+                        ? 'لا توجد قطع مطابقة لخيارات التصفية الحالية.'
+                        : 'No capsule pieces match your current filter selection.'}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={resetGalleryFilters}
                   >
-                    <div className="gallery-visual">
-                      {(customPhotos[piece.id] || piece.image) &&
-                      !brokenImages[piece.id] ? (
-                        <img
-                          src={customPhotos[piece.id] ?? piece.image}
-                          alt={piece.imageAlt}
-                          className="gallery-img"
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setBrokenImages((prev) => ({
-                              ...prev,
-                              [piece.id]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        <AtelierGarmentPlate
-                          variant={piece.atelierPlate ?? 'belgravia'}
-                          colorId={currentSelection.colorId}
-                          code={piece.code}
-                          title={piece.name}
-                          weightLabel={piece.specs.weight.split('·')[0].trim()}
-                        />
-                      )}
+                    {isAr
+                      ? `عرض جميع القطع (${catalogPieces.length})`
+                      : `Show All ${catalogPieces.length} Pieces`}
+                  </button>
+                </div>
+              ) : (
+                visiblePieces.map((piece) => {
+                  const defaultColorObj = COLOR_MAP[piece.defaultColor];
+                  const currentSelection = getPieceSelection(piece);
+                  const activeColorObj = COLOR_MAP[currentSelection.colorId];
+                  const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
+                  const isWishlisted = wishlist.includes(piece.id);
+                  const pieceTitle = isAr ? piece.arabicName : piece.name;
 
-                      <label
-                        className="upload-photo-trigger"
-                        onClick={(e) => e.stopPropagation()}
-                      >
+                  return (
+                    <article
+                      key={piece.id}
+                      className="gallery-card"
+                      onClick={() => openQuickView(piece.id)}
+                    >
+                      <div className="gallery-visual">
+                        <button
+                          type="button"
+                          className={`wishlist-card-btn${
+                            isWishlisted ? ' is-wishlisted' : ''
+                          }`}
+                          aria-pressed={isWishlisted}
+                          aria-label={
+                            isAr
+                              ? isWishlisted
+                                ? `إزالة ${pieceTitle} من المفضلة`
+                                : `إضافة ${pieceTitle} إلى المفضلة`
+                              : isWishlisted
+                                ? `Remove ${pieceTitle} from wishlist`
+                                : `Add ${pieceTitle} to wishlist`
+                          }
+                          title={
+                            isAr
+                              ? isWishlisted
+                                ? 'في المفضلة'
+                                : 'أضيفي للمفضلة'
+                              : isWishlisted
+                                ? 'Saved to Wishlist'
+                                : 'Save to Wishlist'
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleWishlist(piece.id);
+                          }}
+                        >
+                          <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill={isWishlisted ? 'currentColor' : 'none'}
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="share-card-btn"
+                          aria-label={
+                            isAr
+                              ? `مشاركة ${pieceTitle}`
+                              : `Share ${pieceTitle}`
+                          }
+                          title={isAr ? 'مشاركة الموديل' : 'Share Model'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSharePiece(piece);
+                          }}
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
+                            <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+                            <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
+                            <path
+                              d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        </button>
+
+                        {(customPhotos[piece.id] || piece.image) &&
+                        !brokenImages[piece.id] ? (
+                          <img
+                            src={customPhotos[piece.id] ?? piece.image}
+                            alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
+                            className="gallery-img"
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setBrokenImages((prev) => ({
+                                ...prev,
+                                [piece.id]: true,
+                              }))
+                            }
+                          />
+                        ) : (
+                          <AtelierGarmentPlate
+                            variant={piece.atelierPlate ?? 'belgravia'}
+                            colorId={currentSelection.colorId}
+                            code={piece.code}
+                            title={pieceTitle}
+                            weightLabel={pieceSpecs.weight.split('·')[0].trim()}
+                            lang={lang}
+                          />
+                        )}
+
+                        <label
+                          className="upload-photo-trigger"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                         <input
                           type="file"
                           accept="image/*"
                           className="sr-only-file"
-                          aria-label={`Upload custom photo for ${piece.name}`}
+                          aria-label={
+                            isAr
+                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                              : `Upload custom photo for ${piece.name}`
+                          }
                           onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
                         />
                         <svg
@@ -910,82 +3774,216 @@ export default function App() {
                             strokeLinejoin="round"
                           />
                         </svg>
-                        <span>Upload Custom Photo</span>
+                        <span>
+                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                        </span>
                       </label>
 
-                      <span className="gallery-quickview-pill">Quick View</span>
+                      {renderCardAdminControls(piece)}
+
+                      <span className="gallery-quickview-pill">
+                        {isAr ? 'معاينة سريعة' : 'Quick View'}
+                      </span>
                     </div>
 
                     <div className="gallery-card-body">
                       <div className="gallery-kicker">
-                        <span>{piece.code}</span>
+                        <span className="gallery-sku tabular-nums">
+                          {`SKU: ${piece.code}`}
+                        </span>
                         <span aria-hidden="true">·</span>
-                        <span>{piece.category}</span>
+                        <span>{CATEGORY_LABELS[piece.category][lang]}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {isAr
+                            ? SEASON_LABEL_MAP[getPiecePrimarySeason(piece)].ar.split(' (')[0]
+                            : SEASON_LABEL_MAP[getPiecePrimarySeason(piece)].en}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {isAr
+                            ? OCCASION_LABEL_MAP[getPiecePrimaryOccasion(piece)].arShort
+                            : OCCASION_LABEL_MAP[getPiecePrimaryOccasion(piece)].enShort}
+                        </span>
+                        {(() => {
+                          const attrDesigner = findDesignerBySku(
+                            designers,
+                            piece.code
+                          );
+                          if (!attrDesigner) return null;
+                          return (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="gallery-designer-attr">
+                                {isAr
+                                  ? `تصميم ${attrDesigner.arabicName}`
+                                  : `By ${attrDesigner.name}`}
+                              </span>
+                            </>
+                          );
+                        })()}
                       </div>
 
                       <div className="gallery-title-row">
-                        <h3 className="gallery-name">{piece.name}</h3>
-                        <span className="gallery-price tabular-nums">
-                          {formatMoney(piece.price)}
-                        </span>
+                        <h3 className="gallery-name">
+                          {isAr ? piece.arabicName : piece.name}
+                        </h3>
+                        {renderCardPriceBlock(piece)}
                       </div>
 
-                      <div className="gallery-swatch-strip">
-                        <div
-                          className="gallery-dots"
-                          aria-label={`${piece.availableColors.length} available shades`}
-                        >
-                          {piece.availableColors.map((cid) => {
-                            const c = COLOR_MAP[cid];
-                            const isDefault = cid === defaultColorObj.id;
-                            return (
-                              <span
-                                key={cid}
-                                className={`gallery-dot${
-                                  isDefault ? ' is-default' : ''
-                                }`}
-                                style={{ backgroundColor: c.hex }}
-                                title={c.name}
-                              />
-                            );
-                          })}
+                      <div
+                        className="gallery-card-options"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'اللون:' : 'Shade:'}{' '}
+                            <strong>
+                              {isAr
+                                ? activeColorObj.arabicName
+                                : activeColorObj.name}
+                            </strong>
+                          </span>
+                          <div
+                            className="gallery-color-row"
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري اللون لـ ${piece.arabicName}`
+                                : `Select shade for ${piece.name}`
+                            }
+                          >
+                            {piece.availableColors.map((cid) => {
+                              const c = COLOR_MAP[cid];
+                              const isSelected =
+                                currentSelection.colorId === cid;
+                              const cLabel = isAr ? c.arabicName : c.name;
+                              return (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  aria-label={cLabel}
+                                  title={cLabel}
+                                  className={`gallery-color-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      colorId: cid,
+                                    });
+                                  }}
+                                >
+                                  <span
+                                    className="gallery-color-fill"
+                                    style={{ backgroundColor: c.hex }}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
 
-                        <button
-                          type="button"
-                          className="gallery-action-hint"
-                          style={{
-                            background: 'transparent',
-                            border: 'none',
-                            cursor: 'pointer',
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openQuickView(piece.id);
-                          }}
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'المقاس:' : 'Size:'}{' '}
+                            <strong className="tabular-nums">
+                              {currentSelection.size}
+                            </strong>
+                          </span>
+                          <div
+                            className={`gallery-size-row ${getSizeRowCountClass(
+                              (piece.availableSizes ?? SIZES).length
+                            )}`.trim()}
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري المقاس لـ ${piece.arabicName}`
+                                : `Select size for ${piece.name}`
+                            }
+                          >
+                            {(piece.availableSizes ?? SIZES).map((sz) => {
+                              const isSelected = currentSelection.size === sz;
+                              return (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  className={`gallery-size-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      size: sz,
+                                    });
+                                  }}
+                                >
+                                  {sz}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="gallery-card-actions">
+                        <a
+                          href={buildPieceWhatsappHref(piece, currentSelection)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gallery-whatsapp-btn"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          {activeColorObj.name} · Quick View
-                        </button>
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr
+                              ? `اطلبي عبر واتساب (${WHATSAPP_NUMBER})`
+                              : `Order via WhatsApp (${WHATSAPP_NUMBER})`}
+                          </span>
+                        </a>
                       </div>
                     </div>
                   </article>
                 );
-              })}
+              })
+              )}
 
               {/* Complete 7-Piece Capsule Suite Companion Card */}
-              {activeFilter === 'All' && (
+              {!hasActiveFilters && (
                 <aside className="capsule-suite-card">
                   <div>
                     <p className="editorial-kicker">
-                      Complete Wardrobe · 20% Bundle Savings
+                      {isAr
+                        ? 'خزانة متكاملة · توفير 20% على الباقة'
+                        : 'Complete Wardrobe · 20% Bundle Savings'}
                     </p>
                     <h3 className="suite-title">
-                      Acquire the Full 7-Piece Capsule
+                      {isAr
+                        ? `اقتني مجموعة الكبسولة الكاملة (${catalogPieces.length} ${pieceWord(catalogPieces.length)})`
+                        : `Acquire the Full ${catalogPieces.length}-Piece Capsule`}
                     </h3>
                     <p className="suite-desc">
-                      Combine all seven silhouettes in your chosen shades and
-                      sizes. The maximum 20% four-plus-piece discount and
-                      complimentary shipping apply automatically.
+                      {isAr
+                        ? 'اجمعي جميع القصّات بألوانكِ ومقاساتكِ المختارة. يُطبّق تلقائياً الحد الأقصى للخصم (20% لأربع قطع فأكثر) مع شحن مجاني فاخر.'
+                        : 'Combine all capsule silhouettes in your chosen shades and sizes. The maximum 20% four-plus-piece discount and complimentary shipping apply automatically.'}
                     </p>
                   </div>
 
@@ -995,7 +3993,9 @@ export default function App() {
                         {formatMoney(fullCapsuleBaseTotal)}
                       </span>
                       <span className="suite-metric-label">
-                        Individual retail value
+                        {isAr
+                          ? 'القيمة الإفرادية للقطع'
+                          : 'Individual retail value'}
                       </span>
                     </div>
                     <div>
@@ -1003,7 +4003,9 @@ export default function App() {
                         {formatMoney(fullCapsuleDiscountedTotal)}
                       </span>
                       <span className="suite-metric-label">
-                        With 20% capsule discount
+                        {isAr
+                          ? 'مع خصم الكبسولة 20%'
+                          : 'With 20% capsule discount'}
                       </span>
                     </div>
                     <div>
@@ -1014,21 +4016,27 @@ export default function App() {
                         )}
                       </span>
                       <span className="suite-metric-label">
-                        Total savings + free shipping
+                        {isAr
+                          ? 'إجمالي التوفير + شحن مجاني'
+                          : 'Total savings + free shipping'}
                       </span>
                     </div>
                   </div>
 
                   <div className="suite-piece-list tabular-nums">
-                    {CAPSULE_PIECES.map((p) => (
-                      <div key={p.id} className="suite-piece-row">
-                        <span>
-                          {p.name} ({COLOR_MAP[selections[p.id].colorId].name},{' '}
-                          {selections[p.id].size})
-                        </span>
-                        <span>{formatMoney(p.price)}</span>
-                      </div>
-                    ))}
+                    {catalogPieces.map((p) => {
+                      const sel = getPieceSelection(p);
+                      return (
+                        <div key={p.id} className="suite-piece-row">
+                          <span>
+                            {isAr
+                              ? `${p.arabicName} (${COLOR_MAP[sel.colorId].arabicName}، ${sel.size})`
+                              : `${p.name} (${COLOR_MAP[sel.colorId].name}, ${sel.size})`}
+                          </span>
+                          <span>{formatMoney(p.price)}</span>
+                        </div>
+                      );
+                    })}
                   </div>
 
                   <div className="suite-actions">
@@ -1037,38 +4045,2268 @@ export default function App() {
                       className="btn btn-primary tabular-nums"
                       onClick={handleAddCompleteCapsule}
                     >
-                      Add Complete 7-Piece Capsule —{' '}
-                      {formatMoney(fullCapsuleDiscountedTotal)}
+                      {isAr
+                        ? `إضافة الكبسولة الكاملة (${catalogPieces.length} ${pieceWord(catalogPieces.length)}) — ${formatMoney(fullCapsuleDiscountedTotal)}`
+                        : `Add Complete ${catalogPieces.length}-Piece Capsule — ${formatMoney(fullCapsuleDiscountedTotal)}`}
                     </button>
                     <button
                       type="button"
                       className="btn btn-gold-outline"
                       onClick={() => setDrawerOpen(true)}
                     >
-                      Open WhatsApp Bag ({bagSummary.totalQty})
+                      {isAr
+                        ? `فتح حقيبة واتساب (${bagSummary.totalQty})`
+                        : `Open WhatsApp Bag (${bagSummary.totalQty})`}
                     </button>
                   </div>
                 </aside>
               )}
+              </div>
+          </div>
+        </section>
+
+        {/* 3B) DEDICATED DENIM ATELIER SECTION (Jeans 10 Cuts & Denim Skirts) */}
+        <section id="denim-section" className="denim-section">
+          <div className="container">
+            <div className="section-header-editorial">
+              <div>
+                <p className="editorial-kicker">
+                  {isAr
+                    ? 'قسم الجينز · Denim Atelier'
+                    : 'Denim Collection · Lavender Fields'}
+                </p>
+                <h2 className="section-title">
+                  {isAr ? 'الجينز · بناطيل وتنانير دنيم' : 'Denim Atelier'}
+                </h2>
+              </div>
+
+              <div className="denim-header-actions">
+                <p className="section-sub tabular-nums">
+                  {isAr
+                    ? `استعرضي قسم بناطيل الجينز (10 قصّات متكاملة) وقسم تنانير الجينز بالصور والأسعار (${denimFilteredPieces.length} موديل).`
+                    : `Explore Jeans / Trousers across 10 tailored cuts and Denim Skirts with studio imagery & prices (${denimFilteredPieces.length} styles).`}
+                </p>
+                <button
+                  type="button"
+                  className="add-model-trigger-btn"
+                  onClick={() =>
+                    openAddModelModal(
+                      'Denim',
+                      activeDenimSub === 'denim-skirts' ? 'denim-skirts' : 'jeans',
+                      activeDenimCut === 'all' ? 'straight-leg' : activeDenimCut
+                    )
+                  }
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 5v14M5 12h14"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>
+                    {isAr ? '+ رفع موديل جينز جديد' : '+ Add New Denim Model'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="denim-subtabs-wrap">
+              <div
+                className="filter-tabs"
+                role="tablist"
+                aria-label={isAr ? 'أقسام الجينز الفرعية' : 'Denim subsections'}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeDenimSub === 'all'}
+                  className={`filter-tab-btn${activeDenimSub === 'all' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setActiveDenimSub('all');
+                    setActiveDenimCut('all');
+                  }}
+                >
+                  {isAr ? 'كل الجينز (All Denim)' : 'All Denim'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeDenimSub === 'jeans'}
+                  className={`filter-tab-btn${activeDenimSub === 'jeans' ? ' is-active' : ''}`}
+                  onClick={() => setActiveDenimSub('jeans')}
+                >
+                  {DENIM_SUBCATEGORY_LABELS.jeans[lang]}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeDenimSub === 'denim-skirts'}
+                  className={`filter-tab-btn${activeDenimSub === 'denim-skirts' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setActiveDenimSub('denim-skirts');
+                    setActiveDenimCut('all');
+                  }}
+                >
+                  {DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]}
+                </button>
+              </div>
+
+              {activeDenimSub !== 'denim-skirts' && (
+                <div
+                  className="denim-cuts-bar"
+                  role="tablist"
+                  aria-label={isAr ? 'قصّات بناطيل الجينز العشر' : '10 Denim Jeans Cuts'}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeDenimCut === 'all'}
+                    className={`denim-cut-chip${activeDenimCut === 'all' ? ' is-active' : ''}`}
+                    onClick={() => setActiveDenimCut('all')}
+                  >
+                    {isAr ? 'جميع القصّات (10)' : 'All Cuts (10)'}
+                  </button>
+                  {DENIM_CUTS.map((cut) => {
+                    const selected = activeDenimCut === cut.id;
+                    return (
+                      <button
+                        key={cut.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        className={`denim-cut-chip${selected ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setActiveDenimSub('jeans');
+                          setActiveDenimCut(cut.id);
+                        }}
+                      >
+                        {isAr ? cut.ar : cut.en}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="gallery-grid">
+              {denimFilteredPieces.map((piece) => {
+                const defaultColorObj = COLOR_MAP[piece.defaultColor];
+                const currentSelection = getPieceSelection(piece);
+                const activeColorObj = COLOR_MAP[currentSelection.colorId];
+                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
+                const isWishlisted = wishlist.includes(piece.id);
+                const pieceTitle = isAr ? piece.arabicName : piece.name;
+                const cutMeta = piece.denimCut
+                  ? DENIM_CUTS.find((c) => c.id === piece.denimCut)
+                  : undefined;
+
+                return (
+                  <article
+                    key={piece.id}
+                    className="gallery-card"
+                    onClick={() => openQuickView(piece.id)}
+                  >
+                    <div className="gallery-visual">
+                      <button
+                        type="button"
+                        className={`wishlist-card-btn${
+                          isWishlisted ? ' is-wishlisted' : ''
+                        }`}
+                        aria-pressed={isWishlisted}
+                        aria-label={
+                          isAr
+                            ? isWishlisted
+                              ? `إزالة ${pieceTitle} من المفضلة`
+                              : `إضافة ${pieceTitle} إلى المفضلة`
+                            : isWishlisted
+                              ? `Remove ${pieceTitle} from wishlist`
+                              : `Add ${pieceTitle} to wishlist`
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleWishlist(piece.id);
+                        }}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill={isWishlisted ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="share-card-btn"
+                        aria-label={
+                          isAr
+                            ? `مشاركة ${pieceTitle}`
+                            : `Share ${pieceTitle}`
+                        }
+                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSharePiece(piece);
+                        }}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <path
+                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+
+                      {(customPhotos[piece.id] || piece.image) &&
+                      !brokenImages[piece.id] ? (
+                        <img
+                          src={customPhotos[piece.id] ?? piece.image}
+                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
+                          className="gallery-img"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenImages((prev) => ({
+                              ...prev,
+                              [piece.id]: true,
+                            }))
+                          }
+                        />
+                      ) : (
+                        <AtelierGarmentPlate
+                          variant={piece.atelierPlate ?? 'belgravia'}
+                          colorId={currentSelection.colorId}
+                          code={piece.code}
+                          title={pieceTitle}
+                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
+                          lang={lang}
+                        />
+                      )}
+
+                      <label
+                        className="upload-photo-trigger"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="sr-only-file"
+                          aria-label={
+                            isAr
+                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                              : `Upload custom photo for ${piece.name}`
+                          }
+                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
+                        />
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                        <span>
+                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                        </span>
+                      </label>
+
+                      {renderCardAdminControls(piece)}
+
+                      <span className="gallery-quickview-pill">
+                        {isAr ? 'معاينة سريعة' : 'Quick View'}
+                      </span>
+                    </div>
+
+                    <div className="gallery-card-body">
+                      <div className="gallery-kicker">
+                        <span className="gallery-sku tabular-nums">
+                          {`SKU: ${piece.code}`}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {piece.denimSubcategory === 'denim-skirts'
+                            ? DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]
+                            : cutMeta
+                              ? isAr
+                                ? cutMeta.ar
+                                : cutMeta.en
+                              : DENIM_SUBCATEGORY_LABELS.jeans[lang]}
+                        </span>
+                      </div>
+
+                      <div className="gallery-title-row">
+                        <h3 className="gallery-name">
+                          {isAr ? piece.arabicName : piece.name}
+                        </h3>
+                        {renderCardPriceBlock(piece)}
+                      </div>
+
+                      <div
+                        className="gallery-card-options"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'اللون:' : 'Shade:'}{' '}
+                            <strong>
+                              {isAr
+                                ? activeColorObj.arabicName
+                                : activeColorObj.name}
+                            </strong>
+                          </span>
+                          <div
+                            className="gallery-color-row"
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري اللون لـ ${piece.arabicName}`
+                                : `Select shade for ${piece.name}`
+                            }
+                          >
+                            {piece.availableColors.map((cid) => {
+                              const c = COLOR_MAP[cid];
+                              const isSelected =
+                                currentSelection.colorId === cid;
+                              const cLabel = isAr ? c.arabicName : c.name;
+                              return (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  aria-label={cLabel}
+                                  title={cLabel}
+                                  className={`gallery-color-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      colorId: cid,
+                                    });
+                                  }}
+                                >
+                                  <span
+                                    className="gallery-color-fill"
+                                    style={{ backgroundColor: c.hex }}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'المقاس:' : 'Size:'}{' '}
+                            <strong className="tabular-nums">
+                              {currentSelection.size}
+                            </strong>
+                          </span>
+                          <div
+                            className={`gallery-size-row ${getSizeRowCountClass(
+                              (piece.availableSizes ?? SIZES).length
+                            )}`.trim()}
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري المقاس لـ ${piece.arabicName}`
+                                : `Select size for ${piece.name}`
+                            }
+                          >
+                            {(piece.availableSizes ?? SIZES).map((sz) => {
+                              const isSelected = currentSelection.size === sz;
+                              return (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  className={`gallery-size-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      size: sz,
+                                    });
+                                  }}
+                                >
+                                  {sz}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="gallery-card-actions">
+                        <a
+                          href={buildPieceWhatsappHref(piece, currentSelection)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gallery-whatsapp-btn"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr
+                              ? `اطلبي عبر واتساب (${WHATSAPP_NUMBER})`
+                              : `Order via WhatsApp (${WHATSAPP_NUMBER})`}
+                          </span>
+                        </a>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 3C) TROUSERS BY FABRIC SECTION (10 Signature Winter Fabrics) */}
+        <section id="fabrics-section" className="fabrics-section">
+          <div className="container">
+            <div className="section-header-editorial">
+              <div>
+                <p className="editorial-kicker">
+                  {isAr
+                    ? 'قسم الأقمشة · بناطيل حسب نوع القماش'
+                    : 'Fabrics Atelier · Trousers by Fabric'}
+                </p>
+                <h2 className="section-title">
+                  {isAr ? 'الأقمشة · بناطيل الشتاء الفاخرة' : 'Trousers by Fabric'}
+                </h2>
+              </div>
+
+              <div className="denim-header-actions">
+                <p className="section-sub tabular-nums">
+                  {isAr
+                    ? `استعرضي 10 أقمشة شتوية فاخرة معتمدة عالمياً بأكوادها ومقاساتها (${fabricsFilteredPieces.length} موديل).`
+                    : `Browse 10 globally tailored winter trouser fabrics with SKU codes, sizes & direct bag or WhatsApp ordering (${fabricsFilteredPieces.length} styles).`}
+                </p>
+                <button
+                  type="button"
+                  className="add-model-trigger-btn"
+                  onClick={() =>
+                    openAddModelModal(
+                      'Fabric Trousers',
+                      'jeans',
+                      'straight-leg',
+                      activeFabricTrouser === 'all' ? 'wool' : activeFabricTrouser
+                    )
+                  }
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 5v14M5 12h14"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>
+                    {isAr ? '+ إضافة بنطلون قماش جديد' : '+ Add Fabric Trouser'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="denim-subtabs-wrap">
+              <div
+                className="denim-cuts-bar"
+                role="tablist"
+                aria-label={
+                  isAr
+                    ? 'الأقسام الفرعية لأقمشة البناطيل الشتوية العشرة'
+                    : '10 Winter Trouser Fabrics'
+                }
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeFabricTrouser === 'all'}
+                  className={`denim-cut-chip${activeFabricTrouser === 'all' ? ' is-active' : ''}`}
+                  onClick={() => setActiveFabricTrouser('all')}
+                >
+                  {isAr
+                    ? `كل الأقمشة (${fabricsCatalogCombined.length})`
+                    : `All Fabrics (${fabricsCatalogCombined.length})`}
+                </button>
+                {FABRIC_TROUSER_TYPES.map((fab) => {
+                  const selected = activeFabricTrouser === fab.id;
+                  return (
+                    <button
+                      key={fab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className={`denim-cut-chip${selected ? ' is-active' : ''}`}
+                      onClick={() => setActiveFabricTrouser(fab.id)}
+                    >
+                      {isAr ? fab.ar : `${fab.en} (${fab.ar.split(' (')[0]})`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeFabricTrouser !== 'all' &&
+                (() => {
+                  const selectedMeta = FABRIC_TROUSER_TYPES.find(
+                    (f) => f.id === activeFabricTrouser
+                  );
+                  if (!selectedMeta) return null;
+                  return (
+                    <div className="fabric-description-banner">
+                      <div>
+                        <strong className="fabric-banner-title">
+                          {isAr
+                            ? selectedMeta.ar
+                            : `${selectedMeta.en} (${selectedMeta.ar.split(' (')[0]})`}
+                        </strong>
+                        <p className="fabric-banner-desc">
+                          {isAr ? selectedMeta.arDesc : selectedMeta.enDesc}
+                        </p>
+                      </div>
+                      <span className="fabric-banner-code tabular-nums">
+                        {selectedMeta.defaultSkuPrefix}01
+                      </span>
+                    </div>
+                  );
+                })()}
+            </div>
+
+            <div className="gallery-grid">
+              {fabricsFilteredPieces.map((piece) => {
+                const defaultColorObj = COLOR_MAP[piece.defaultColor];
+                const currentSelection = getPieceSelection(piece);
+                const activeColorObj = COLOR_MAP[currentSelection.colorId];
+                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
+                const isWishlisted = wishlist.includes(piece.id);
+                const pieceTitle = isAr ? piece.arabicName : piece.name;
+                const fabricMeta = piece.fabricTrouserType
+                  ? FABRIC_TROUSER_TYPES.find(
+                      (f) => f.id === piece.fabricTrouserType
+                    )
+                  : undefined;
+                const pieceSizes = piece.availableSizes ?? ['S', 'M', 'L', 'XL'];
+
+                return (
+                  <article
+                    key={piece.id}
+                    className="gallery-card"
+                    onClick={() => openQuickView(piece.id)}
+                  >
+                    <div className="gallery-visual">
+                      <button
+                        type="button"
+                        className={`wishlist-card-btn${
+                          isWishlisted ? ' is-wishlisted' : ''
+                        }`}
+                        aria-pressed={isWishlisted}
+                        aria-label={
+                          isAr
+                            ? isWishlisted
+                              ? `إزالة ${pieceTitle} من المفضلة`
+                              : `إضافة ${pieceTitle} إلى المفضلة`
+                            : isWishlisted
+                              ? `Remove ${pieceTitle} from wishlist`
+                              : `Add ${pieceTitle} to wishlist`
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleWishlist(piece.id);
+                        }}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill={isWishlisted ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="share-card-btn"
+                        aria-label={
+                          isAr
+                            ? `مشاركة ${pieceTitle}`
+                            : `Share ${pieceTitle}`
+                        }
+                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSharePiece(piece);
+                        }}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <path
+                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+
+                      {(customPhotos[piece.id] || piece.image) &&
+                      !brokenImages[piece.id] ? (
+                        <img
+                          src={customPhotos[piece.id] ?? piece.image}
+                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
+                          className="gallery-img"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenImages((prev) => ({
+                              ...prev,
+                              [piece.id]: true,
+                            }))
+                          }
+                        />
+                      ) : (
+                        <AtelierGarmentPlate
+                          variant={piece.atelierPlate ?? 'belgravia'}
+                          colorId={currentSelection.colorId}
+                          code={piece.code}
+                          title={pieceTitle}
+                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
+                          lang={lang}
+                        />
+                      )}
+
+                      <label
+                        className="upload-photo-trigger"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="sr-only-file"
+                          aria-label={
+                            isAr
+                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                              : `Upload custom photo for ${piece.name}`
+                          }
+                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
+                        />
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                        <span>
+                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                        </span>
+                      </label>
+
+                      {renderCardAdminControls(piece)}
+
+                      <span className="gallery-quickview-pill">
+                        {isAr ? 'معاينة سريعة' : 'Quick View'}
+                      </span>
+                    </div>
+
+                    <div className="gallery-card-body">
+                      <div className="gallery-kicker">
+                        <span className="gallery-sku tabular-nums">
+                          {`SKU: ${piece.code}`}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {fabricMeta
+                            ? isAr
+                              ? fabricMeta.ar
+                              : `${fabricMeta.en} (${fabricMeta.ar.split(' (')[0]})`
+                            : CATEGORY_LABELS['Fabric Trousers'][lang]}
+                        </span>
+                      </div>
+
+                      <div className="gallery-title-row">
+                        <h3 className="gallery-name">
+                          {isAr ? piece.arabicName : piece.name}
+                        </h3>
+                        {renderCardPriceBlock(piece)}
+                      </div>
+
+                      <p className="fabric-card-blurb">
+                        {isAr ? piece.arabicTagline : piece.tagline}
+                      </p>
+
+                      <div
+                        className="gallery-card-options"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'اللون:' : 'Shade:'}{' '}
+                            <strong>
+                              {isAr
+                                ? activeColorObj.arabicName
+                                : activeColorObj.name}
+                            </strong>
+                          </span>
+                          <div
+                            className="gallery-color-row"
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري اللون لـ ${piece.arabicName}`
+                                : `Select shade for ${piece.name}`
+                            }
+                          >
+                            {piece.availableColors.map((cid) => {
+                              const c = COLOR_MAP[cid];
+                              const isSelected =
+                                currentSelection.colorId === cid;
+                              const cLabel = isAr ? c.arabicName : c.name;
+                              return (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  aria-label={cLabel}
+                                  title={cLabel}
+                                  className={`gallery-color-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      colorId: cid,
+                                    });
+                                  }}
+                                >
+                                  <span
+                                    className="gallery-color-fill"
+                                    style={{ backgroundColor: c.hex }}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'المقاسات المتوفرة:' : 'Available Sizes:'}{' '}
+                            <strong className="tabular-nums">
+                              {currentSelection.size}
+                            </strong>
+                          </span>
+                          <div
+                            className={`gallery-size-row ${getSizeRowCountClass(
+                              pieceSizes.length
+                            )}`.trim()}
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري المقاس لـ ${piece.arabicName}`
+                                : `Select size for ${piece.name}`
+                            }
+                          >
+                            {pieceSizes.map((sz) => {
+                              const isSelected = currentSelection.size === sz;
+                              return (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  className={`gallery-size-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      size: sz,
+                                    });
+                                  }}
+                                >
+                                  {sz}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="gallery-card-actions-dual"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="gallery-add-bag-btn"
+                          onClick={() =>
+                            addItemsToBag([
+                              {
+                                pieceId: piece.id,
+                                colorId: currentSelection.colorId,
+                                size: currentSelection.size,
+                              },
+                            ])
+                          }
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M6 7h12l1.2 13H4.8L6 7Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinejoin="round"
+                            />
+                            <path
+                              d="M9 7V5.5a3 3 0 0 1 6 0V7"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}
+                          </span>
+                        </button>
+
+                        <a
+                          href={buildPieceWhatsappHref(piece, currentSelection)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gallery-whatsapp-btn"
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'اطلب عبر واتساب' : 'Order via WhatsApp'}
+                          </span>
+                        </a>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 3D) TOPS & BLOUSES SECTION (10 Signature Winter Styles) */}
+        <section id="tops-section" className="tops-section">
+          <div className="container">
+            <div className="section-header-editorial">
+              <div>
+                <p className="editorial-kicker">
+                  {isAr
+                    ? 'تشكيلة الشتاء · البلوز والكنزات'
+                    : 'Winter Wardrobe · Tops & Blouses'}
+                </p>
+                <h2 className="section-title">
+                  {isAr
+                    ? 'البلوز والكنزات (Tops & Blouses)'
+                    : 'Tops & Blouses'}
+                </h2>
+              </div>
+
+              <div className="denim-header-actions">
+                <p className="section-sub tabular-nums">
+                  {isAr
+                    ? `استعرضي 10 أقسام شتوية معتمدة للكنزات والبلوز والقمصان بأكوادها ومقاساتها (${topsFilteredPieces.length} موديل).`
+                    : `Browse 10 globally curated knitwear, shirts & blouse categories with SKU codes, sizes & direct bag or WhatsApp ordering (${topsFilteredPieces.length} styles).`}
+                </p>
+                <button
+                  type="button"
+                  className="add-model-trigger-btn"
+                  onClick={() =>
+                    openAddModelModal(
+                      'Shirts & Blouses',
+                      'jeans',
+                      'straight-leg',
+                      'wool',
+                      activeTopSubcategory === 'all'
+                        ? 'knit-sweaters'
+                        : activeTopSubcategory
+                    )
+                  }
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 5v14M5 12h14"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>
+                    {isAr ? '+ إضافة بلوز أو كنزة جديدة' : '+ Add Top / Blouse'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="denim-subtabs-wrap">
+              <div
+                className="denim-cuts-bar"
+                role="tablist"
+                aria-label={
+                  isAr
+                    ? 'الأقسام الفرعية للبلوز والكنزات العشرة'
+                    : '10 Tops & Blouses Categories'
+                }
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTopSubcategory === 'all'}
+                  className={`denim-cut-chip${activeTopSubcategory === 'all' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTopSubcategory('all')}
+                >
+                  {isAr
+                    ? `كل الموديلات (${topsCatalogCombined.length})`
+                    : `All Tops & Blouses (${topsCatalogCombined.length})`}
+                </button>
+                {TOPS_SUBCATEGORIES.map((sub) => {
+                  const selected = activeTopSubcategory === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className={`denim-cut-chip${selected ? ' is-active' : ''}`}
+                      onClick={() => setActiveTopSubcategory(sub.id)}
+                    >
+                      {isAr ? sub.ar : `${sub.en} (${sub.ar.split(' (')[0]})`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeTopSubcategory !== 'all' &&
+                (() => {
+                  const selectedTopMeta = TOPS_SUBCATEGORIES.find(
+                    (t) => t.id === activeTopSubcategory
+                  );
+                  if (!selectedTopMeta) return null;
+                  return (
+                    <div className="fabric-description-banner">
+                      <div>
+                        <strong className="fabric-banner-title">
+                          {isAr
+                            ? selectedTopMeta.ar
+                            : `${selectedTopMeta.en} (${selectedTopMeta.ar.split(' (')[0]})`}
+                        </strong>
+                        <p className="fabric-banner-desc">
+                          {isAr ? selectedTopMeta.arDesc : selectedTopMeta.enDesc}
+                        </p>
+                      </div>
+                      <span className="fabric-banner-code tabular-nums">
+                        {selectedTopMeta.defaultSkuPrefix}01
+                      </span>
+                    </div>
+                  );
+                })()}
+            </div>
+
+            <div className="gallery-grid">
+              {topsFilteredPieces.map((piece) => {
+                const defaultColorObj = COLOR_MAP[piece.defaultColor];
+                const currentSelection = getPieceSelection(piece);
+                const activeColorObj = COLOR_MAP[currentSelection.colorId];
+                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
+                const isWishlisted = wishlist.includes(piece.id);
+                const pieceTitle = isAr ? piece.arabicName : piece.name;
+                const topMeta = piece.topSubcategory
+                  ? TOPS_SUBCATEGORIES.find((t) => t.id === piece.topSubcategory)
+                  : undefined;
+                const pieceSizes = piece.availableSizes ?? ['S', 'M', 'L', 'XL'];
+
+                return (
+                  <article
+                    key={piece.id}
+                    className="gallery-card"
+                    onClick={() => openQuickView(piece.id)}
+                  >
+                    <div className="gallery-visual">
+                      <button
+                        type="button"
+                        className={`wishlist-card-btn${
+                          isWishlisted ? ' is-wishlisted' : ''
+                        }`}
+                        aria-pressed={isWishlisted}
+                        aria-label={
+                          isAr
+                            ? isWishlisted
+                              ? `إزالة ${pieceTitle} من المفضلة`
+                              : `إضافة ${pieceTitle} إلى المفضلة`
+                            : isWishlisted
+                              ? `Remove ${pieceTitle} from wishlist`
+                              : `Add ${pieceTitle} to wishlist`
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleWishlist(piece.id);
+                        }}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill={isWishlisted ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="share-card-btn"
+                        aria-label={
+                          isAr
+                            ? `مشاركة ${pieceTitle}`
+                            : `Share ${pieceTitle}`
+                        }
+                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSharePiece(piece);
+                        }}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <path
+                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+
+                      {(customPhotos[piece.id] || piece.image) &&
+                      !brokenImages[piece.id] ? (
+                        <img
+                          src={customPhotos[piece.id] ?? piece.image}
+                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
+                          className="gallery-img"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenImages((prev) => ({
+                              ...prev,
+                              [piece.id]: true,
+                            }))
+                          }
+                        />
+                      ) : (
+                        <AtelierGarmentPlate
+                          variant={piece.atelierPlate ?? 'solace'}
+                          colorId={currentSelection.colorId}
+                          code={piece.code}
+                          title={pieceTitle}
+                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
+                          lang={lang}
+                        />
+                      )}
+
+                      <label
+                        className="upload-photo-trigger"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="sr-only-file"
+                          aria-label={
+                            isAr
+                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                              : `Upload custom photo for ${piece.name}`
+                          }
+                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
+                        />
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                        <span>
+                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                        </span>
+                      </label>
+
+                      {renderCardAdminControls(piece)}
+
+                      <span className="gallery-quickview-pill">
+                        {isAr ? 'معاينة سريعة' : 'Quick View'}
+                      </span>
+                    </div>
+
+                    <div className="gallery-card-body">
+                      <div className="gallery-kicker">
+                        <span className="gallery-sku tabular-nums">
+                          {`SKU: ${piece.code}`}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {topMeta
+                            ? isAr
+                              ? topMeta.ar
+                              : `${topMeta.en} (${topMeta.ar.split(' (')[0]})`
+                            : CATEGORY_LABELS['Shirts & Blouses'][lang]}
+                        </span>
+                      </div>
+
+                      <div className="gallery-title-row">
+                        <h3 className="gallery-name">
+                          {isAr ? piece.arabicName : piece.name}
+                        </h3>
+                        {renderCardPriceBlock(piece)}
+                      </div>
+
+                      <p className="fabric-card-blurb">
+                        {isAr ? piece.arabicTagline : piece.tagline}
+                      </p>
+
+                      <div
+                        className="gallery-card-options"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'اللون:' : 'Shade:'}{' '}
+                            <strong>
+                              {isAr
+                                ? activeColorObj.arabicName
+                                : activeColorObj.name}
+                            </strong>
+                          </span>
+                          <div
+                            className="gallery-color-row"
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري اللون لـ ${piece.arabicName}`
+                                : `Select shade for ${piece.name}`
+                            }
+                          >
+                            {piece.availableColors.map((cid) => {
+                              const c = COLOR_MAP[cid];
+                              const isSelected =
+                                currentSelection.colorId === cid;
+                              const cLabel = isAr ? c.arabicName : c.name;
+                              return (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  aria-label={cLabel}
+                                  title={cLabel}
+                                  className={`gallery-color-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      colorId: cid,
+                                    });
+                                  }}
+                                >
+                                  <span
+                                    className="gallery-color-fill"
+                                    style={{ backgroundColor: c.hex }}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'المقاسات المتوفرة:' : 'Available Sizes:'}{' '}
+                            <strong className="tabular-nums">
+                              {currentSelection.size === 'One Size' && isAr
+                                ? 'One Size (يناسب S إلى XL)'
+                                : currentSelection.size}
+                            </strong>
+                          </span>
+                          <div
+                            className={`gallery-size-row ${getSizeRowCountClass(
+                              pieceSizes.length
+                            )}`.trim()}
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري المقاس لـ ${piece.arabicName}`
+                                : `Select size for ${piece.name}`
+                            }
+                          >
+                            {pieceSizes.map((sz) => {
+                              const isSelected = currentSelection.size === sz;
+                              const szLabel =
+                                sz === 'One Size' && isAr
+                                  ? 'One Size (يناسب من S إلى XL)'
+                                  : sz;
+                              return (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  className={`gallery-size-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      size: sz,
+                                    });
+                                  }}
+                                >
+                                  {szLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="gallery-card-actions-dual"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="gallery-add-bag-btn"
+                          onClick={() =>
+                            addItemsToBag([
+                              {
+                                pieceId: piece.id,
+                                colorId: currentSelection.colorId,
+                                size: currentSelection.size,
+                              },
+                            ])
+                          }
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M6 7h12l1.2 13H4.8L6 7Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinejoin="round"
+                            />
+                            <path
+                              d="M9 7V5.5a3 3 0 0 1 6 0V7"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}
+                          </span>
+                        </button>
+
+                        <a
+                          href={buildPieceWhatsappHref(piece, currentSelection)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gallery-whatsapp-btn"
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'اطلب عبر واتساب' : 'Order via WhatsApp'}
+                          </span>
+                        </a>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 3E) COATS & JACKETS SECTION (10 Signature Winter Outerwear Categories) */}
+        <section id="coats-section" className="coats-section">
+          <div className="container">
+            <div className="section-header-editorial">
+              <div>
+                <p className="editorial-kicker">
+                  {isAr
+                    ? 'تشكيلة الشتاء · المعاطف والجاكيتات'
+                    : 'Winter Wardrobe · Coats & Jackets'}
+                </p>
+                <h2 className="section-title">
+                  {isAr
+                    ? 'المعاطف والجاكيتات (Coats & Jackets)'
+                    : 'Coats & Jackets'}
+                </h2>
+              </div>
+
+              <div className="denim-header-actions">
+                <p className="section-sub tabular-nums">
+                  {isAr
+                    ? `استعرضي 10 أقسام شتوية معتمدة للمعاطف والجاكيتات الفاخرة بأكوادها ومقاساتها (${coatsFilteredPieces.length} موديل).`
+                    : `Browse 10 globally curated winter outerwear categories with SKU codes, sizes & direct bag or WhatsApp ordering (${coatsFilteredPieces.length} styles).`}
+                </p>
+                <button
+                  type="button"
+                  className="add-model-trigger-btn"
+                  onClick={() =>
+                    openAddModelModal(
+                      'Coats & Jackets',
+                      'jeans',
+                      'straight-leg',
+                      'wool',
+                      'knit-sweaters',
+                      activeCoatSubcategory === 'all'
+                        ? 'wool-overcoats'
+                        : activeCoatSubcategory
+                    )
+                  }
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 5v14M5 12h14"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>
+                    {isAr ? '+ إضافة معطف أو جاكيت جديد' : '+ Add Coat / Jacket'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="denim-subtabs-wrap">
+              <div
+                className="denim-cuts-bar"
+                role="tablist"
+                aria-label={
+                  isAr
+                    ? 'الأقسام الفرعية للمعاطف والجاكيتات العشرة'
+                    : '10 Coats & Jackets Categories'
+                }
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCoatSubcategory === 'all'}
+                  className={`denim-cut-chip${activeCoatSubcategory === 'all' ? ' is-active' : ''}`}
+                  onClick={() => setActiveCoatSubcategory('all')}
+                >
+                  {isAr
+                    ? `كل الموديلات (${coatsCatalogCombined.length})`
+                    : `All Coats & Jackets (${coatsCatalogCombined.length})`}
+                </button>
+                {COAT_SUBCATEGORIES.map((sub) => {
+                  const selected = activeCoatSubcategory === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className={`denim-cut-chip${selected ? ' is-active' : ''}`}
+                      onClick={() => setActiveCoatSubcategory(sub.id)}
+                    >
+                      {isAr ? sub.ar : `${sub.en} (${sub.ar.split(' (')[0]})`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeCoatSubcategory !== 'all' &&
+                (() => {
+                  const selectedCoatMeta = COAT_SUBCATEGORIES.find(
+                    (c) => c.id === activeCoatSubcategory
+                  );
+                  if (!selectedCoatMeta) return null;
+                  return (
+                    <div className="fabric-description-banner">
+                      <div>
+                        <strong className="fabric-banner-title">
+                          {isAr
+                            ? selectedCoatMeta.ar
+                            : `${selectedCoatMeta.en} (${selectedCoatMeta.ar.split(' (')[0]})`}
+                        </strong>
+                        <p className="fabric-banner-desc">
+                          {isAr ? selectedCoatMeta.arDesc : selectedCoatMeta.enDesc}
+                        </p>
+                      </div>
+                      <span className="fabric-banner-code tabular-nums">
+                        {selectedCoatMeta.defaultSkuPrefix}01
+                      </span>
+                    </div>
+                  );
+                })()}
+            </div>
+
+            <div className="gallery-grid">
+              {coatsFilteredPieces.map((piece) => {
+                const defaultColorObj = COLOR_MAP[piece.defaultColor];
+                const currentSelection = getPieceSelection(piece);
+                const activeColorObj = COLOR_MAP[currentSelection.colorId];
+                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
+                const isWishlisted = wishlist.includes(piece.id);
+                const pieceTitle = isAr ? piece.arabicName : piece.name;
+                const coatMeta = piece.coatSubcategory
+                  ? COAT_SUBCATEGORIES.find((c) => c.id === piece.coatSubcategory)
+                  : undefined;
+                const pieceSizes = piece.availableSizes ?? ['S', 'M', 'L', 'XL'];
+
+                return (
+                  <article
+                    key={piece.id}
+                    className="gallery-card"
+                    onClick={() => openQuickView(piece.id)}
+                  >
+                    <div className="gallery-visual">
+                      <button
+                        type="button"
+                        className={`wishlist-card-btn${
+                          isWishlisted ? ' is-wishlisted' : ''
+                        }`}
+                        aria-pressed={isWishlisted}
+                        aria-label={
+                          isAr
+                            ? isWishlisted
+                              ? `إزالة ${pieceTitle} من المفضلة`
+                              : `إضافة ${pieceTitle} إلى المفضلة`
+                            : isWishlisted
+                              ? `Remove ${pieceTitle} from wishlist`
+                              : `Add ${pieceTitle} to wishlist`
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleWishlist(piece.id);
+                        }}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill={isWishlisted ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="share-card-btn"
+                        aria-label={
+                          isAr
+                            ? `مشاركة ${pieceTitle}`
+                            : `Share ${pieceTitle}`
+                        }
+                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSharePiece(piece);
+                        }}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
+                          <path
+                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+
+                      {(customPhotos[piece.id] || piece.image) &&
+                      !brokenImages[piece.id] ? (
+                        <img
+                          src={customPhotos[piece.id] ?? piece.image}
+                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
+                          className="gallery-img"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenImages((prev) => ({
+                              ...prev,
+                              [piece.id]: true,
+                            }))
+                          }
+                        />
+                      ) : (
+                        <AtelierGarmentPlate
+                          variant={piece.atelierPlate ?? 'belgravia'}
+                          colorId={currentSelection.colorId}
+                          code={piece.code}
+                          title={pieceTitle}
+                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
+                          lang={lang}
+                        />
+                      )}
+
+                      <label
+                        className="upload-photo-trigger"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="sr-only-file"
+                          aria-label={
+                            isAr
+                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                              : `Upload custom photo for ${piece.name}`
+                          }
+                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
+                        />
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                        <span>
+                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                        </span>
+                      </label>
+
+                      {renderCardAdminControls(piece)}
+
+                      <span className="gallery-quickview-pill">
+                        {isAr ? 'معاينة سريعة' : 'Quick View'}
+                      </span>
+                    </div>
+
+                    <div className="gallery-card-body">
+                      <div className="gallery-kicker">
+                        <span className="gallery-sku tabular-nums">
+                          {`SKU: ${piece.code}`}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {coatMeta
+                            ? isAr
+                              ? coatMeta.ar
+                              : `${coatMeta.en} (${coatMeta.ar.split(' (')[0]})`
+                            : CATEGORY_LABELS['Coats & Jackets'][lang]}
+                        </span>
+                      </div>
+
+                      <div className="gallery-title-row">
+                        <h3 className="gallery-name">
+                          {isAr ? piece.arabicName : piece.name}
+                        </h3>
+                        {renderCardPriceBlock(piece)}
+                      </div>
+
+                      <p className="fabric-card-blurb">
+                        {isAr ? piece.arabicTagline : piece.tagline}
+                      </p>
+
+                      <div
+                        className="gallery-card-options"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'اللون:' : 'Shade:'}{' '}
+                            <strong>
+                              {isAr
+                                ? activeColorObj.arabicName
+                                : activeColorObj.name}
+                            </strong>
+                          </span>
+                          <div
+                            className="gallery-color-row"
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري اللون لـ ${piece.arabicName}`
+                                : `Select shade for ${piece.name}`
+                            }
+                          >
+                            {piece.availableColors.map((cid) => {
+                              const c = COLOR_MAP[cid];
+                              const isSelected =
+                                currentSelection.colorId === cid;
+                              const cLabel = isAr ? c.arabicName : c.name;
+                              return (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  aria-label={cLabel}
+                                  title={cLabel}
+                                  className={`gallery-color-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      colorId: cid,
+                                    });
+                                  }}
+                                >
+                                  <span
+                                    className="gallery-color-fill"
+                                    style={{ backgroundColor: c.hex }}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="gallery-option-row">
+                          <span className="gallery-option-label">
+                            {isAr ? 'المقاسات المتوفرة:' : 'Available Sizes:'}{' '}
+                            <strong className="tabular-nums">
+                              {currentSelection.size === 'One Size' && isAr
+                                ? 'One Size (يناسب S إلى XL)'
+                                : currentSelection.size}
+                            </strong>
+                          </span>
+                          <div
+                            className={`gallery-size-row ${getSizeRowCountClass(
+                              pieceSizes.length
+                            )}`.trim()}
+                            role="radiogroup"
+                            aria-label={
+                              isAr
+                                ? `اختاري المقاس لـ ${piece.arabicName}`
+                                : `Select size for ${piece.name}`
+                            }
+                          >
+                            {pieceSizes.map((sz) => {
+                              const isSelected = currentSelection.size === sz;
+                              const szLabel =
+                                sz === 'One Size' && isAr
+                                  ? 'One Size (يناسب من S إلى XL)'
+                                  : sz;
+                              return (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  className={`gallery-size-btn${
+                                    isSelected ? ' is-active' : ''
+                                  }`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePieceSelection(piece.id, {
+                                      size: sz,
+                                    });
+                                  }}
+                                >
+                                  {szLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="gallery-card-actions-dual"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="gallery-add-bag-btn"
+                          onClick={() =>
+                            addItemsToBag([
+                              {
+                                pieceId: piece.id,
+                                colorId: currentSelection.colorId,
+                                size: currentSelection.size,
+                              },
+                            ])
+                          }
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M6 7h12l1.2 13H4.8L6 7Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinejoin="round"
+                            />
+                            <path
+                              d="M9 7V5.5a3 3 0 0 1 6 0V7"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}
+                          </span>
+                        </button>
+
+                        <a
+                          href={buildPieceWhatsappHref(piece, currentSelection)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gallery-whatsapp-btn"
+                        >
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'اطلب عبر واتساب' : 'Order via WhatsApp'}
+                          </span>
+                        </a>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* DESIGNERS & ATELIER SECTION (House Couturiers + From Sketch to Reality) */}
+        <DesignersAtelierSection
+          lang={lang}
+          designers={designers}
+          activeDesignerId={designerFilterId}
+          onViewDesignerDesigns={handleViewDesignerDesigns}
+          onOrderSketchDesign={(skuCode) => {
+            const target = allPiecesForLookup.find(
+              (p) => normalizeSkuCode(p.code) === normalizeSkuCode(skuCode)
+            );
+            if (target) {
+              openQuickView(target.id);
+            } else {
+              document
+                .getElementById('collection')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }}
+        />
+
+        {/* 4) BOUTIQUE STORY SECTION (Luxury Packaging & Elegance in Every Detail) */}
+        <section id="boutique-story" className="story-section">
+          <div className="container">
+            <div className="story-grid">
+              <div className="story-media-card">
+                {!brokenImages['story-packaging'] ? (
+                  <img
+                    src={LUXURY_PACKAGING_IMAGE}
+                    alt={
+                      isAr
+                        ? 'تغليف بوتيك لافندر فيلدز الفاخر بعلبة عاجية مذهبة وشريط حريري برونزي وحقيبة قماشية تحمل شعار LF'
+                        : 'Lavender Fields luxury boutique packaging in warm ivory box embossed in champagne gold with bronze silk ribbon and LF monogrammed cotton garment bag'
+                    }
+                    className="story-media-img"
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setBrokenImages((prev) => ({
+                        ...prev,
+                        'story-packaging': true,
+                      }))
+                    }
+                  />
+                ) : (
+                  <AtelierGarmentPlate
+                    variant="solace"
+                    colorId="warm-cream"
+                    code="LF-ATELIER"
+                    title={
+                      isAr
+                        ? 'تغليف بوتيك لافندر فيلدز الفاخر'
+                        : 'Lavender Fields Signature Packaging'
+                    }
+                    weightLabel={
+                      isAr ? 'أناقة في كل تفصيل' : 'Elegance in Every Detail'
+                    }
+                    lang={lang}
+                  />
+                )}
+              </div>
+
+              <div className="story-content">
+                <div>
+                  <p className="editorial-kicker">
+                    {isAr
+                      ? 'قصة البوتيك · Elegance in Every Detail'
+                      : 'Boutique Story · Elegance in Every Detail'}
+                  </p>
+                  <h2 className="section-title">
+                    {isAr ? 'قصة لافندر فيلدز' : 'The Story of Lavender Fields'}
+                  </h2>
+                </div>
+
+                <p className="story-body-text">
+                  {isAr
+                    ? 'وُلِد بوتيك لافندر فيلدز من شغفٍ عميق بالتفاصيل التي تصنع حضور المرأة الراقية. من اختيار أرقى أنواع الجوخ الشتوي والمخمل والحرير، إلى القصّات المدروسة التي تمنحكِ انسيابية وثقة في كل إطلالة.'
+                    : 'Lavender Fields was born from a quiet devotion to the details that shape a woman’s presence. From first-grade winter wool broadcloth, velvet, and silk to balanced tailoring that moves effortlessly from morning salon to evening reception.'}
+                </p>
+
+                <p className="story-body-text">
+                  {isAr
+                    ? 'وتمتد تجربتنا إلى لحظة استلام قطعتكِ؛ حيث تُجهّز كل قطعة داخل تغليفنا العاجي الفاخر المختوم بشعار LF وشريط الساتان البرونزي لتصلكِ كهديةٍ تليق بذوقكِ.'
+                    : 'Every piece arrives in our signature ivory presentation box, wrapped in tissue and bronze silk ribbon with our LF monogrammed garment bag — crafted so unboxing feels just as timeless as wearing the garment.'}
+                </p>
+
+                <div className="story-pillars">
+                  <div className="story-pillar">
+                    <h3 className="story-pillar-title">
+                      {isAr ? 'أقمشة منتقاة' : 'Curated Fabrics'}
+                    </h3>
+                    <p className="story-pillar-desc">
+                      {isAr
+                        ? 'جوخ نوع أول، مخمل، شاموا وحرير مختارة للدفء والثبات.'
+                        : 'First-grade wool broadcloth, velvet, suede, and tailored silk.'}
+                    </p>
+                  </div>
+                  <div className="story-pillar">
+                    <h3 className="story-pillar-title">
+                      {isAr ? 'تفصيل متقن' : 'Precision Cut'}
+                    </h3>
+                    <p className="story-pillar-desc">
+                      {isAr
+                        ? 'بطانات متكاملة وتشطيب يدوي مريح بمقاسات مدروسة.'
+                        : 'Full interior linings and balanced architectural silhouettes.'}
+                    </p>
+                  </div>
+                  <div className="story-pillar">
+                    <h3 className="story-pillar-title">
+                      {isAr ? 'تغليف فاخر' : 'Luxury Packaging'}
+                    </h3>
+                    <p className="story-pillar-desc">
+                      {isAr
+                        ? 'علبة عاجية مذهبة بشعار البوتيك وشريط ساتان برونزي.'
+                        : 'Gold-stamped ivory presentation box with bronze satin ribbon.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 5) CONTACT SECTION (Direct Boutique Line 0982131554 & WhatsApp Concierge) */}
+        <section id="contact" className="contact-section">
+          <div className="container">
+            <div className="contact-panel">
+              <div>
+                <p className="editorial-kicker">
+                  {isAr
+                    ? 'خدمة العميلات · استشارة خاصة'
+                    : 'Boutique Concierge · Personal Styling'}
+                </p>
+                <h2 className="section-title">
+                  {isAr ? 'تواصل معنا' : 'Contact Us'}
+                </h2>
+                <p className="section-sub" style={{ marginTop: 14 }}>
+                  {isAr
+                    ? 'يسعد فريق بوتيك لافندر فيلدز بمساعدتكِ في اختيار المقاس واللون المناسبين أو تجهيز طلبكِ وتغليفه الفاخر مباشرة عبر واتساب أو الهاتف.'
+                    : 'Our Lavender Fields atelier team is happy to advise on fit, fabric shades, or prepare your wrapped order directly via WhatsApp or phone.'}
+                </p>
+
+                <div className="contact-meta-grid" style={{ marginTop: 24 }}>
+                  <div className="contact-info-tile">
+                    <span className="contact-tile-label">
+                      {isAr ? 'رقم البوتيك وواتساب' : 'Boutique Phone & WhatsApp'}
+                    </span>
+                    <a href={`tel:${TEL_E164}`} className="contact-tile-value">
+                      {WHATSAPP_NUMBER}
+                    </a>
+                  </div>
+                  <div className="contact-info-tile">
+                    <span className="contact-tile-label">
+                      {isAr ? 'شعار الدار' : 'House Motto'}
+                    </span>
+                    <span className="contact-tile-value is-text">
+                      Elegance in Every Detail
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="contact-actions-col">
+                <a
+                  href={directWhatsappInquiryHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-primary btn-full"
+                >
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>
+                    {isAr
+                      ? `تواصلي عبر واتساب (${WHATSAPP_NUMBER})`
+                      : `Message on WhatsApp (${WHATSAPP_NUMBER})`}
+                  </span>
+                </a>
+
+                <a
+                  href={`tel:${TEL_E164}`}
+                  className="btn btn-gold-outline btn-full"
+                >
+                  {isAr
+                    ? `اتصال مباشر: ${WHATSAPP_NUMBER}`
+                    : `Call Boutique: ${WHATSAPP_NUMBER}`}
+                </a>
+
+                <a href="#collection" className="btn btn-secondary btn-full">
+                  {isAr ? 'استعراض التشكيلة الشتوية' : 'Browse Winter Collection'}
+                </a>
+              </div>
             </div>
           </div>
         </section>
       </main>
 
       <footer className="site-footer">
-        <div className="container footer-inner">
-          <span className="footer-brand">LAVENDER FIELDS</span>
-          <span>Quiet Luxury Women&apos;s Capsule Boutique</span>
-          <span>© 2026 Lavender Fields</span>
+        <div className="container">
+          <div className="footer-signature-row">
+            <p className="footer-signature-slogan">{BRAND_TAGLINE.combined}</p>
+            <span className="footer-signature-sub">
+              {isAr
+                ? 'لافندر فيلدز للأزياء النسائية الفاخرة — نصمم لكل امرأة رداءً يجسد حكايتها الخاصة.'
+                : 'Lavender Fields Luxury Women’s Atelier — Crafting garments that embody your story.'}
+            </span>
+          </div>
+
+          <div className="footer-inner">
+            <span className="footer-brand">
+              LF · {isAr ? 'لافندر فيلدز' : 'LAVENDER FIELDS'}
+            </span>
+            <span>
+              {isAr
+                ? '© 2026 بوتيك لافندر فيلدز. جميع الحقوق محفوظة.'
+                : '© 2026 Lavender Fields Boutique. All rights reserved.'}
+            </span>
+            <div className="footer-end-group">
+              <a href={`tel:${TEL_E164}`} style={{ direction: 'ltr' }}>
+                {WHATSAPP_NUMBER}
+              </a>
+            <button
+              type="button"
+              className={`footer-admin-btn${adminMode ? ' is-active' : ''}`}
+              onClick={() => {
+                setAdminMode((prev) => !prev);
+                setAdminStatusNote(null);
+              }}
+              title={
+                isAr
+                  ? 'لوحة الإدارة السريعة (Alt+A)'
+                  : 'Quick Admin Mode (Alt+A)'
+              }
+              aria-label={
+                isAr ? 'تبديل وضع الإدارة السريعة' : 'Toggle Quick Admin Mode'
+              }
+              aria-pressed={adminMode}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2Zm10-10V7a4 4 0 1 0-8 0v4"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            </div>
+          </div>
         </div>
       </footer>
+
+      {adminMode && (
+        <aside
+          className="admin-quick-bar"
+          role="region"
+          aria-label={isAr ? 'لوحة الإدارة السريعة' : 'Quick Admin Panel'}
+        >
+          <div className="admin-quick-info">
+            <strong className="admin-quick-title">
+              {isAr ? 'وضع الإدارة السريعة مفعل' : 'Quick Admin Mode Active'}
+            </strong>
+            <span className="admin-quick-sub">
+              {adminStatusNote ??
+                (isAr
+                  ? 'اضغطي على السعر لتعديله فوراً، أو استخدمي "تعديل" و"حذف" على أي بطاقة'
+                  : 'Click any price badge to edit inline, or use "Edit" and "Delete" on cards')}
+            </span>
+          </div>
+
+          <div className="admin-quick-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() =>
+                openAddModelModal(
+                  'Fabric Trousers',
+                  'jeans',
+                  'straight-leg',
+                  activeFabricTrouser === 'all' ? 'wool' : activeFabricTrouser
+                )
+              }
+            >
+              {isAr ? '+ إضافة منتج جديد' : '+ Add New Product'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
+              onClick={() => {
+                setAdminModalTab('designers');
+                setSheetsModalOpen(true);
+              }}
+            >
+              {isAr
+                ? 'إدارة المصممين والتصاميم'
+                : 'Manage Designers'}
+            </button>
+            {deletedModelIds.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-gold-outline"
+                onClick={handleRestoreDeletedModels}
+              >
+                {isAr
+                  ? `استعادة المحذوف (${deletedModelIds.length})`
+                  : `Restore Deleted (${deletedModelIds.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setAdminMode(false)}
+            >
+              {isAr ? 'إغلاق الإدارة' : 'Exit Admin'}
+            </button>
+          </div>
+        </aside>
+      )}
 
       {/* QUICK-VIEW MODAL */}
       {quickViewPiece && (
         <div
           className="qv-backdrop"
           role="presentation"
-          onClick={() => setQuickViewPieceId(null)}
+          onClick={() => {
+            setQuickViewPieceId(null);
+            setSizeGuideOpen(false);
+          }}
         >
           <div
             className="qv-modal"
@@ -1080,8 +6318,11 @@ export default function App() {
             <button
               type="button"
               className="qv-close-btn"
-              aria-label="Close quick view"
-              onClick={() => setQuickViewPieceId(null)}
+              aria-label={isAr ? 'إغلاق المعاينة السريعة' : 'Close quick view'}
+              onClick={() => {
+                setQuickViewPieceId(null);
+                setSizeGuideOpen(false);
+              }}
             >
               <svg
                 width="16"
@@ -1108,19 +6349,29 @@ export default function App() {
                     src={
                       customPhotos[quickViewPiece.id] ?? quickViewPiece.image
                     }
-                    alt={quickViewPiece.imageAlt}
+                    alt={
+                      isAr
+                        ? quickViewPiece.arabicImageAlt
+                        : quickViewPiece.imageAlt
+                    }
                     className="qv-media-img"
                     referrerPolicy="no-referrer"
                   />
                 ) : (
                   <AtelierGarmentPlate
                     variant={quickViewPiece.atelierPlate ?? 'belgravia'}
-                    colorId={selections[quickViewPiece.id].colorId}
+                    colorId={getPieceSelection(quickViewPiece).colorId}
                     code={quickViewPiece.code}
-                    title={quickViewPiece.name}
-                    weightLabel={quickViewPiece.specs.weight
+                    title={
+                      isAr ? quickViewPiece.arabicName : quickViewPiece.name
+                    }
+                    weightLabel={(isAr
+                      ? quickViewPiece.arabicSpecs.weight
+                      : quickViewPiece.specs.weight
+                    )
                       .split('·')[0]
                       .trim()}
+                    lang={lang}
                   />
                 )}
               </div>
@@ -1130,20 +6381,28 @@ export default function App() {
                   className="qv-swatch-chip"
                   style={{
                     backgroundColor:
-                      COLOR_MAP[selections[quickViewPiece.id].colorId].hex,
+                      COLOR_MAP[getPieceSelection(quickViewPiece).colorId].hex,
                   }}
                 />
                 <div className="qv-swatch-caption">
                   <strong>
-                    Selected Shade:{' '}
-                    {COLOR_MAP[selections[quickViewPiece.id].colorId].name}
+                    {isAr ? 'اللون المختار:' : 'Selected Shade:'}{' '}
+                    {isAr
+                      ? COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
+                          .arabicName
+                      : COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
+                          .name}
                   </strong>
                   <span>
                     {quickViewPiece.image &&
-                    selections[quickViewPiece.id].colorId !==
+                    getPieceSelection(quickViewPiece).colorId !==
                       quickViewPiece.defaultColor
-                      ? `Atelier photo displays ${COLOR_MAP[quickViewPiece.defaultColor].name}; swatch reflects ${COLOR_MAP[selections[quickViewPiece.id].colorId].name}.`
-                      : `${quickViewPiece.specs.composition}`}
+                      ? isAr
+                        ? `صورة الأتيليه تعرض لون ${COLOR_MAP[quickViewPiece.defaultColor].arabicName}؛ العيّنة تعكس لون ${COLOR_MAP[getPieceSelection(quickViewPiece).colorId].arabicName}.`
+                        : `Atelier photo displays ${COLOR_MAP[quickViewPiece.defaultColor].name}; swatch reflects ${COLOR_MAP[getPieceSelection(quickViewPiece).colorId].name}.`
+                      : isAr
+                        ? quickViewPiece.arabicSpecs.composition
+                        : quickViewPiece.specs.composition}
                   </span>
                 </div>
               </div>
@@ -1152,44 +6411,54 @@ export default function App() {
             <div className="qv-details-col">
               <div>
                 <p className="editorial-kicker" style={{ marginBottom: 6 }}>
-                  {quickViewPiece.code} · {quickViewPiece.category}
+                  {quickViewPiece.code} ·{' '}
+                  {CATEGORY_LABELS[quickViewPiece.category][lang]}
                 </p>
                 <h2 id="qv-modal-title" className="qv-title">
-                  {quickViewPiece.name}
+                  {isAr ? quickViewPiece.arabicName : quickViewPiece.name}
                 </h2>
                 <p className="qv-price tabular-nums" style={{ marginTop: 8 }}>
                   {formatMoney(quickViewPiece.price)}
                 </p>
                 <p className="look-subtitle" style={{ marginTop: 10 }}>
-                  {quickViewPiece.tagline}
+                  {isAr ? quickViewPiece.arabicTagline : quickViewPiece.tagline}
                 </p>
               </div>
 
               {/* Exact Color Swatch Selector */}
               <div className="qv-control-group">
                 <div className="qv-control-label">
-                  <span>Color</span>
+                  <span>{isAr ? 'اللون' : 'Color'}</span>
                   <strong>
-                    {COLOR_MAP[selections[quickViewPiece.id].colorId].name}
+                    {isAr
+                      ? COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
+                          .arabicName
+                      : COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
+                          .name}
                   </strong>
                 </div>
                 <div
                   className="qv-swatch-grid"
                   role="radiogroup"
-                  aria-label={`Select color for ${quickViewPiece.name}`}
+                  aria-label={
+                    isAr
+                      ? `اختاري اللون لـ ${quickViewPiece.arabicName}`
+                      : `Select color for ${quickViewPiece.name}`
+                  }
                 >
                   {quickViewPiece.availableColors.map((cid) => {
                     const c = COLOR_MAP[cid];
                     const isSelected =
-                      selections[quickViewPiece.id].colorId === cid;
+                      getPieceSelection(quickViewPiece).colorId === cid;
+                    const cLabel = isAr ? c.arabicName : c.name;
                     return (
                       <button
                         key={cid}
                         type="button"
                         role="radio"
                         aria-checked={isSelected}
-                        aria-label={c.name}
-                        title={c.name}
+                        aria-label={cLabel}
+                        title={cLabel}
                         className={`swatch-ring-btn${
                           isSelected ? ' is-active' : ''
                         }`}
@@ -1209,19 +6478,51 @@ export default function App() {
                 </div>
               </div>
 
-              {/* XS - XL Size Selector */}
+              {/* XS - XL Size Selector + Size Guide */}
               <div className="qv-control-group">
                 <div className="qv-control-label">
-                  <span>Size</span>
-                  <strong>{selections[quickViewPiece.id].size}</strong>
+                  <span>{isAr ? 'المقاس' : 'Size'}</span>
+                  <div className="qv-control-label-end">
+                    <button
+                      type="button"
+                      className="size-guide-trigger"
+                      aria-expanded={sizeGuideOpen}
+                      onClick={() => setSizeGuideOpen((prev) => !prev)}
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3 7h18v10H3V7Zm4 0v4m4-4v3m4-3v4m4-4v3"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span>{isAr ? 'دليل المقاسات' : 'Size Guide'}</span>
+                    </button>
+                    <strong>{getPieceSelection(quickViewPiece).size}</strong>
+                  </div>
                 </div>
                 <div
-                  className="size-row"
+                  className={`size-row ${getSizeRowCountClass(
+                    (quickViewPiece.availableSizes ?? SIZES).length
+                  )}`.trim()}
                   role="radiogroup"
-                  aria-label={`Select size for ${quickViewPiece.name}`}
+                  aria-label={
+                    isAr
+                      ? `اختاري المقاس لـ ${quickViewPiece.arabicName}`
+                      : `Select size for ${quickViewPiece.name}`
+                  }
                 >
-                  {SIZES.map((sz) => {
-                    const isSelected = selections[quickViewPiece.id].size === sz;
+                  {(quickViewPiece.availableSizes ?? SIZES).map((sz) => {
+                    const isSelected =
+                      getPieceSelection(quickViewPiece).size === sz;
                     return (
                       <button
                         key={sz}
@@ -1238,48 +6539,244 @@ export default function App() {
                     );
                   })}
                 </div>
+
+                {sizeGuideOpen && (
+                  <div
+                    className="size-guide-panel"
+                    role="region"
+                    aria-label={
+                      isAr
+                        ? 'جدول مقاسات الصدر والخصر والطول بالسنتيمتر'
+                        : 'Chest, waist, and length size measurements in centimeters'
+                    }
+                  >
+                    <div className="size-guide-header">
+                      <span className="size-guide-title">
+                        {isAr
+                          ? `دليل المقاسات بالسنتيمتر (سم) · ${CATEGORY_LABELS[quickViewPiece.category].ar}`
+                          : `Size Guide (cm) · ${CATEGORY_LABELS[quickViewPiece.category].en}`}
+                      </span>
+                      <button
+                        type="button"
+                        className="size-guide-close"
+                        onClick={() => setSizeGuideOpen(false)}
+                      >
+                        {isAr ? 'إغلاق' : 'Close'}
+                      </button>
+                    </div>
+                    <table className="size-guide-table">
+                      <thead>
+                        <tr>
+                          <th>{isAr ? 'المقاس' : 'Size'}</th>
+                          <th>{isAr ? 'الصدر (سم)' : 'Chest (cm)'}</th>
+                          <th>{isAr ? 'الخصر (سم)' : 'Waist (cm)'}</th>
+                          <th>{isAr ? 'الطول (سم)' : 'Length (cm)'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {SIZE_GUIDE_BY_CATEGORY[quickViewPiece.category].map(
+                          (row) => {
+                            const isSelectedRow =
+                              getPieceSelection(quickViewPiece).size ===
+                              row.size;
+                            return (
+                              <tr
+                                key={row.size}
+                                className={
+                                  isSelectedRow ? 'is-selected-row' : undefined
+                                }
+                                onClick={() =>
+                                  updatePieceSelection(quickViewPiece.id, {
+                                    size: row.size,
+                                  })
+                                }
+                              >
+                                <td>{row.size}</td>
+                                <td>{row.chestCm}</td>
+                                <td>{row.waistCm}</td>
+                                <td>{row.lengthCm}</td>
+                              </tr>
+                            );
+                          }
+                        )}
+                      </tbody>
+                    </table>
+                    <span className="size-guide-note">
+                      {isAr
+                        ? 'القياسات بالسنتيمتر. اضغطي على أي صف لاختيار المقاس مباشرة.'
+                        : 'Measurements in centimeters. Click any row to select that size.'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Fabric Specifications */}
-              <div className="qv-specs-list">
-                <div className="qv-spec-row">
-                  <span className="qv-spec-key">Composition</span>
-                  <span className="qv-spec-val">
-                    {quickViewPiece.specs.composition}
-                  </span>
-                </div>
-                <div className="qv-spec-row">
-                  <span className="qv-spec-key">Weight &amp; Origin</span>
-                  <span className="qv-spec-val">
-                    {quickViewPiece.specs.weight} ·{' '}
-                    {quickViewPiece.specs.origin}
-                  </span>
-                </div>
-                <div className="qv-spec-row">
-                  <span className="qv-spec-key">Construction</span>
-                  <span className="qv-spec-val">
-                    {quickViewPiece.specs.construction}
-                  </span>
-                </div>
-                <div className="qv-spec-row">
-                  <span className="qv-spec-key">Care</span>
-                  <span className="qv-spec-val">
-                    {quickViewPiece.specs.care}
-                  </span>
-                </div>
-              </div>
+              {(() => {
+                const activeSpecs = isAr
+                  ? quickViewPiece.arabicSpecs
+                  : quickViewPiece.specs;
+                return (
+                  <div className="qv-specs-list">
+                    <div className="qv-spec-row">
+                      <span className="qv-spec-key">
+                        {isAr ? 'الخامة والتركيب' : 'Composition'}
+                      </span>
+                      <span className="qv-spec-val">
+                        {activeSpecs.composition}
+                      </span>
+                    </div>
+                    <div className="qv-spec-row">
+                      <span className="qv-spec-key">
+                        {isAr ? 'الوزن والمنشأ' : 'Weight & Origin'}
+                      </span>
+                      <span className="qv-spec-val">
+                        {activeSpecs.weight} · {activeSpecs.origin}
+                      </span>
+                    </div>
+                    <div className="qv-spec-row">
+                      <span className="qv-spec-key">
+                        {isAr ? 'التفصيل والحياكة' : 'Construction'}
+                      </span>
+                      <span className="qv-spec-val">
+                        {activeSpecs.construction}
+                      </span>
+                    </div>
+                    <div className="qv-spec-row">
+                      <span className="qv-spec-key">
+                        {isAr ? 'العناية بالقطعة' : 'Care'}
+                      </span>
+                      <span className="qv-spec-val">{activeSpecs.care}</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
-              <button
-                type="button"
-                className="btn btn-primary btn-full tabular-nums"
-                onClick={() => handleAddFromQuickView(quickViewPiece.id)}
-              >
-                Add to WhatsApp Bag — {formatMoney(quickViewPiece.price)}
-              </button>
+              {(() => {
+                const isQuickViewWishlisted = wishlist.includes(
+                  quickViewPiece.id
+                );
+                return (
+                  <div className="qv-action-row">
+                    <button
+                      type="button"
+                      className="btn btn-primary tabular-nums"
+                      onClick={() => handleAddFromQuickView(quickViewPiece.id)}
+                    >
+                      {isAr
+                        ? `أضيفي إلى حقيبة واتساب — ${formatMoney(quickViewPiece.price)}`
+                        : `Add to WhatsApp Bag — ${formatMoney(quickViewPiece.price)}`}
+                    </button>
+                    <a
+                      href={buildPieceWhatsappHref(
+                        quickViewPiece,
+                        getPieceSelection(quickViewPiece)
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-gold-outline"
+                    >
+                      {isAr ? 'اطلبي عبر واتساب' : 'Order via WhatsApp'}
+                    </a>
+                    <button
+                      type="button"
+                      className={`qv-wishlist-btn${
+                        isQuickViewWishlisted ? ' is-wishlisted' : ''
+                      }`}
+                      aria-pressed={isQuickViewWishlisted}
+                      onClick={() => toggleWishlist(quickViewPiece.id)}
+                    >
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill={isQuickViewWishlisted ? 'currentColor' : 'none'}
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                          stroke="currentColor"
+                          strokeWidth="1.7"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span>
+                        {isAr
+                          ? isQuickViewWishlisted
+                            ? 'في المفضلة'
+                            : 'حفظ'
+                          : isQuickViewWishlisted
+                            ? 'Saved'
+                            : 'Save'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="qv-wishlist-btn"
+                      onClick={() => handleSharePiece(quickViewPiece)}
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
+                        <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+                        <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
+                        <path
+                          d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
+                          stroke="currentColor"
+                          strokeWidth="1.7"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <span>{isAr ? 'مشاركة' : 'Share'}</span>
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
       )}
+
+      {/* ADD / EDIT MODEL MODAL (Direct Upload with SKU, Category, 10 Fabrics, 10 Tops, 10 Coats, Seasons & Occasions) */}
+      <AddModelModal
+        key={`${editingPiece?.id ?? 'new'}-${addModelSeed.category}-${addModelSeed.denimSub}-${addModelSeed.denimCut}-${addModelSeed.fabricTrouserType}-${addModelSeed.topSubcategory}-${addModelSeed.coatSubcategory}-${addModelSeed.season}-${addModelSeed.occasion}-${addModelOpen}`}
+        open={addModelOpen}
+        lang={lang}
+        initialCategory={addModelSeed.category}
+        initialDenimSub={addModelSeed.denimSub}
+        initialDenimCut={addModelSeed.denimCut}
+        initialFabricTrouserType={addModelSeed.fabricTrouserType}
+        initialTopSubcategory={addModelSeed.topSubcategory}
+        initialCoatSubcategory={addModelSeed.coatSubcategory}
+        initialSeason={addModelSeed.season}
+        initialOccasion={addModelSeed.occasion}
+        editingPiece={editingPiece}
+        onClose={() => {
+          setAddModelOpen(false);
+          setEditingPiece(null);
+        }}
+        onAddPiece={handleAddCustomPiece}
+        onDeletePiece={handleDeletePiece}
+      />
+
+      {/* GOOGLE SHEETS CATALOG & ADMIN DESIGNERS MODAL */}
+      <GoogleSheetsCatalogModal
+        open={sheetsModalOpen}
+        initialTab={adminModalTab}
+        lang={lang}
+        currentPieces={allPiecesForLookup}
+        designers={designers}
+        onClose={() => setSheetsModalOpen(false)}
+        onApplyCatalog={applyCatalogPieces}
+        onResetCatalog={resetCatalogPieces}
+        onSaveDesigner={handleSaveDesigner}
+        onDeleteDesigner={handleDeleteDesigner}
+        onResetDesigners={handleResetDesigners}
+      />
 
       {/* SLIDE-OVER WHATSAPP SHOPPING BAG DRAWER */}
       <div
@@ -1296,12 +6793,14 @@ export default function App() {
       >
         <div className="drawer-header">
           <h2 id="bag-drawer-title" className="drawer-title">
-            Shopping Bag ({bagSummary.totalQty})
+            {isAr
+              ? `حقيبة التسوق (${bagSummary.totalQty})`
+              : `Shopping Bag (${bagSummary.totalQty})`}
           </h2>
           <button
             type="button"
             className="drawer-close-btn"
-            aria-label="Close shopping bag"
+            aria-label={isAr ? 'إغلاق حقيبة التسوق' : 'Close shopping bag'}
             onClick={() => setDrawerOpen(false)}
           >
             <svg
@@ -1326,31 +6825,71 @@ export default function App() {
           <div className="drawer-perk-text">
             {bagSummary.totalQty === 0 && (
               <span>
-                Add 2 pieces for <strong>10% off</strong>, 3 for{' '}
-                <strong>15% off</strong>, or 4+ for <strong>20% off</strong>.
+                {isAr ? (
+                  <>
+                    أضيفي قطعتين لخصم <strong>10%</strong>، أو 3 قطع لخصم{' '}
+                    <strong>15%</strong>، أو 4+ قطع لخصم <strong>20%</strong>.
+                  </>
+                ) : (
+                  <>
+                    Add 2 pieces for <strong>10% off</strong>, 3 for{' '}
+                    <strong>15% off</strong>, or 4+ for <strong>20% off</strong>.
+                  </>
+                )}
               </span>
             )}
             {bagSummary.totalQty === 1 && (
               <span>
-                Add <strong>1 more piece</strong> to unlock your{' '}
-                <strong>10% bundle discount</strong>.
+                {isAr ? (
+                  <>
+                    أضيفي <strong>قطعة واحدة إضافية</strong> لتفعيل خصم الباقة{' '}
+                    <strong>10%</strong>.
+                  </>
+                ) : (
+                  <>
+                    Add <strong>1 more piece</strong> to unlock your{' '}
+                    <strong>10% bundle discount</strong>.
+                  </>
+                )}
               </span>
             )}
             {bagSummary.totalQty === 2 && (
               <span>
-                <strong>10% bundle applied.</strong> Add 1 more piece for{' '}
-                <strong>15% off</strong>.
+                {isAr ? (
+                  <>
+                    <strong>تم تطبيق خصم 10%.</strong> أضيفي قطعة إضافية لخصم{' '}
+                    <strong>15%</strong>.
+                  </>
+                ) : (
+                  <>
+                    <strong>10% bundle applied.</strong> Add 1 more piece for{' '}
+                    <strong>15% off</strong>.
+                  </>
+                )}
               </span>
             )}
             {bagSummary.totalQty === 3 && (
               <span>
-                <strong>15% bundle applied.</strong> Add 1 more piece for{' '}
-                <strong>20% off</strong>.
+                {isAr ? (
+                  <>
+                    <strong>تم تطبيق خصم 15%.</strong> أضيفي قطعة إضافية لخصم{' '}
+                    <strong>20%</strong>.
+                  </>
+                ) : (
+                  <>
+                    <strong>15% bundle applied.</strong> Add 1 more piece for{' '}
+                    <strong>20% off</strong>.
+                  </>
+                )}
               </span>
             )}
             {bagSummary.totalQty >= 4 && (
               <span>
-                <strong>Maximum 20% capsule discount applied.</strong>
+                {isAr ? (
+                  <strong>تم تطبيق الحد الأقصى لخصم الكبسولة 20%.</strong>
+                ) : (
+                  <strong>Maximum 20% capsule discount applied.</strong>
+                )}
               </span>
             )}
           </div>
@@ -1365,12 +6904,30 @@ export default function App() {
           {bagSummary.totalQty > 0 && (
             <div className="drawer-perk-text" style={{ fontSize: 12 }}>
               {bagSummary.qualifiesFreeShipping ? (
-                <span>Complimentary shipping unlocked ($150+ order).</span>
+                <span>
+                  {isAr
+                    ? 'تم تفعيل الشحن المجاني (للطلبات بقيمة $150 فأكثر).'
+                    : 'Complimentary shipping unlocked ($150+ order).'}
+                </span>
               ) : (
                 <span>
-                  Add{' '}
-                  <strong>{formatMoney(bagSummary.amountToFreeShipping)}</strong>{' '}
-                  more for complimentary shipping.
+                  {isAr ? (
+                    <>
+                      أضيفي{' '}
+                      <strong>
+                        {formatMoney(bagSummary.amountToFreeShipping)}
+                      </strong>{' '}
+                      إضافية للحصول على شحن مجاني.
+                    </>
+                  ) : (
+                    <>
+                      Add{' '}
+                      <strong>
+                        {formatMoney(bagSummary.amountToFreeShipping)}
+                      </strong>{' '}
+                      more for complimentary shipping.
+                    </>
+                  )}
                 </span>
               )}
             </div>
@@ -1381,35 +6938,77 @@ export default function App() {
           {orderReceipt ? (
             <div className="drawer-confirmed">
               <p className="editorial-kicker" style={{ marginBottom: 0 }}>
-                WhatsApp Order Ready · {orderReceipt.orderNumber}
+                {isAr
+                  ? `طلب واتساب جاهز · ${orderReceipt.orderNumber}`
+                  : `WhatsApp Order Ready · ${orderReceipt.orderNumber}`}
               </p>
-              <h3 className="drawer-confirmed-title">Order Sent to WhatsApp</h3>
+              <h3 className="drawer-confirmed-title">
+                {isAr ? 'تم تجهيز الطلب عبر واتساب' : 'Order Sent to WhatsApp'}
+              </h3>
               <p className="section-sub" style={{ marginTop: 0, fontSize: 14 }}>
-                {orderReceipt.itemCount}{' '}
-                {orderReceipt.itemCount === 1 ? 'piece' : 'pieces'} prepared in
-                English &amp; Arabic. Final total:{' '}
-                <strong className="tabular-nums">
-                  {formatMoney(orderReceipt.totalPaid)}
-                </strong>
-                {orderReceipt.savedAmount > 0
-                  ? ` (saved ${formatMoney(orderReceipt.savedAmount)})`
-                  : ''}
-                .
+                {isAr ? (
+                  <>
+                    تم إعداد {orderReceipt.itemCount}{' '}
+                    {pieceWord(orderReceipt.itemCount)} باللغتين العربية
+                    والإنجليزية. الإجمالي النهائي:{' '}
+                    <strong className="tabular-nums">
+                      {formatMoney(orderReceipt.totalPaid)}
+                    </strong>
+                    {orderReceipt.savedAmount > 0
+                      ? ` (وفّرتِ ${formatMoney(orderReceipt.savedAmount)})`
+                      : ''}
+                    .
+                  </>
+                ) : (
+                  <>
+                    {orderReceipt.itemCount}{' '}
+                    {pieceWord(orderReceipt.itemCount)} prepared in English
+                    &amp; Arabic. Final total:{' '}
+                    <strong className="tabular-nums">
+                      {formatMoney(orderReceipt.totalPaid)}
+                    </strong>
+                    {orderReceipt.savedAmount > 0
+                      ? ` (saved ${formatMoney(orderReceipt.savedAmount)})`
+                      : ''}
+                    .
+                  </>
+                )}
               </p>
+              {orderReceipt.savedToFirebase && (
+                <p
+                  className="section-sub"
+                  style={{
+                    marginTop: 0,
+                    fontSize: 12.5,
+                    color: 'var(--gold-deep)',
+                    fontWeight: 600,
+                  }}
+                >
+                  {isAr
+                    ? 'تم حفظ سجل الطلب بنجاح في قاعدة بيانات Firebase.'
+                    : 'Order record saved to Firebase Firestore.'}
+                </p>
+              )}
               <a
                 href={orderReceipt.whatsappHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary btn-full"
               >
-                Open WhatsApp Message
+                {isAr ? 'فتح رسالة واتساب' : 'Open WhatsApp Message'}
               </a>
               <button
                 type="button"
                 className="btn btn-gold-outline btn-full"
                 onClick={() => copyReceiptMessage(orderReceipt.messageText)}
               >
-                {copiedMessage ? 'Order Summary Copied' : 'Copy Order Summary'}
+                {copiedMessage
+                  ? isAr
+                    ? 'تم نسخ ملخص الطلب'
+                    : 'Order Summary Copied'
+                  : isAr
+                    ? 'نسخ ملخص الطلب'
+                    : 'Copy Order Summary'}
               </button>
               <button
                 type="button"
@@ -1419,27 +7018,33 @@ export default function App() {
                   setDrawerOpen(false);
                 }}
               >
-                Continue Browsing
+                {isAr ? 'متابعة التصفح' : 'Continue Browsing'}
               </button>
             </div>
           ) : bag.length === 0 ? (
             <div className="drawer-empty">
-              <p>Your Lavender Fields bag is currently empty.</p>
+              <p>
+                {isAr
+                  ? 'حقيبة لافندر فيلدز فارغة حالياً.'
+                  : 'Your Lavender Fields bag is currently empty.'}
+              </p>
               <a
                 href="#lookbook"
                 className="btn btn-primary"
                 onClick={() => setDrawerOpen(false)}
               >
-                Explore the Collection
+                {isAr ? 'استكشفي المجموعة' : 'Explore the Collection'}
               </a>
             </div>
           ) : (
             <div>
               {bag.map((item, idx) => {
-                const piece = CAPSULE_PIECES.find((p) => p.id === item.pieceId);
+                const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
                 if (!piece) return null;
                 const color = COLOR_MAP[item.colorId];
                 const lineTotal = piece.price * item.qty;
+                const pieceTitle = isAr ? piece.arabicName : piece.name;
+                const colorTitle = isAr ? color.arabicName : color.name;
 
                 return (
                   <div
@@ -1451,7 +7056,7 @@ export default function App() {
                       !brokenImages[piece.id] ? (
                         <img
                           src={customPhotos[piece.id] ?? piece.image}
-                          alt={piece.name}
+                          alt={pieceTitle}
                           referrerPolicy="no-referrer"
                         />
                       ) : (
@@ -1468,7 +7073,7 @@ export default function App() {
 
                     <div className="bag-item-info">
                       <div className="bag-item-top">
-                        <h3 className="bag-item-name">{piece.name}</h3>
+                        <h3 className="bag-item-name">{pieceTitle}</h3>
                         <span className="bag-item-line-price tabular-nums">
                           {formatMoney(lineTotal)}
                         </span>
@@ -1480,8 +7085,9 @@ export default function App() {
                           style={{ backgroundColor: color.hex }}
                         />
                         <span>
-                          {color.name} · Size {item.size} ·{' '}
-                          {formatMoney(piece.price)} each
+                          {isAr
+                            ? `${colorTitle} · المقاس ${item.size} · ${formatMoney(piece.price)} للقطعة`
+                            : `${colorTitle} · Size ${item.size} · ${formatMoney(piece.price)} each`}
                         </span>
                       </div>
 
@@ -1490,7 +7096,11 @@ export default function App() {
                           <button
                             type="button"
                             className="qty-btn"
-                            aria-label={`Decrease quantity of ${piece.name}`}
+                            aria-label={
+                              isAr
+                                ? `تقليل كمية ${pieceTitle}`
+                                : `Decrease quantity of ${pieceTitle}`
+                            }
                             onClick={() => updateBagQty(idx, -1)}
                           >
                             −
@@ -1501,7 +7111,11 @@ export default function App() {
                           <button
                             type="button"
                             className="qty-btn"
-                            aria-label={`Increase quantity of ${piece.name}`}
+                            aria-label={
+                              isAr
+                                ? `زيادة كمية ${pieceTitle}`
+                                : `Increase quantity of ${pieceTitle}`
+                            }
                             onClick={() => updateBagQty(idx, 1)}
                           >
                             +
@@ -1513,7 +7127,7 @@ export default function App() {
                           className="remove-item-btn"
                           onClick={() => removeBagItem(idx)}
                         >
-                          Remove
+                          {isAr ? 'إزالة' : 'Remove'}
                         </button>
                       </div>
                     </div>
@@ -1528,8 +7142,9 @@ export default function App() {
           <div className="drawer-footer tabular-nums">
             <div className="drawer-summary-row">
               <span>
-                Subtotal ({bagSummary.totalQty}{' '}
-                {bagSummary.totalQty === 1 ? 'piece' : 'pieces'})
+                {isAr
+                  ? `المجموع الفرعي (${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)})`
+                  : `Subtotal (${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)})`}
               </span>
               <span>{formatMoney(bagSummary.subtotal)}</span>
             </div>
@@ -1537,24 +7152,27 @@ export default function App() {
             {bagSummary.discountRate > 0 && (
               <div className="drawer-summary-row is-discount">
                 <span>
-                  Capsule Bundle ({Math.round(bagSummary.discountRate * 100)}%
-                  off)
+                  {isAr
+                    ? `خصم باقة الكبسولة (${Math.round(bagSummary.discountRate * 100)}%)`
+                    : `Capsule Bundle (${Math.round(bagSummary.discountRate * 100)}% off)`}
                 </span>
                 <span>−{formatMoney(bagSummary.discountAmount)}</span>
               </div>
             )}
 
             <div className="drawer-summary-row">
-              <span>Shipping</span>
+              <span>{isAr ? 'الشحن' : 'Shipping'}</span>
               <span>
                 {bagSummary.shippingCost === 0
-                  ? 'Complimentary'
+                  ? isAr
+                    ? 'مجاني'
+                    : 'Complimentary'
                   : formatMoney(bagSummary.shippingCost)}
               </span>
             </div>
 
             <div className="drawer-total-row">
-              <span>Estimated Total</span>
+              <span>{isAr ? 'الإجمالي التقديري' : 'Estimated Total'}</span>
               <span className="drawer-total-val">
                 {formatMoney(bagSummary.finalTotal)}
               </span>
@@ -1567,11 +7185,25 @@ export default function App() {
               className="btn btn-primary btn-full"
               onClick={handleWhatsAppOrder}
             >
-              Complete Order via WhatsApp
+              {isAr ? 'إتمام الطلب عبر واتساب' : 'Complete Order via WhatsApp'}
             </a>
           </div>
         )}
       </aside>
+
+      {shareToastMsg && (
+        <div className="share-toast-banner" role="status" aria-live="polite">
+          <span>{shareToastMsg}</span>
+          <button
+            type="button"
+            className="share-toast-close"
+            aria-label={isAr ? 'إغلاق الإشعار' : 'Dismiss share confirmation'}
+            onClick={() => setShareToastMsg(null)}
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </>
   );
 }

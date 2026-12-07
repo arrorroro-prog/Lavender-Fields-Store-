@@ -1,0 +1,304 @@
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  User,
+} from 'firebase/auth';
+import { auth } from './client';
+import { CapsulePiece } from '../data/capsule';
+import {
+  capsulePiecesToSheetRows,
+  extractPricingMetaByCode,
+  mapTableRowsToCapsulePieces,
+} from '../data/sheetsCatalog';
+
+export const SCOPES = [
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
+];
+
+const provider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  provider.addScope(scope);
+}
+
+// In-memory access token cache ONLY (never stored in localStorage or sessionStorage)
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+
+export const initAuth = (
+  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthFailure?: () => void
+) => {
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (user) {
+      if (cachedAccessToken) {
+        onAuthSuccess?.(user, cachedAccessToken);
+      } else if (!isSigningIn) {
+        cachedAccessToken = null;
+        onAuthFailure?.();
+      }
+    } else {
+      cachedAccessToken = null;
+      onAuthFailure?.();
+    }
+  });
+};
+
+export const googleSignIn = async (): Promise<{
+  user: User;
+  accessToken: string;
+}> => {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Failed to get access token from Google Sign-In');
+    }
+
+    cachedAccessToken = credential.accessToken;
+    return { user: result.user, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const getAccessToken = async (): Promise<string | null> => {
+  return cachedAccessToken;
+};
+
+export const logout = async () => {
+  await auth.signOut();
+  cachedAccessToken = null;
+};
+
+export interface DriveSpreadsheetFile {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+}
+
+export interface SpreadsheetMetadata {
+  spreadsheetId: string;
+  title: string;
+  sheetTitles: string[];
+}
+
+export async function listUserSpreadsheets(
+  accessToken: string
+): Promise<DriveSpreadsheetFile[]> {
+  const query = encodeURIComponent(
+    "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false"
+  );
+  const fields = encodeURIComponent(
+    'files(id,name,modifiedTime,webViewLink)'
+  );
+  const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime desc&pageSize=25`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (!res.ok) {
+    throw new Error(`Google Drive request failed (${res.status})`);
+  }
+
+  const data = (await res.json()) as { files?: DriveSpreadsheetFile[] };
+  return data.files ?? [];
+}
+
+export async function getSpreadsheetMetadata(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<SpreadsheetMetadata> {
+  const fields = encodeURIComponent(
+    'spreadsheetId,properties.title,sheets.properties.title'
+  );
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}?fields=${fields}`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (!res.ok) {
+    throw new Error(`Google Sheets metadata request failed (${res.status})`);
+  }
+
+  const data = (await res.json()) as {
+    spreadsheetId: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+
+  const sheetTitles = (data.sheets ?? [])
+    .map((s) => s.properties?.title)
+    .filter((t): t is string => Boolean(t));
+
+  return {
+    spreadsheetId: data.spreadsheetId || spreadsheetId,
+    title: data.properties?.title || 'Untitled Spreadsheet',
+    sheetTitles,
+  };
+}
+
+export async function readCatalogFromGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string
+): Promise<CapsulePiece[] | null> {
+  const escapedTitle = `'${sheetTitle.replace(/'/g, "''")}'`;
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}/values/${encodeURIComponent(escapedTitle)}`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (!res.ok) {
+    throw new Error(`Google Sheets read failed (${res.status})`);
+  }
+
+  const data = (await res.json()) as { values?: string[][] };
+  const rows = data.values ?? [];
+
+  let pricingOverrides;
+  const companionTab =
+    sheetTitle === 'جرد المخزون والمقاسات'
+      ? "'كانون الثاني'"
+      : sheetTitle === 'تكاليف وأرباح القماش'
+        ? "'جرد المخزون والمبيعات الفعلية للقطع السبع'"
+        : null;
+
+  if (companionTab) {
+    try {
+      const pricingTab = encodeURIComponent(companionTab);
+      const pricingRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId
+        )}/values/${pricingTab}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      if (pricingRes.ok) {
+        const pricingData = (await pricingRes.json()) as {
+          values?: string[][];
+        };
+        if (pricingData.values) {
+          pricingOverrides = extractPricingMetaByCode(pricingData.values);
+        }
+      }
+    } catch {
+      // Optional companion tab merge; continue with main tab
+    }
+  }
+
+  const parsed = mapTableRowsToCapsulePieces(rows, pricingOverrides);
+  return parsed.length > 0 ? parsed : null;
+}
+
+export async function writeCatalogToGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string,
+  pieces: CapsulePiece[]
+): Promise<void> {
+  const escapedTitle = `'${sheetTitle.replace(/'/g, "''")}'`;
+
+  const clearRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(escapedTitle)}:clear`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+    }
+  );
+
+  if (!clearRes.ok) {
+    throw new Error(`Failed to clear sheet range (${clearRes.status})`);
+  }
+
+  const rows = capsulePiecesToSheetRows(pieces);
+  const updateRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(`${escapedTitle}!A1`)}?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        range: `${escapedTitle}!A1`,
+        majorDimension: 'ROWS',
+        values: rows,
+      }),
+    }
+  );
+
+  if (!updateRes.ok) {
+    throw new Error(`Failed to update spreadsheet (${updateRes.status})`);
+  }
+}
+
+export async function createCatalogSpreadsheet(
+  accessToken: string,
+  title: string,
+  pieces: CapsulePiece[]
+): Promise<{ spreadsheetId: string; title: string; sheetTitle: string; spreadsheetUrl?: string }> {
+  const defaultTabName = 'Catalog';
+
+  const createRes = await fetch(
+    'https://sheets.googleapis.com/v4/spreadsheets',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        properties: { title },
+        sheets: [{ properties: { title: defaultTabName } }],
+      }),
+    }
+  );
+
+  if (!createRes.ok) {
+    throw new Error(`Failed to create spreadsheet (${createRes.status})`);
+  }
+
+  const created = (await createRes.json()) as {
+    spreadsheetId: string;
+    spreadsheetUrl?: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+
+  const actualTab = created.sheets?.[0]?.properties?.title ?? defaultTabName;
+  await writeCatalogToGoogleSheet(
+    accessToken,
+    created.spreadsheetId,
+    actualTab,
+    pieces
+  );
+
+  return {
+    spreadsheetId: created.spreadsheetId,
+    title: created.properties?.title ?? title,
+    sheetTitle: actualTab,
+    spreadsheetUrl: created.spreadsheetUrl,
+  };
+}
