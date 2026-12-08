@@ -67,6 +67,14 @@ import { AtelierGarmentPlate } from './components/AtelierGarmentPlate';
 import { AddModelModal } from './components/AddModelModal';
 import { DesignersAtelierSection } from './components/DesignersAtelierSection';
 import {
+  createInitialErpCycles,
+  DEFAULT_CONNECTORS_CONFIG,
+  ERP_CONNECTORS_STORAGE_KEY,
+  ERP_CYCLES_STORAGE_KEY,
+  ErpConnectorConfig,
+  ErpMonthCycle,
+} from './data/erpSystem';
+import {
   AdminModalTab,
   GoogleSheetsCatalogModal,
 } from './components/GoogleSheetsCatalogModal';
@@ -74,9 +82,14 @@ import { LavenderStoriesSection } from './components/LavenderStoriesSection';
 import { subscribeFirebaseAuth } from './firebase/client';
 import {
   deleteProductFromFirestore,
+  isStoreAdmin,
+  loadErpConnectorConfig,
+  loadErpCyclesFromFirestore,
   loadFirestoreCatalog,
   loadFirestoreDesigners,
   loadUserWishlist,
+  saveErpConnectorConfig,
+  saveErpCycleToFirestore,
   saveOrderToFirestore,
   saveUserWishlist,
   upsertSingleProductInFirestore,
@@ -232,9 +245,33 @@ export default function App() {
   const [qvShowAtelierPlate, setQvShowAtelierPlate] = useState<boolean>(false);
   const [sizeGuideOpen, setSizeGuideOpen] = useState<boolean>(false);
   const [sheetsModalOpen, setSheetsModalOpen] = useState<boolean>(false);
-  const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('sheets');
+  const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('erp-bi');
   const [adminMode, setAdminMode] = useState<boolean>(false);
   const [adminStatusNote, setAdminStatusNote] = useState<string | null>(null);
+  const [erpCycles, setErpCycles] = useState<ErpMonthCycle[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(ERP_CYCLES_STORAGE_KEY);
+      if (!saved) return createInitialErpCycles();
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) && parsed.length > 0
+        ? (parsed as ErpMonthCycle[])
+        : createInitialErpCycles();
+    } catch {
+      return createInitialErpCycles();
+    }
+  });
+  const [connectorConfig, setConnectorConfig] = useState<ErpConnectorConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem(ERP_CONNECTORS_STORAGE_KEY);
+      if (!saved) return DEFAULT_CONNECTORS_CONFIG;
+      const parsed = JSON.parse(saved);
+      return parsed && typeof parsed === 'object'
+        ? ({ ...DEFAULT_CONNECTORS_CONFIG, ...parsed } as ErpConnectorConfig)
+        : DEFAULT_CONNECTORS_CONFIG;
+    } catch {
+      return DEFAULT_CONNECTORS_CONFIG;
+    }
+  });
   const [deletedModelIds, setDeletedModelIds] = useState<string[]>(() => {
     try {
       const saved = window.localStorage.getItem('lf_deleted_models_v1');
@@ -431,6 +468,33 @@ export default function App() {
   }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
 
   useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || !firebaseUser.emailVerified) return;
+    let active = true;
+    isStoreAdmin(firebaseUser)
+      .then((isAdm) => {
+        if (!active || !isAdm) return;
+        loadErpCyclesFromFirestore()
+          .then((remoteCycles) => {
+            if (active && remoteCycles && remoteCycles.length > 0) {
+              setErpCycles(remoteCycles);
+            }
+          })
+          .catch(() => {});
+        loadErpConnectorConfig()
+          .then((remoteCfg) => {
+            if (active && remoteCfg) {
+              setConnectorConfig(remoteCfg);
+            }
+          })
+          .catch(() => {});
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [authReady, firebaseUser]);
+
+  useEffect(() => {
     const controller = new AbortController();
     let liveSheetApplied = false;
 
@@ -538,6 +602,52 @@ export default function App() {
       // Exceeded storage quota; keep in-memory
     }
   }, [designers]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        ERP_CYCLES_STORAGE_KEY,
+        JSON.stringify(erpCycles)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  }, [erpCycles]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        ERP_CONNECTORS_STORAGE_KEY,
+        JSON.stringify(connectorConfig)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  }, [connectorConfig]);
+
+  const handleUpdateErpCycle = (updated: ErpMonthCycle) => {
+    setErpCycles((prev) => {
+      const exists = prev.some((c) => c.id === updated.id);
+      if (exists) {
+        return prev.map((c) => (c.id === updated.id ? updated : c));
+      }
+      return [...prev, updated];
+    });
+    if (firebaseUser?.emailVerified) {
+      saveErpCycleToFirestore(updated).catch(() => {});
+    }
+  };
+
+  const handleResetErpCycles = () => {
+    setErpCycles(createInitialErpCycles());
+  };
+
+  const handleSaveConnectorConfig = async (next: ErpConnectorConfig) => {
+    setConnectorConfig(next);
+    if (firebaseUser?.emailVerified) {
+      await saveErpConnectorConfig(next).catch(() => false);
+    }
+  };
 
   useEffect(() => {
     if (!adminMode) {
@@ -3012,40 +3122,42 @@ export default function App() {
                         />
                       )}
 
-                      <label
-                        className="upload-photo-trigger"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only-file"
-                          aria-label={
-                            isAr
-                              ? `رفع صورة مخصصة لإطلالة ${look.arabicTitle}`
-                              : `Upload custom photo for ${look.title}`
-                          }
-                          onChange={(e) => handleCustomPhotoUpload(look.id, e)}
-                        />
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
+                      {adminMode && (
+                        <label
+                          className="upload-photo-trigger"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <path
-                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only-file"
+                            aria-label={
+                              isAr
+                                ? `رفع صورة مخصصة لإطلالة ${look.arabicTitle}`
+                                : `Upload custom photo for ${look.title}`
+                            }
+                            onChange={(e) => handleCustomPhotoUpload(look.id, e)}
                           />
-                        </svg>
-                        <span>
-                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                        </span>
-                      </label>
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                          </span>
+                        </label>
+                      )}
                     </div>
 
                     <div className="look-body">
@@ -3478,27 +3590,29 @@ export default function App() {
               </div>
 
               <div className="gallery-filter-right">
-                <button
-                  type="button"
-                  className="add-model-trigger-btn"
-                  onClick={() => openAddModelModal()}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
+                {adminMode && (
+                  <button
+                    type="button"
+                    className="add-model-trigger-btn"
+                    onClick={() => openAddModelModal()}
                   >
-                    <path
-                      d="M12 5v14M5 12h14"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span>{isAr ? '+ إضافة موديل جديد' : '+ Add New Model'}</span>
-                </button>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M12 5v14M5 12h14"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span>{isAr ? '+ إضافة موديل جديد' : '+ Add New Model'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -3526,36 +3640,38 @@ export default function App() {
                   <span className="tabular-nums">({wishlist.length})</span>
                 </button>
 
-                <button
-                  type="button"
-                  className="sheets-trigger-btn"
-                  onClick={() => {
-                    setAdminModalTab('sheets');
-                    setSheetsModalOpen(true);
-                  }}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
+                {adminMode && (
+                  <button
+                    type="button"
+                    className="sheets-trigger-btn"
+                    onClick={() => {
+                      setAdminModalTab('sheets');
+                      setSheetsModalOpen(true);
+                    }}
                   >
-                    <path
-                      d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M14 2v6h6M8 13h8M8 17h8M11 10v10"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span>{isAr ? 'ربط Sheets و Firebase' : 'Sheets & Firebase'}</span>
-                </button>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M14 2v6h6M8 13h8M8 17h8M11 10v10"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span>{isAr ? 'ربط Sheets و Firebase' : 'Sheets & Firebase'}</span>
+                  </button>
+                )}
 
                 {hasActiveFilters && (
                   <button
@@ -3744,40 +3860,42 @@ export default function App() {
                           />
                         )}
 
-                        <label
-                          className="upload-photo-trigger"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only-file"
-                          aria-label={
-                            isAr
-                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                              : `Upload custom photo for ${piece.name}`
-                          }
-                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                        />
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                        <span>
-                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                        </span>
-                      </label>
+                        {adminMode && (
+                          <label
+                            className="upload-photo-trigger"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only-file"
+                              aria-label={
+                                isAr
+                                  ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                                  : `Upload custom photo for ${piece.name}`
+                              }
+                              onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
+                            />
+                            <svg
+                              width="13"
+                              height="13"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                                stroke="currentColor"
+                                strokeWidth="1.7"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                            <span>
+                              {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                            </span>
+                          </label>
+                        )}
 
                       {renderCardAdminControls(piece)}
 
@@ -4086,35 +4204,37 @@ export default function App() {
                     ? `استعرضي قسم بناطيل الجينز (10 قصّات متكاملة) وقسم تنانير الجينز بالصور والأسعار (${denimFilteredPieces.length} موديل).`
                     : `Explore Jeans / Trousers across 10 tailored cuts and Denim Skirts with studio imagery & prices (${denimFilteredPieces.length} styles).`}
                 </p>
-                <button
-                  type="button"
-                  className="add-model-trigger-btn"
-                  onClick={() =>
-                    openAddModelModal(
-                      'Denim',
-                      activeDenimSub === 'denim-skirts' ? 'denim-skirts' : 'jeans',
-                      activeDenimCut === 'all' ? 'straight-leg' : activeDenimCut
-                    )
-                  }
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
+                {adminMode && (
+                  <button
+                    type="button"
+                    className="add-model-trigger-btn"
+                    onClick={() =>
+                      openAddModelModal(
+                        'Denim',
+                        activeDenimSub === 'denim-skirts' ? 'denim-skirts' : 'jeans',
+                        activeDenimCut === 'all' ? 'straight-leg' : activeDenimCut
+                      )
+                    }
                   >
-                    <path
-                      d="M12 5v14M5 12h14"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span>
-                    {isAr ? '+ رفع موديل جينز جديد' : '+ Add New Denim Model'}
-                  </span>
-                </button>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M12 5v14M5 12h14"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span>
+                      {isAr ? '+ رفع موديل جينز جديد' : '+ Add New Denim Model'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -4309,40 +4429,42 @@ export default function App() {
                         />
                       )}
 
-                      <label
-                        className="upload-photo-trigger"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only-file"
-                          aria-label={
-                            isAr
-                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                              : `Upload custom photo for ${piece.name}`
-                          }
-                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                        />
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
+                      {adminMode && (
+                        <label
+                          className="upload-photo-trigger"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <path
-                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only-file"
+                            aria-label={
+                              isAr
+                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                                : `Upload custom photo for ${piece.name}`
+                            }
+                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
                           />
-                        </svg>
-                        <span>
-                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                        </span>
-                      </label>
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                          </span>
+                        </label>
+                      )}
 
                       {renderCardAdminControls(piece)}
 
@@ -4533,36 +4655,38 @@ export default function App() {
                     ? `استعرضي 10 أقمشة شتوية فاخرة معتمدة عالمياً بأكوادها ومقاساتها (${fabricsFilteredPieces.length} موديل).`
                     : `Browse 10 globally tailored winter trouser fabrics with SKU codes, sizes & direct bag or WhatsApp ordering (${fabricsFilteredPieces.length} styles).`}
                 </p>
-                <button
-                  type="button"
-                  className="add-model-trigger-btn"
-                  onClick={() =>
-                    openAddModelModal(
-                      'Fabric Trousers',
-                      'jeans',
-                      'straight-leg',
-                      activeFabricTrouser === 'all' ? 'wool' : activeFabricTrouser
-                    )
-                  }
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
+                {adminMode && (
+                  <button
+                    type="button"
+                    className="add-model-trigger-btn"
+                    onClick={() =>
+                      openAddModelModal(
+                        'Fabric Trousers',
+                        'jeans',
+                        'straight-leg',
+                        activeFabricTrouser === 'all' ? 'wool' : activeFabricTrouser
+                      )
+                    }
                   >
-                    <path
-                      d="M12 5v14M5 12h14"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span>
-                    {isAr ? '+ إضافة بنطلون قماش جديد' : '+ Add Fabric Trouser'}
-                  </span>
-                </button>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M12 5v14M5 12h14"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span>
+                      {isAr ? '+ إضافة بنطلون قماش جديد' : '+ Add Fabric Trouser'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -4746,40 +4870,42 @@ export default function App() {
                         />
                       )}
 
-                      <label
-                        className="upload-photo-trigger"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only-file"
-                          aria-label={
-                            isAr
-                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                              : `Upload custom photo for ${piece.name}`
-                          }
-                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                        />
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
+                      {adminMode && (
+                        <label
+                          className="upload-photo-trigger"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <path
-                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only-file"
+                            aria-label={
+                              isAr
+                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                                : `Upload custom photo for ${piece.name}`
+                            }
+                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
                           />
-                        </svg>
-                        <span>
-                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                        </span>
-                      </label>
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                          </span>
+                        </label>
+                      )}
 
                       {renderCardAdminControls(piece)}
 
@@ -5012,39 +5138,41 @@ export default function App() {
                     ? `استعرضي 10 أقسام شتوية معتمدة للكنزات والبلوز والقمصان بأكوادها ومقاساتها (${topsFilteredPieces.length} موديل).`
                     : `Browse 10 globally curated knitwear, shirts & blouse categories with SKU codes, sizes & direct bag or WhatsApp ordering (${topsFilteredPieces.length} styles).`}
                 </p>
-                <button
-                  type="button"
-                  className="add-model-trigger-btn"
-                  onClick={() =>
-                    openAddModelModal(
-                      'Shirts & Blouses',
-                      'jeans',
-                      'straight-leg',
-                      'wool',
-                      activeTopSubcategory === 'all'
-                        ? 'knit-sweaters'
-                        : activeTopSubcategory
-                    )
-                  }
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
+                {adminMode && (
+                  <button
+                    type="button"
+                    className="add-model-trigger-btn"
+                    onClick={() =>
+                      openAddModelModal(
+                        'Shirts & Blouses',
+                        'jeans',
+                        'straight-leg',
+                        'wool',
+                        activeTopSubcategory === 'all'
+                          ? 'knit-sweaters'
+                          : activeTopSubcategory
+                      )
+                    }
                   >
-                    <path
-                      d="M12 5v14M5 12h14"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span>
-                    {isAr ? '+ إضافة بلوز أو كنزة جديدة' : '+ Add Top / Blouse'}
-                  </span>
-                </button>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M12 5v14M5 12h14"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span>
+                      {isAr ? '+ إضافة بلوز أو كنزة جديدة' : '+ Add Top / Blouse'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -5226,40 +5354,42 @@ export default function App() {
                         />
                       )}
 
-                      <label
-                        className="upload-photo-trigger"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only-file"
-                          aria-label={
-                            isAr
-                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                              : `Upload custom photo for ${piece.name}`
-                          }
-                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                        />
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
+                      {adminMode && (
+                        <label
+                          className="upload-photo-trigger"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <path
-                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only-file"
+                            aria-label={
+                              isAr
+                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                                : `Upload custom photo for ${piece.name}`
+                            }
+                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
                           />
-                        </svg>
-                        <span>
-                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                        </span>
-                      </label>
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                          </span>
+                        </label>
+                      )}
 
                       {renderCardAdminControls(piece)}
 
@@ -5498,40 +5628,42 @@ export default function App() {
                     ? `استعرضي 10 أقسام شتوية معتمدة للمعاطف والجاكيتات الفاخرة بأكوادها ومقاساتها (${coatsFilteredPieces.length} موديل).`
                     : `Browse 10 globally curated winter outerwear categories with SKU codes, sizes & direct bag or WhatsApp ordering (${coatsFilteredPieces.length} styles).`}
                 </p>
-                <button
-                  type="button"
-                  className="add-model-trigger-btn"
-                  onClick={() =>
-                    openAddModelModal(
-                      'Coats & Jackets',
-                      'jeans',
-                      'straight-leg',
-                      'wool',
-                      'knit-sweaters',
-                      activeCoatSubcategory === 'all'
-                        ? 'wool-overcoats'
-                        : activeCoatSubcategory
-                    )
-                  }
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
+                {adminMode && (
+                  <button
+                    type="button"
+                    className="add-model-trigger-btn"
+                    onClick={() =>
+                      openAddModelModal(
+                        'Coats & Jackets',
+                        'jeans',
+                        'straight-leg',
+                        'wool',
+                        'knit-sweaters',
+                        activeCoatSubcategory === 'all'
+                          ? 'wool-overcoats'
+                          : activeCoatSubcategory
+                      )
+                    }
                   >
-                    <path
-                      d="M12 5v14M5 12h14"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span>
-                    {isAr ? '+ إضافة معطف أو جاكيت جديد' : '+ Add Coat / Jacket'}
-                  </span>
-                </button>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M12 5v14M5 12h14"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span>
+                      {isAr ? '+ إضافة معطف أو جاكيت جديد' : '+ Add Coat / Jacket'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -5713,40 +5845,42 @@ export default function App() {
                         />
                       )}
 
-                      <label
-                        className="upload-photo-trigger"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only-file"
-                          aria-label={
-                            isAr
-                              ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                              : `Upload custom photo for ${piece.name}`
-                          }
-                          onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                        />
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
+                      {adminMode && (
+                        <label
+                          className="upload-photo-trigger"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <path
-                            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only-file"
+                            aria-label={
+                              isAr
+                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
+                                : `Upload custom photo for ${piece.name}`
+                            }
+                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
                           />
-                        </svg>
-                        <span>
-                          {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                        </span>
-                      </label>
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
+                          </span>
+                        </label>
+                      )}
 
                       {renderCardAdminControls(piece)}
 
@@ -6253,9 +6387,29 @@ export default function App() {
             <button
               type="button"
               className="btn btn-primary"
+              onClick={() => {
+                setAdminModalTab('erp-bi');
+                setSheetsModalOpen(true);
+              }}
+            >
+              {isAr ? 'لوحة الإدارة و ERP والمستثمرين' : 'Executive BI & ERP'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
+              onClick={() => {
+                setAdminModalTab('data-science');
+                setSheetsModalOpen(true);
+              }}
+            >
+              {isAr ? 'منظومة البيانات و Colab' : 'Data Science & Colab'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
               onClick={() =>
                 openAddModelModal(
-                  'Fabric Trousers',
+                  'Coats & Jackets',
                   'jeans',
                   'straight-leg',
                   activeFabricTrouser === 'all' ? 'wool' : activeFabricTrouser
@@ -6273,8 +6427,20 @@ export default function App() {
               }}
             >
               {isAr
-                ? 'إدارة المصممين والتصاميم'
+                ? 'إدارة المصممين'
                 : 'Manage Designers'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
+              onClick={() => {
+                setAdminModalTab('sheets');
+                setSheetsModalOpen(true);
+              }}
+            >
+              {isAr
+                ? 'Sheets و Firebase'
+                : 'Sheets & Firebase'}
             </button>
             {deletedModelIds.length > 0 && (
               <button
@@ -6763,19 +6929,25 @@ export default function App() {
         onDeletePiece={handleDeletePiece}
       />
 
-      {/* GOOGLE SHEETS CATALOG & ADMIN DESIGNERS MODAL */}
+      {/* CONFIDENTIAL ADMIN HUB: ERP, EXECUTIVE BI, DATA SCIENCE, DESIGNERS & SHEETS */}
       <GoogleSheetsCatalogModal
         open={sheetsModalOpen}
         initialTab={adminModalTab}
         lang={lang}
         currentPieces={allPiecesForLookup}
         designers={designers}
+        erpCycles={erpCycles}
+        connectorConfig={connectorConfig}
         onClose={() => setSheetsModalOpen(false)}
         onApplyCatalog={applyCatalogPieces}
         onResetCatalog={resetCatalogPieces}
         onSaveDesigner={handleSaveDesigner}
         onDeleteDesigner={handleDeleteDesigner}
         onResetDesigners={handleResetDesigners}
+        onUpdateErpCycle={handleUpdateErpCycle}
+        onResetErpCycles={handleResetErpCycles}
+        onSaveConnectorConfig={handleSaveConnectorConfig}
+        onOpenAddModel={() => openAddModelModal()}
       />
 
       {/* SLIDE-OVER WHATSAPP SHOPPING BAG DRAWER */}

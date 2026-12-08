@@ -1,0 +1,1109 @@
+import { ChangeEvent, useMemo, useState } from 'react';
+import { Language } from '../data/capsule';
+import {
+  ERP_LINE_META,
+  ERP_MONTH_LABELS,
+  ErpCurrency,
+  ErpLineId,
+  ErpLineSummary,
+  ErpModelStockItem,
+  ErpMonthCycle,
+  formatCurrencyAmount,
+  LATAKIA_OVERHEAD_BREAKDOWN,
+  LOW_STOCK_THRESHOLD,
+  parseCsvToMonthUpdates,
+  sypToUsd,
+} from '../data/erpSystem';
+
+interface WorkshopErpBiPanelProps {
+  lang: Language;
+  cycles: ErpMonthCycle[];
+  isAdminUser: boolean;
+  isBusy: boolean;
+  onUpdateCycle: (updated: ErpMonthCycle) => void;
+  onSyncAllToFirebase: () => Promise<void>;
+  onResetDefaults: () => void;
+}
+
+const LINE_ORDER: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
+
+function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
+  const sorted = [...cycles].sort((a, b) => a.monthIndex - b.monthIndex);
+  const nov = sorted.find((c) => c.monthIndex === 11) ?? sorted[0];
+
+  const linesMap = new Map<ErpLineId, ErpLineSummary>();
+  for (const lineId of LINE_ORDER) {
+    linesMap.set(lineId, {
+      lineId,
+      rolls: 0,
+      meters: 0,
+      producedUnits: 0,
+      directCostUsd: 0,
+      fixedOverheadUsd: 0,
+      soldUnits: 0,
+      realizedSalesUsd: 0,
+      uncollectedUsd: 0,
+      remainingStockValueUsd: 0,
+      targetWholesaleProfitUsd: 0,
+      targetRetailProfitUsd: 0,
+    });
+  }
+
+  for (const cycle of sorted) {
+    for (const line of cycle.linesSummary) {
+      const target = linesMap.get(line.lineId);
+      if (!target) continue;
+      target.rolls += line.rolls;
+      target.meters += line.meters;
+      target.producedUnits += line.producedUnits;
+      target.directCostUsd += line.directCostUsd;
+      target.fixedOverheadUsd += line.fixedOverheadUsd;
+      target.soldUnits += line.soldUnits;
+      target.realizedSalesUsd += line.realizedSalesUsd;
+      target.uncollectedUsd += line.uncollectedUsd;
+      target.remainingStockValueUsd += line.remainingStockValueUsd;
+      target.targetWholesaleProfitUsd += line.targetWholesaleProfitUsd;
+      target.targetRetailProfitUsd += line.targetRetailProfitUsd;
+    }
+  }
+
+  const modelsMap = new Map<string, ErpModelStockItem>();
+  for (const cycle of sorted) {
+    for (const item of cycle.modelsInventory) {
+      const existing = modelsMap.get(item.sku);
+      if (!existing) {
+        modelsMap.set(item.sku, { ...item });
+      } else {
+        existing.producedUnits += item.producedUnits;
+        existing.soldUnits += item.soldUnits;
+        existing.uncollectedUsd += item.uncollectedUsd;
+      }
+    }
+  }
+
+  const novModels = nov?.modelsInventory ?? [];
+  const remainingFromNovMap = new Map(
+    novModels.map((m) => [m.sku, m])
+  );
+
+  // Use November latest prices for consolidated SKUs while showing annual cumulative totals
+  const mergedModels = Array.from(modelsMap.values()).map((m) => {
+    const latest = remainingFromNovMap.get(m.sku);
+    return latest
+      ? {
+          ...m,
+          unitCostSyp: latest.unitCostSyp,
+          wholesalePriceSyp: latest.wholesalePriceSyp,
+          retailPriceSyp: latest.retailPriceSyp,
+        }
+      : m;
+  });
+
+  return {
+    id: 'annual-2026',
+    monthKey: '2026-ALL',
+    monthIndex: 0,
+    year: nov?.year ?? 2026,
+    isActiveCycle: true,
+    exchangeRateSyp: nov?.exchangeRateSyp ?? 15833,
+    wholesaleMarginPct: nov?.wholesaleMarginPct ?? 15,
+    retailMarginPct: nov?.retailMarginPct ?? 30,
+    fixedOverheadTotalUsd: sorted.reduce(
+      (sum, c) => sum + c.fixedOverheadTotalUsd,
+      0
+    ),
+    linesSummary: LINE_ORDER.map((id) => linesMap.get(id)!),
+    modelsInventory: mergedModels,
+  };
+}
+
+export function WorkshopErpBiPanel({
+  lang,
+  cycles,
+  isAdminUser,
+  isBusy,
+  onUpdateCycle,
+  onSyncAllToFirebase,
+  onResetDefaults,
+}: WorkshopErpBiPanelProps) {
+  const isAr = lang === 'ar';
+  const [selectedTab, setSelectedTab] = useState<'annual' | number>(11); // Highlight Nov 2026 active cycle first
+  const [currency, setCurrency] = useState<ErpCurrency>('USD');
+  const [hoveredOverheadId, setHoveredOverheadId] = useState<string | null>(null);
+  const [hoveredModelSku, setHoveredModelSku] = useState<string | null>(null);
+  const [hoveredLineMonth, setHoveredLineMonth] = useState<number | null>(null);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+
+  const sortedCycles = useMemo(
+    () => [...cycles].sort((a, b) => a.monthIndex - b.monthIndex),
+    [cycles]
+  );
+
+  const activeCycle = useMemo(() => {
+    if (selectedTab === 'annual') {
+      return aggregateAnnualCycle(sortedCycles);
+    }
+    return (
+      sortedCycles.find((c) => c.monthIndex === selectedTab) ??
+      sortedCycles.find((c) => c.monthIndex === 11) ??
+      sortedCycles[0]
+    );
+  }, [selectedTab, sortedCycles]);
+
+  const exchangeRate = activeCycle?.exchangeRateSyp ?? 15833;
+  const fmt = (usd: number) =>
+    formatCurrencyAmount(usd, currency, lang, exchangeRate);
+
+  // Totals across active view
+  const totals = useMemo(() => {
+    const lines = activeCycle?.linesSummary ?? [];
+    const models = activeCycle?.modelsInventory ?? [];
+    const producedUnits = lines.reduce((s, l) => s + l.producedUnits, 0);
+    const soldUnits = lines.reduce((s, l) => s + l.soldUnits, 0);
+    const rolls = lines.reduce((s, l) => s + l.rolls, 0);
+    const meters = lines.reduce((s, l) => s + l.meters, 0);
+    const directCostUsd = lines.reduce((s, l) => s + l.directCostUsd, 0);
+    const fixedOverheadUsd = lines.reduce((s, l) => s + l.fixedOverheadUsd, 0);
+    const realizedSalesUsd = lines.reduce((s, l) => s + l.realizedSalesUsd, 0);
+    const uncollectedUsd = lines.reduce((s, l) => s + l.uncollectedUsd, 0);
+    const remainingStockValueUsd = lines.reduce(
+      (s, l) => s + l.remainingStockValueUsd,
+      0
+    );
+    const targetWholesaleProfitUsd = lines.reduce(
+      (s, l) => s + l.targetWholesaleProfitUsd,
+      0
+    );
+    const targetRetailProfitUsd = lines.reduce(
+      (s, l) => s + l.targetRetailProfitUsd,
+      0
+    );
+    const lowStockCount = models.filter(
+      (m) => Math.max(0, m.producedUnits - m.soldUnits) < LOW_STOCK_THRESHOLD
+    ).length;
+
+    return {
+      producedUnits,
+      soldUnits,
+      rolls,
+      meters,
+      directCostUsd,
+      fixedOverheadUsd,
+      realizedSalesUsd,
+      uncollectedUsd,
+      remainingStockValueUsd,
+      targetWholesaleProfitUsd,
+      targetRetailProfitUsd,
+      lowStockCount,
+    };
+  }, [activeCycle]);
+
+  // Bar Chart data (models in selected cycle)
+  const chartModels = useMemo(() => {
+    const list = (activeCycle?.modelsInventory ?? []).slice(0, 9);
+    return list.map((m) => {
+      const unitCostUsd = sypToUsd(m.unitCostSyp, exchangeRate);
+      const retailUnitUsd = sypToUsd(m.retailPriceSyp, exchangeRate);
+      const totalCostUsd = unitCostUsd * m.producedUnits;
+      const totalRetailUsd = retailUnitUsd * m.producedUnits;
+      const profitUsd = Math.max(0, totalRetailUsd - totalCostUsd);
+      return {
+        sku: m.sku,
+        label: isAr ? m.nameAr : m.nameEn,
+        totalCostUsd,
+        totalRetailUsd,
+        profitUsd,
+      };
+    });
+  }, [activeCycle, exchangeRate, isAr]);
+
+  const maxBarValueUsd = useMemo(
+    () =>
+      Math.max(
+        100,
+        ...chartModels.map((c) => Math.max(c.totalRetailUsd, c.totalCostUsd))
+      ),
+    [chartModels]
+  );
+
+  // 12-Month Growth Line Chart points
+  const monthlySeries = useMemo(
+    () =>
+      sortedCycles.map((c) => {
+        const meta = ERP_MONTH_LABELS.find(
+          (m) => m.monthIndex === c.monthIndex
+        );
+        const produced = c.linesSummary.reduce(
+          (s, l) => s + l.producedUnits,
+          0
+        );
+        const salesUsd = c.linesSummary.reduce(
+          (s, l) => s + l.realizedSalesUsd,
+          0
+        );
+        return {
+          monthIndex: c.monthIndex,
+          shortLabel: isAr ? (meta?.ar ?? c.monthKey) : (meta?.shortEn ?? c.monthKey),
+          produced,
+          salesUsd,
+          isActive: c.isActiveCycle,
+        };
+      }),
+    [sortedCycles, isAr]
+  );
+
+  const handleModelStockChange = (
+    sku: string,
+    field: 'producedUnits' | 'soldUnits' | 'uncollectedUsd',
+    rawVal: number
+  ) => {
+    if (!activeCycle || selectedTab === 'annual') return;
+    const cleanVal = Math.max(0, Math.round(rawVal));
+    const nextModels = activeCycle.modelsInventory.map((item) => {
+      if (item.sku !== sku) return item;
+      const updated = { ...item, [field]: cleanVal };
+      if (updated.soldUnits > updated.producedUnits) {
+        updated.soldUnits = updated.producedUnits;
+      }
+      return updated;
+    });
+
+    // Recompute affected line summaries cleanly from models
+    const nextLines = activeCycle.linesSummary.map((line) => {
+      const lineModels = nextModels.filter((m) => m.lineId === line.lineId);
+      if (lineModels.length === 0) return line;
+      const lineSoldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
+      const lineProducedUnits = lineModels.reduce(
+        (s, m) => s + m.producedUnits,
+        0
+      );
+      const lineUncollected = lineModels.reduce(
+        (s, m) => s + m.uncollectedUsd,
+        0
+      );
+      const lineRealizedUsd = lineModels.reduce(
+        (s, m) => s + sypToUsd(m.retailPriceSyp, exchangeRate) * m.soldUnits,
+        0
+      );
+      const lineRemainingUsd = lineModels.reduce(
+        (s, m) =>
+          s +
+          sypToUsd(m.unitCostSyp, exchangeRate) *
+            Math.max(0, m.producedUnits - m.soldUnits),
+        0
+      );
+      return {
+        ...line,
+        producedUnits: lineProducedUnits,
+        soldUnits: lineSoldUnits,
+        uncollectedUsd: Math.round(lineUncollected * 100) / 100,
+        realizedSalesUsd: Math.round(lineRealizedUsd * 100) / 100,
+        remainingStockValueUsd: Math.round(lineRemainingUsd * 100) / 100,
+      };
+    });
+
+    onUpdateCycle({
+      ...activeCycle,
+      linesSummary: nextLines,
+      modelsInventory: nextModels,
+    });
+    setLocalNotice(
+      isAr
+        ? `تم تحديث مخزون ومبيعات ${sku} في ${activeCycle.monthKey}.`
+        : `Updated ${sku} stock & sales for ${activeCycle.monthKey}.`
+    );
+  };
+
+  const handleImportCsvUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeCycle || selectedTab === 'annual') return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const updated = parseCsvToMonthUpdates(text, activeCycle);
+      onUpdateCycle(updated);
+      setLocalNotice(
+        isAr
+          ? `تم استيراد وتحديث بيانات ${activeCycle.monthKey} من ملف "${file.name}".`
+          : `Imported & merged "${file.name}" into ${activeCycle.monthKey}.`
+      );
+    };
+    reader.readAsText(file, 'utf-8');
+  };
+
+  // SVG Donut Geometry for Latakia Fixed Overhead
+  const donutSegments = useMemo(() => {
+    const radius = 52;
+    const circumference = 2 * Math.PI * radius;
+    let accumulatedPct = 0;
+    return LATAKIA_OVERHEAD_BREAKDOWN.map((seg) => {
+      const dash = (seg.percentage / 100) * circumference;
+      const offset = -((accumulatedPct / 100) * circumference);
+      accumulatedPct += seg.percentage;
+      return {
+        ...seg,
+        dashArray: `${dash} ${circumference - dash}`,
+        dashOffset: offset,
+      };
+    });
+  }, []);
+
+  const maxLineProduced = Math.max(
+    1,
+    ...monthlySeries.map((m) => m.produced)
+  );
+  const maxLineSalesUsd = Math.max(
+    1,
+    ...monthlySeries.map((m) => m.salesUsd)
+  );
+
+  const lineSvgPointsProd = monthlySeries
+    .map((m, idx) => {
+      const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
+      const y = 148 - (m.produced / maxLineProduced) * 114;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  const lineSvgPointsSales = monthlySeries
+    .map((m, idx) => {
+      const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
+      const y = 148 - (m.salesUsd / maxLineSalesUsd) * 114;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  return (
+    <div className="erp-panel">
+      {/* Top Executive Toolbar: Currency Converter + Actions */}
+      <div className="erp-toolbar-card">
+        <div className="erp-rate-strip">
+          <div className="erp-rate-title">
+            <strong>
+              {isAr
+                ? 'بيئة مشغل اللاذقية التنفيذية · Executive BI & ERP'
+                : 'Latakia Workshop Executive BI & ERP'}
+            </strong>
+            <span>
+              {isAr
+                ? `سعر الصرف المعتمد: ${exchangeRate.toLocaleString('en-US')} ل.س/$ · جملة ${activeCycle.wholesaleMarginPct}% · مفرق ${activeCycle.retailMarginPct}%`
+                : `Adopted Rate: ${exchangeRate.toLocaleString('en-US')} SYP/$ · Wholesale ${activeCycle.wholesaleMarginPct}% · Retail ${activeCycle.retailMarginPct}%`}
+            </span>
+          </div>
+
+          <div
+            className="erp-currency-toggle"
+            role="group"
+            aria-label={isAr ? 'محوّل العملات الفوري' : 'Instant Currency Switcher'}
+          >
+            <button
+              type="button"
+              className={`erp-curr-btn${currency === 'USD' ? ' is-active' : ''}`}
+              onClick={() => setCurrency('USD')}
+            >
+              USD ($)
+            </button>
+            <button
+              type="button"
+              className={`erp-curr-btn${currency === 'SYP_NEW' ? ' is-active' : ''}`}
+              onClick={() => setCurrency('SYP_NEW')}
+            >
+              {isAr ? 'الليرة الجديدة (1:100)' : 'New SYP (158.33)'}
+            </button>
+            <button
+              type="button"
+              className={`erp-curr-btn${currency === 'SYP_OLD' ? ' is-active' : ''}`}
+              onClick={() => setCurrency('SYP_OLD')}
+            >
+              {isAr ? 'الليرة القديمة (15,833)' : 'Old SYP (15,833)'}
+            </button>
+          </div>
+        </div>
+
+        <div className="erp-actions-strip">
+          <label
+            className={`btn btn-secondary erp-btn-sm${
+              selectedTab === 'annual' ? ' is-disabled' : ''
+            }`}
+            title={
+              selectedTab === 'annual'
+                ? isAr
+                  ? 'اختاري شهراً محدداً للاستيراد إليه'
+                  : 'Select a specific month tab to import CSV rows'
+                : undefined
+            }
+          >
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only-file"
+              disabled={selectedTab === 'annual'}
+              onChange={handleImportCsvUpload}
+            />
+            {isAr
+              ? 'استيراد وتحديث بيانات الشهر من Excel/CSV'
+              : 'Import Month from Excel/CSV'}
+          </label>
+
+          <button
+            type="button"
+            className="btn btn-primary erp-btn-sm"
+            onClick={onSyncAllToFirebase}
+            disabled={isBusy || !isAdminUser}
+            title={
+              !isAdminUser
+                ? isAr
+                  ? 'سجّلي الدخول بحساب الإدارة لحفظ التغييرات في Firebase'
+                  : 'Sign in with verified Admin Google account to sync Firebase'
+                : undefined
+            }
+          >
+            {isAr
+              ? 'حفظ ومزامنة الدورات في Firebase'
+              : 'Sync Cycles to Firebase'}
+          </button>
+
+          <button
+            type="button"
+            className="filter-reset-btn"
+            onClick={() => {
+              onResetDefaults();
+              setLocalNotice(
+                isAr
+                  ? 'تمت استعادة بيانات تشرين الثاني وجميع الأشهر الافتراضية.'
+                  : 'Restored official November 2026 Latakia dataset.'
+              );
+            }}
+          >
+            {isAr ? 'استعادة البيانات الرسمية' : 'Reset Seed Data'}
+          </button>
+        </div>
+
+        {localNotice && (
+          <div className="sheets-notice" role="status">
+            {localNotice}
+          </div>
+        )}
+      </div>
+
+      {/* 12-Month & Annual Summary Strip */}
+      <div
+        className="erp-months-strip"
+        role="tablist"
+        aria-label={isAr ? 'تبويبات الأشهر والملخص السنوي' : 'Monthly and Annual Tabs'}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={selectedTab === 'annual'}
+          className={`erp-month-btn is-annual${
+            selectedTab === 'annual' ? ' is-active' : ''
+          }`}
+          onClick={() => setSelectedTab('annual')}
+        >
+          <span>{isAr ? 'الملخص السنوي الشامل' : 'Annual Summary'}</span>
+        </button>
+
+        {ERP_MONTH_LABELS.map((meta) => {
+          const cycle = sortedCycles.find(
+            (c) => c.monthIndex === meta.monthIndex
+          );
+          const isActiveCycle = cycle?.isActiveCycle ?? meta.isActiveDefault;
+          const isSelected = selectedTab === meta.monthIndex;
+          return (
+            <button
+              key={meta.monthKey}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              className={`erp-month-btn${isSelected ? ' is-active' : ''}${
+                isActiveCycle ? ' is-highlighted-cycle' : ''
+              }`}
+              onClick={() => setSelectedTab(meta.monthIndex)}
+            >
+              <span>{isAr ? meta.ar : meta.shortEn}</span>
+              {isActiveCycle && (
+                <em className="erp-active-dot">
+                  {isAr ? 'نشطة' : 'Active'}
+                </em>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* KPI Metric Cards */}
+      <div className="erp-kpi-grid">
+        <div className="erp-kpi-card">
+          <span className="erp-kpi-label">
+            {isAr ? 'القطع المنتجة بالمشغل' : 'Produced Workshop Units'}
+          </span>
+          <strong className="erp-kpi-val tabular-nums">
+            {totals.producedUnits.toLocaleString('en-US')}{' '}
+            <small>{isAr ? 'قطعة' : 'pcs'}</small>
+          </strong>
+          <span className="erp-kpi-sub">
+            {isAr
+              ? `${totals.rolls} رول · ${totals.meters.toLocaleString('en-US')} م أقمشة`
+              : `${totals.rolls} rolls · ${totals.meters.toLocaleString('en-US')} m fabric`}
+          </span>
+        </div>
+
+        <div className="erp-kpi-card">
+          <span className="erp-kpi-label">
+            {isAr ? 'المبيعات المحققة فعلياً' : 'Realized Sales'}
+          </span>
+          <strong className="erp-kpi-val tabular-nums">
+            {fmt(totals.realizedSalesUsd)}
+          </strong>
+          <span className="erp-kpi-sub">
+            {isAr
+              ? `${totals.soldUnits} قطعة مباعة · ربح جملة مستهدف ${fmt(totals.targetWholesaleProfitUsd)}`
+              : `${totals.soldUnits} sold units · Target retail profit ${fmt(totals.targetRetailProfitUsd)}`}
+          </span>
+        </div>
+
+        <div className="erp-kpi-card">
+          <span className="erp-kpi-label">
+            {isAr ? 'الذمم غير المحصّلة' : 'Uncollected Receivables'}
+          </span>
+          <strong className="erp-kpi-val tabular-nums is-amber">
+            {fmt(totals.uncollectedUsd)}
+          </strong>
+          <span className="erp-kpi-sub">
+            {isAr
+              ? `مصاريف ثابتة: ${fmt(totals.fixedOverheadUsd)}`
+              : `Fixed overhead: ${fmt(totals.fixedOverheadUsd)}`}
+          </span>
+        </div>
+
+        <div className="erp-kpi-card">
+          <span className="erp-kpi-label">
+            {isAr ? 'قيمة المخزون المتبقي' : 'Remaining Stock Value'}
+          </span>
+          <strong className="erp-kpi-val tabular-nums">
+            {fmt(totals.remainingStockValueUsd)}
+          </strong>
+          <span
+            className={`erp-kpi-sub${
+              totals.lowStockCount > 0 ? ' is-alert-text' : ''
+            }`}
+          >
+            {totals.lowStockCount > 0
+              ? isAr
+                ? `تنبيه نقص مخزون (< 3): ${totals.lowStockCount} موديل`
+                : `Low-stock alert (< 3): ${totals.lowStockCount} SKUs`
+              : isAr
+                ? 'مستوى المخزون مستقر'
+                : 'Stock levels healthy'}
+          </span>
+        </div>
+      </div>
+
+      {/* 5-Line Monthly / Annual Breakdown Table */}
+      <section className="sheets-section-card">
+        <div className="admin-designers-head">
+          <h3 className="sheets-section-title">
+            {selectedTab === 'annual'
+              ? isAr
+                ? 'ملخص خطوط الإنتاج الخمسة — الإجمالي السنوي (2026)'
+                : '5-Line Production & Financials — 2026 Annual Summary'
+              : isAr
+                ? `تفاصيل خطوط الإنتاج الخمسة (${activeCycle.monthKey})`
+                : `5-Line Monthly Breakdown (${activeCycle.monthKey})`}
+          </h3>
+          <span className="erp-note-badge">
+            {isAr
+              ? `تكلفة مباشرة: ${fmt(totals.directCostUsd)} + ثابتة ${fmt(totals.fixedOverheadUsd)}`
+              : `Direct: ${fmt(totals.directCostUsd)} + Overhead ${fmt(totals.fixedOverheadUsd)}`}
+          </span>
+        </div>
+
+        <div className="erp-table-scroll">
+          <table className="erp-data-table">
+            <thead>
+              <tr>
+                <th>{isAr ? 'خط الإنتاج' : 'Product Line'}</th>
+                <th>{isAr ? 'الرولات' : 'Rolls'}</th>
+                <th>{isAr ? 'الأمتار' : 'Meters'}</th>
+                <th>{isAr ? 'المنتج' : 'Produced'}</th>
+                <th>{isAr ? 'التكلفة المباشرة' : 'Direct Cost'}</th>
+                <th>{isAr ? 'المصاريف الثابتة' : 'Fixed Overhead'}</th>
+                <th>{isAr ? 'المباع' : 'Sold'}</th>
+                <th>{isAr ? 'المبيعات المحققة' : 'Realized Sales'}</th>
+                <th>{isAr ? 'الذمم' : 'Uncollected'}</th>
+                <th>{isAr ? 'قيمة المخزون' : 'Stock Value'}</th>
+                <th>{isAr ? 'ربح الجملة / المفرق' : 'Wholesale / Retail'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeCycle.linesSummary.map((line) => {
+                const meta = ERP_LINE_META[line.lineId];
+                return (
+                  <tr key={line.lineId}>
+                    <td>
+                      <span
+                        className="erp-line-dot"
+                        style={{ backgroundColor: meta.color }}
+                      />
+                      <strong>{isAr ? meta.ar : meta.en}</strong>
+                    </td>
+                    <td className="tabular-nums">{line.rolls}</td>
+                    <td className="tabular-nums">
+                      {line.meters.toLocaleString('en-US')}
+                    </td>
+                    <td className="tabular-nums">{line.producedUnits}</td>
+                    <td className="tabular-nums">{fmt(line.directCostUsd)}</td>
+                    <td className="tabular-nums">
+                      {fmt(line.fixedOverheadUsd)}
+                    </td>
+                    <td className="tabular-nums">{line.soldUnits}</td>
+                    <td className="tabular-nums">
+                      <strong>{fmt(line.realizedSalesUsd)}</strong>
+                    </td>
+                    <td className="tabular-nums">
+                      {fmt(line.uncollectedUsd)}
+                    </td>
+                    <td className="tabular-nums">
+                      {fmt(line.remainingStockValueUsd)}
+                    </td>
+                    <td className="tabular-nums">
+                      <span className="erp-profit-pair">
+                        {fmt(line.targetWholesaleProfitUsd)} /{' '}
+                        {fmt(line.targetRetailProfitUsd)}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 3 Executive Investor SVG Charts */}
+      <section className="bi-charts-grid" aria-label={isAr ? 'رسوم ذكاء الأعمال' : 'Executive BI Charts'}>
+        {/* Chart 1: Grouped Bar Chart (All-In Cost vs Target Retail vs Profit) */}
+        <article className="sheets-section-card bi-chart-card">
+          <div className="bi-chart-head">
+            <h4 className="sheets-section-title">
+              {isAr
+                ? 'تحليل التكلفة مقابل مبيعات المفرق والأرباح'
+                : 'Model Cost vs Target Retail & Net Profit'}
+            </h4>
+            <span className="bi-chart-caption">
+              {hoveredModelSku
+                ? (() => {
+                    const m = chartModels.find((x) => x.sku === hoveredModelSku);
+                    return m
+                      ? `${m.sku}: ${fmt(m.totalCostUsd)} → ${fmt(m.totalRetailUsd)}`
+                      : '';
+                  })()
+                : isAr
+                  ? 'مرري المؤشر فوق أي عمود للتفاصيل'
+                  : 'Hover bars for exact breakdown'}
+            </span>
+          </div>
+
+          <div className="bi-chart-svg-wrap" dir="ltr">
+            <svg viewBox="0 0 460 190" className="bi-svg-chart">
+              <line x1="28" y1="150" x2="448" y2="150" stroke="#D8D2C8" strokeWidth="1" />
+              <line x1="28" y1="90" x2="448" y2="90" stroke="#EFECE6" strokeDasharray="3 3" strokeWidth="1" />
+              <line x1="28" y1="30" x2="448" y2="30" stroke="#EFECE6" strokeDasharray="3 3" strokeWidth="1" />
+
+              {chartModels.map((item, idx) => {
+                const slotW = 415 / Math.max(1, chartModels.length);
+                const x0 = 34 + idx * slotW;
+                const barW = Math.min(11, Math.max(6, slotW * 0.25));
+                const hCost = Math.max(4, (item.totalCostUsd / maxBarValueUsd) * 124);
+                const hRetail = Math.max(4, (item.totalRetailUsd / maxBarValueUsd) * 124);
+                const hProfit = Math.max(3, (item.profitUsd / maxBarValueUsd) * 124);
+                const isHovered = hoveredModelSku === item.sku;
+                return (
+                  <g
+                    key={item.sku}
+                    onMouseEnter={() => setHoveredModelSku(item.sku)}
+                    onMouseLeave={() => setHoveredModelSku(null)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <rect
+                      x={x0}
+                      y={150 - hCost}
+                      width={barW}
+                      height={hCost}
+                      rx="2"
+                      fill={isHovered ? '#6E4C66' : '#A6947A'}
+                    />
+                    <rect
+                      x={x0 + barW + 2}
+                      y={150 - hRetail}
+                      width={barW}
+                      height={hRetail}
+                      rx="2"
+                      fill={isHovered ? '#2F2C2A' : '#4A3945'}
+                    />
+                    <rect
+                      x={x0 + (barW + 2) * 2}
+                      y={150 - hProfit}
+                      width={barW}
+                      height={hProfit}
+                      rx="2"
+                      fill="#7A6888"
+                    />
+                    <text
+                      x={x0 + barW * 1.4}
+                      y="168"
+                      textAnchor="middle"
+                      fontSize="8.5"
+                      fill="#5D5852"
+                      fontFamily="monospace"
+                    >
+                      {item.sku.replace('LF-', '')}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+            <div className="bi-chart-legend">
+              <span>
+                <i style={{ background: '#A6947A' }} />
+                {isAr ? 'التكلفة الشاملة' : 'All-In Cost'}
+              </span>
+              <span>
+                <i style={{ background: '#4A3945' }} />
+                {isAr ? 'مبيعات المفرق' : 'Target Retail'}
+              </span>
+              <span>
+                <i style={{ background: '#7A6888' }} />
+                {isAr ? 'صافي الربح' : 'Net Profit'}
+              </span>
+            </div>
+          </div>
+        </article>
+
+        {/* Chart 2: Latakia Overhead Donut Chart ($1,466.36) */}
+        <article className="sheets-section-card bi-chart-card">
+          <div className="bi-chart-head">
+            <h4 className="sheets-section-title">
+              {isAr
+                ? 'توزيع المصاريف الثابتة لمشغل اللاذقية'
+                : 'Latakia Fixed Overhead Structure'}
+            </h4>
+            <span className="bi-chart-caption">{fmt(1466.36)}</span>
+          </div>
+
+          <div className="bi-donut-layout">
+            <svg viewBox="0 0 150 150" className="bi-donut-svg">
+              <circle
+                cx="75"
+                cy="75"
+                r="52"
+                fill="none"
+                stroke="#EFECE6"
+                strokeWidth="22"
+              />
+              {donutSegments.map((seg) => (
+                <circle
+                  key={seg.id}
+                  cx="75"
+                  cy="75"
+                  r="52"
+                  fill="none"
+                  stroke={seg.colorHex}
+                  strokeWidth={hoveredOverheadId === seg.id ? 26 : 22}
+                  strokeDasharray={seg.dashArray}
+                  strokeDashoffset={seg.dashOffset}
+                  transform="rotate(-90 75 75)"
+                  onMouseEnter={() => setHoveredOverheadId(seg.id)}
+                  onMouseLeave={() => setHoveredOverheadId(null)}
+                  style={{ cursor: 'pointer', transition: 'stroke-width 150ms' }}
+                />
+              ))}
+              <text
+                x="75"
+                y="72"
+                textAnchor="middle"
+                fontSize="12"
+                fontWeight="700"
+                fill="#1B1918"
+              >
+                {hoveredOverheadId
+                  ? `${LATAKIA_OVERHEAD_BREAKDOWN.find((s) => s.id === hoveredOverheadId)?.percentage}%`
+                  : '100%'}
+              </text>
+              <text
+                x="75"
+                y="88"
+                textAnchor="middle"
+                fontSize="9"
+                fill="#6C6660"
+              >
+                {hoveredOverheadId
+                  ? fmt(
+                      LATAKIA_OVERHEAD_BREAKDOWN.find(
+                        (s) => s.id === hoveredOverheadId
+                      )?.amountUsd ?? 1466.36
+                    )
+                  : isAr
+                    ? 'شهرياً'
+                    : 'Monthly'}
+              </text>
+            </svg>
+
+            <ul className="bi-overhead-list">
+              {LATAKIA_OVERHEAD_BREAKDOWN.map((seg) => (
+                <li
+                  key={seg.id}
+                  className={hoveredOverheadId === seg.id ? 'is-active' : undefined}
+                  onMouseEnter={() => setHoveredOverheadId(seg.id)}
+                  onMouseLeave={() => setHoveredOverheadId(null)}
+                >
+                  <span
+                    className="bi-legend-dot"
+                    style={{ backgroundColor: seg.colorHex }}
+                  />
+                  <span className="bi-oh-name">
+                    {isAr ? seg.labelAr : seg.labelEn}
+                  </span>
+                  <strong className="tabular-nums">{seg.percentage}%</strong>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </article>
+
+        {/* Chart 3: 12-Month Growth Trajectory Line Chart */}
+        <article className="sheets-section-card bi-chart-card is-span-2">
+          <div className="bi-chart-head">
+            <h4 className="sheets-section-title">
+              {isAr
+                ? 'منحنى نمو الإنتاج والمبيعات عبر الـ 12 شهراً (2026)'
+                : '12-Month Production & Sales Growth Trajectory (2026)'}
+            </h4>
+            <span className="bi-chart-caption">
+              {hoveredLineMonth
+                ? (() => {
+                    const pt = monthlySeries.find(
+                      (m) => m.monthIndex === hoveredLineMonth
+                    );
+                    return pt
+                      ? `${pt.shortLabel}: ${pt.produced} ${isAr ? 'قطعة' : 'pcs'} · ${fmt(pt.salesUsd)}`
+                      : '';
+                  })()
+                : isAr
+                  ? 'ذروة تشرين الثاني وكانون الأول 2026 (دورات نشطة)'
+                  : 'Nov–Dec 2026 Active Winter Peak'}
+            </span>
+          </div>
+
+          <div className="bi-chart-svg-wrap" dir="ltr">
+            <svg viewBox="0 0 580 185" className="bi-svg-line-chart">
+              <line x1="36" y1="148" x2="556" y2="148" stroke="#D8D2C8" strokeWidth="1" />
+              <line x1="36" y1="90" x2="556" y2="90" stroke="#EFECE6" strokeDasharray="3 3" strokeWidth="1" />
+              <line x1="36" y1="34" x2="556" y2="34" stroke="#EFECE6" strokeDasharray="3 3" strokeWidth="1" />
+
+              <polyline
+                fill="none"
+                stroke="#4A3945"
+                strokeWidth="2.4"
+                strokeLinejoin="round"
+                points={lineSvgPointsProd}
+              />
+              <polyline
+                fill="none"
+                stroke="#A6947A"
+                strokeWidth="2.4"
+                strokeDasharray="5 3"
+                strokeLinejoin="round"
+                points={lineSvgPointsSales}
+              />
+
+              {monthlySeries.map((pt, idx) => {
+                const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
+                const yProd = 148 - (pt.produced / maxLineProduced) * 114;
+                const ySales = 148 - (pt.salesUsd / maxLineSalesUsd) * 114;
+                const isHov = hoveredLineMonth === pt.monthIndex;
+                return (
+                  <g
+                    key={pt.monthIndex}
+                    onMouseEnter={() => setHoveredLineMonth(pt.monthIndex)}
+                    onMouseLeave={() => setHoveredLineMonth(null)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <circle
+                      cx={x}
+                      cy={yProd}
+                      r={pt.isActive || isHov ? 5 : 3.5}
+                      fill={pt.isActive ? '#6E4C66' : '#4A3945'}
+                      stroke="#FAF9F6"
+                      strokeWidth="1.5"
+                    />
+                    <circle
+                      cx={x}
+                      cy={ySales}
+                      r={isHov ? 4.5 : 3}
+                      fill="#A6947A"
+                      stroke="#FAF9F6"
+                      strokeWidth="1.2"
+                    />
+                    <text
+                      x={x}
+                      y="170"
+                      textAnchor="middle"
+                      fontSize="9"
+                      fontWeight={pt.isActive ? '700' : '400'}
+                      fill={pt.isActive ? '#4A3945' : '#6C6660'}
+                    >
+                      {pt.shortLabel}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+            <div className="bi-chart-legend">
+              <span>
+                <i style={{ background: '#4A3945' }} />
+                {isAr ? 'حجم الإنتاج (قطعة)' : 'Production Volume (Units)'}
+              </span>
+              <span>
+                <i style={{ background: '#A6947A' }} />
+                {isAr ? 'نمو المبيعات المحققة' : 'Realized Sales Trend'}
+              </span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      {/* SKU Inventory & Low-Stock (< 3) Live Control Table */}
+      <section className="sheets-section-card">
+        <div className="admin-designers-head">
+          <div>
+            <h3 className="sheets-section-title">
+              {isAr
+                ? 'إدارة المخزون والقطع المتبقية وتنبيه النقص (< 3 قطع)'
+                : 'SKU Stock Control & Low-Stock Alerts (< 3 Units)'}
+            </h3>
+            <p className="sheets-section-desc">
+              {selectedTab === 'annual'
+                ? isAr
+                  ? 'للتعديل المباشر على الكميات المباعة أو المنتجة، اختاري تبويب شهر محدد من الأعلى.'
+                  : 'Select an individual month tab above to edit SKU produced/sold figures inline.'
+                : isAr
+                  ? 'عدّلي الكمية المنتجة أو المباعة مباشرة؛ يظهر تنبيه تلقائي لأي موديل متبقٍ منه أقل من 3 قطع.'
+                  : 'Adjust produced or sold counts inline; any SKU with fewer than 3 remaining pieces triggers a Low-Stock Alert.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="erp-table-scroll">
+          <table className="erp-data-table">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>{isAr ? 'الموديل والقماش' : 'Model & Fabric'}</th>
+                <th>{isAr ? 'التكلفة / قطعة' : 'Unit Cost'}</th>
+                <th>{isAr ? 'سعر المفرق' : 'Retail Price'}</th>
+                <th>{isAr ? 'المنتج' : 'Produced'}</th>
+                <th>{isAr ? 'المباع' : 'Sold'}</th>
+                <th>{isAr ? 'المتبقي' : 'Remaining'}</th>
+                <th>{isAr ? 'حالة المخزون' : 'Stock Status'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeCycle.modelsInventory.map((item) => {
+                const remaining = Math.max(
+                  0,
+                  item.producedUnits - item.soldUnits
+                );
+                const isLow = remaining < LOW_STOCK_THRESHOLD;
+                return (
+                  <tr
+                    key={item.sku}
+                    className={isLow ? 'is-low-stock-row' : undefined}
+                  >
+                    <td className="tabular-nums">
+                      <strong>{item.sku}</strong>
+                    </td>
+                    <td>
+                      <div className="erp-sku-cell">
+                        <strong>{isAr ? item.nameAr : item.nameEn}</strong>
+                        <span>
+                          {isAr ? item.fabricAr : item.fabricEn} · {item.sizeSummary}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="tabular-nums">
+                      {fmt(sypToUsd(item.unitCostSyp, exchangeRate))}
+                    </td>
+                    <td className="tabular-nums">
+                      {fmt(sypToUsd(item.retailPriceSyp, exchangeRate))}
+                    </td>
+                    <td>
+                      {selectedTab === 'annual' ? (
+                        <span className="tabular-nums">{item.producedUnits}</span>
+                      ) : (
+                        <input
+                          type="number"
+                          min={0}
+                          max={9999}
+                          className="erp-inline-num-input tabular-nums"
+                          value={item.producedUnits}
+                          aria-label={`${item.sku} produced`}
+                          onChange={(e) =>
+                            handleModelStockChange(
+                              item.sku,
+                              'producedUnits',
+                              Number(e.target.value)
+                            )
+                          }
+                        />
+                      )}
+                    </td>
+                    <td>
+                      {selectedTab === 'annual' ? (
+                        <span className="tabular-nums">{item.soldUnits}</span>
+                      ) : (
+                        <input
+                          type="number"
+                          min={0}
+                          max={item.producedUnits}
+                          className="erp-inline-num-input tabular-nums"
+                          value={item.soldUnits}
+                          aria-label={`${item.sku} sold`}
+                          onChange={(e) =>
+                            handleModelStockChange(
+                              item.sku,
+                              'soldUnits',
+                              Number(e.target.value)
+                            )
+                          }
+                        />
+                      )}
+                    </td>
+                    <td className="tabular-nums">
+                      <strong>{remaining}</strong>
+                    </td>
+                    <td>
+                      {isLow ? (
+                        <span className="low-stock-flag">
+                          {isAr
+                            ? `تنبيه نقص (< 3)`
+                            : `Low Stock (${remaining})`}
+                        </span>
+                      ) : (
+                        <span className="stock-ok-flag">
+                          {isAr ? 'متوفر' : 'Healthy'}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -5299,3 +5299,505 @@ html[dir="rtl"] .sketch-card-title {
     overflow-x: auto;
   }
 }
+
+/* ==========================================================================
+   CONFIDENTIAL EXECUTIVE BI, WORKSHOP ERP & DATA SCIENCE ECOSYSTEM
+   ========================================================================== */
+.sheets-modal.is-wide-erp {
+  max-width: min(1140px, 95vw);
+}
+
+.admin-header-cta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.erp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.erp-toolbar-card {
+  padding: 16px 18px;
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-control);
+  background: linear-gradient(135deg, #FFFEFA 0%, #F5F1EB 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.erp-rate-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.erp-rate-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.erp-rate-title strong {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+html[dir="rtl"] .erp-rate-title strong {
+  font-family: var(--font-display-ar);
+}
+
+.erp-rate-title span {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.erp-currency-toggle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+}
+
+.erp-curr-btn {
+  padding: 7px 12px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 140ms var(--ease-out);
+}
+
+.erp-curr-btn:hover {
+  color: var(--text-primary);
+}
+
+.erp-curr-btn.is-active {
+  background: var(--bronze-deep);
+  color: #FAF9F6;
+}
+
+.erp-actions-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.erp-btn-sm {
+  min-height: 36px;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.erp-btn-sm.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.erp-months-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.erp-month-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 140ms var(--ease-out);
+}
+
+.erp-month-btn:hover {
+  background: var(--card-bg);
+  color: var(--text-primary);
+}
+
+.erp-month-btn.is-annual {
+  border-color: var(--border-strong);
+  color: var(--bronze-deep);
+}
+
+.erp-month-btn.is-highlighted-cycle {
+  border-color: rgba(166, 148, 122, 0.55);
+}
+
+.erp-month-btn.is-active {
+  background: var(--bronze-deep);
+  border-color: var(--bronze-deep);
+  color: #FAF9F6;
+}
+
+.erp-active-dot {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(190, 173, 147, 0.28);
+  color: inherit;
+}
+
+.erp-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.erp-kpi-card {
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.erp-kpi-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.erp-kpi-val {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.erp-kpi-val small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.erp-kpi-val.is-amber {
+  color: #9A5B13;
+}
+
+.erp-kpi-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.erp-kpi-sub.is-alert-text {
+  color: #9B2C2C;
+  font-weight: 600;
+}
+
+.erp-note-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bronze-deep);
+}
+
+.erp-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.erp-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  min-width: 720px;
+}
+
+.erp-data-table th,
+.erp-data-table td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  vertical-align: middle;
+}
+
+.erp-data-table th {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--surface);
+  white-space: nowrap;
+}
+
+.erp-line-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-inline-end: 8px;
+}
+
+.erp-profit-pair {
+  color: #2E6041;
+  font-weight: 600;
+}
+
+.erp-sku-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.erp-sku-cell span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.erp-inline-num-input {
+  width: 72px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--card-bg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.is-low-stock-row {
+  background: rgba(185, 28, 28, 0.045);
+}
+
+.low-stock-flag {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(185, 28, 28, 0.35);
+  background: rgba(185, 28, 28, 0.1);
+  color: #991B1B;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.stock-ok-flag {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(46, 96, 65, 0.3);
+  background: rgba(46, 96, 65, 0.08);
+  color: #255237;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 3 Executive BI Investor Charts */
+.bi-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.bi-chart-card.is-span-2 {
+  grid-column: 1 / -1;
+}
+
+.bi-chart-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bi-chart-caption {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--gold-deep);
+}
+
+.bi-chart-svg-wrap {
+  width: 100%;
+}
+
+.bi-svg-chart,
+.bi-svg-line-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.bi-chart-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.bi-chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bi-chart-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.bi-donut-layout {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.bi-donut-svg {
+  width: 150px;
+  height: 150px;
+  flex-shrink: 0;
+}
+
+.bi-overhead-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bi-overhead-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.bi-overhead-list li:hover,
+.bi-overhead-list li.is-active {
+  background: var(--surface);
+}
+
+.bi-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.bi-oh-name {
+  flex: 1;
+  color: var(--text-secondary);
+}
+
+/* Data Science & BI Ecosystem Connectors */
+.ds-connectors-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ds-connector-card {
+  justify-content: space-between;
+}
+
+.ds-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ds-connector-kicker {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  color: var(--gold-deep);
+}
+
+.ds-metric-pill {
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--bronze-deep);
+}
+
+.looker-iframe-box {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  background: var(--card-bg);
+}
+
+.looker-iframe-box iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+@media (max-width: 980px) {
+  .erp-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bi-charts-grid,
+  .ds-connectors-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .bi-chart-card.is-span-2 {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 600px) {
+  .erp-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-header-cta-group {
+    flex-wrap: wrap;
+  }
+}
+

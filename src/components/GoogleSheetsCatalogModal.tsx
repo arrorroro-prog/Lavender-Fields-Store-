@@ -11,12 +11,16 @@ import {
   isStoreAdmin,
   loadFirestoreCatalog,
   publishCatalogToFirestore,
+  seedAllErpCyclesToFirestore,
   upsertDesignerInFirestore,
 } from '../firebase/firestoreStore';
 import {
   DesignerProfile,
   normalizeSkuCode,
 } from '../data/designersAtelier';
+import { ErpConnectorConfig, ErpMonthCycle } from '../data/erpSystem';
+import { WorkshopErpBiPanel } from './WorkshopErpBiPanel';
+import { DataScienceBiPanel } from './DataScienceBiPanel';
 import {
   createCatalogSpreadsheet,
   DriveSpreadsheetFile,
@@ -30,7 +34,7 @@ import {
   writeCatalogToGoogleSheet,
 } from '../firebase/googleWorkspace';
 
-export type AdminModalTab = 'sheets' | 'designers';
+export type AdminModalTab = 'erp-bi' | 'data-science' | 'designers' | 'sheets';
 
 interface GoogleSheetsCatalogModalProps {
   open: boolean;
@@ -38,12 +42,18 @@ interface GoogleSheetsCatalogModalProps {
   lang: Language;
   currentPieces: CapsulePiece[];
   designers: DesignerProfile[];
+  erpCycles: ErpMonthCycle[];
+  connectorConfig: ErpConnectorConfig;
   onClose: () => void;
   onApplyCatalog: (pieces: CapsulePiece[]) => void;
   onResetCatalog: () => void;
   onSaveDesigner: (designer: DesignerProfile) => void;
   onDeleteDesigner: (designerId: string) => void;
   onResetDesigners: () => void;
+  onUpdateErpCycle: (updated: ErpMonthCycle) => void;
+  onResetErpCycles: () => void;
+  onSaveConnectorConfig: (next: ErpConnectorConfig) => Promise<void>;
+  onOpenAddModel?: () => void;
 }
 
 type PendingMutation =
@@ -62,16 +72,22 @@ type PendingMutation =
 
 export function GoogleSheetsCatalogModal({
   open,
-  initialTab = 'sheets',
+  initialTab = 'erp-bi',
   lang,
   currentPieces,
   designers,
+  erpCycles,
+  connectorConfig,
   onClose,
   onApplyCatalog,
   onResetCatalog,
   onSaveDesigner,
   onDeleteDesigner,
   onResetDesigners,
+  onUpdateErpCycle,
+  onResetErpCycles,
+  onSaveConnectorConfig,
+  onOpenAddModel,
 }: GoogleSheetsCatalogModalProps) {
   const isAr = lang === 'ar';
 
@@ -633,6 +649,49 @@ export function GoogleSheetsCatalogModal({
     });
   };
 
+  const handleSyncAllErpToFirebase = async () => {
+    if (!firebaseUser) {
+      setNotice({
+        text: isAr
+          ? 'يرجى تسجيل الدخول بحساب Google الخاص بالمتجر لحفظ دورات الإنتاج في Firebase.'
+          : 'Please sign in with the verified store Google account first.',
+        isError: true,
+      });
+      return;
+    }
+    if (!isAdminUser) {
+      setNotice({
+        text: isAr
+          ? `لوحة ذكاء الأعمال ومزامنة Firebase مقصورة على حساب الإدارة (${ADMIN_EMAIL}).`
+          : `Confidential ERP Firebase sync is restricted to ${ADMIN_EMAIL}.`,
+        isError: true,
+      });
+      return;
+    }
+
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      const count = await seedAllErpCyclesToFirestore(erpCycles);
+      setNotice({
+        text: isAr
+          ? `تمت زراعة وحفظ ${count} دورات إنتاج شهرية في قاعدة بيانات Firebase السرية بنجاح.`
+          : `Seeded and synced ${count} confidential monthly ERP cycles to Firebase Firestore.`,
+      });
+    } catch (err) {
+      setNotice({
+        text: isAr
+          ? 'تعذر حفظ بيانات ERP في Firebase. تأكدي من صلاحيات الحساب والمحاولة مجدداً.'
+          : err instanceof Error
+            ? err.message
+            : 'Failed to seed ERP cycles in Firebase Firestore.',
+        isError: true,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   if (!open) return null;
 
   const activeSkuSet = new Set(
@@ -642,6 +701,8 @@ export function GoogleSheetsCatalogModal({
       .filter(Boolean)
   );
 
+  const isWideTab = activeTab === 'erp-bi' || activeTab === 'data-science';
+
   return (
     <div
       className="sheets-backdrop"
@@ -649,7 +710,7 @@ export function GoogleSheetsCatalogModal({
       onClick={onClose}
     >
       <div
-        className="sheets-modal"
+        className={`sheets-modal${isWideTab ? ' is-wide-erp' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="sheets-modal-title"
@@ -659,40 +720,62 @@ export function GoogleSheetsCatalogModal({
           <div>
             <h2 id="sheets-modal-title" className="sheets-modal-title">
               {isAr
-                ? 'لوحة الإدارة والربط السحابي'
-                : 'Boutique Admin & Cloud Sync'}
+                ? 'لوحة الإدارة السرية، ذكاء الأعمال و ERP'
+                : 'Confidential Boutique Admin, ERP & BI Hub'}
             </h2>
             <p className="sheets-modal-sub">
-              {activeTab === 'sheets'
+              {activeTab === 'erp-bi'
                 ? isAr
-                  ? 'اقرئي المنتجات والأسعار والأوصاف والصور من Google Sheets واحفظيها في Firebase Firestore لتعمل تلقائياً لجميع الزوار.'
-                  : 'Read products, prices, bilingual descriptions, and images from Google Sheets and persist them to Firebase Firestore.'
-                : isAr
-                  ? 'أضيفي مصممين جدد لدار لافندر، حدّثي نبذاتهم الفنية، واربطي أكواد التصاميم (SKU) بكل مصمم مباشرة.'
-                  : 'Add or edit Lavender Atelier designers, update their philosophy bios, and link boutique SKU codes directly.'}
+                  ? 'نظام إدارة الإنتاج والمبيعات والمخزون لمشغل اللاذقية، محوّل العملات الفوري، ورسوم المستثمرين.'
+                  : 'Latakia Workshop full-collection ERP, instant USD/SYP converter, SKU low-stock alerts, and investor analytics.'
+                : activeTab === 'data-science'
+                  ? isAr
+                    ? 'منظومة الربط السحابي (GitHub و Looker Studio) وتصدير بيانات Tidy النظيفة لـ Python/Colab و Tableau.'
+                    : 'Cloud BI connectors (GitHub, Looker Studio investor iframe) and clean Tidy Data exports for Google Colab & Tableau.'
+                  : activeTab === 'sheets'
+                    ? isAr
+                      ? 'اقرئي المنتجات والأسعار والأوصاف والصور من Google Sheets واحفظيها في Firebase Firestore.'
+                      : 'Read products, prices, bilingual descriptions, and images from Google Sheets and persist them to Firebase Firestore.'
+                    : isAr
+                      ? 'أضيفي مصممين جدد لدار لافندر، حدّثي نبذاتهم الفنية، واربطي أكواد التصاميم (SKU) بكل مصمم مباشرة.'
+                      : 'Add or edit Lavender Atelier designers, update their philosophy bios, and link boutique SKU codes directly.'}
             </p>
           </div>
-          <button
-            type="button"
-            className="drawer-close-btn"
-            aria-label={isAr ? 'إغلاق نافذة الربط' : 'Close dialog'}
-            onClick={onClose}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
+          <div className="admin-header-cta-group">
+            {onOpenAddModel && (
+              <button
+                type="button"
+                className="btn btn-primary erp-btn-sm"
+                onClick={() => {
+                  onClose();
+                  onOpenAddModel();
+                }}
+              >
+                {isAr ? '+ إضافة موديل جديد' : '+ Add New Model'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="drawer-close-btn"
+              aria-label={isAr ? 'إغلاق نافذة الإدارة' : 'Close admin hub'}
+              onClick={onClose}
             >
-              <path
-                d="M18 6L6 18M6 6l12 12"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M18 6L6 18M6 6l12 12"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div
@@ -703,14 +786,28 @@ export function GoogleSheetsCatalogModal({
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'sheets'}
-            className={`admin-tab-btn${activeTab === 'sheets' ? ' is-active' : ''}`}
+            aria-selected={activeTab === 'erp-bi'}
+            className={`admin-tab-btn${activeTab === 'erp-bi' ? ' is-active' : ''}`}
             onClick={() => {
-              setActiveTab('sheets');
+              setActiveTab('erp-bi');
               setNotice(null);
             }}
           >
-            {isAr ? 'ربط Sheets و Firebase' : 'Sheets & Catalog Sync'}
+            {isAr ? 'ذكاء الأعمال والمشغل ERP' : 'Executive BI & ERP'}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'data-science'}
+            className={`admin-tab-btn${
+              activeTab === 'data-science' ? ' is-active' : ''
+            }`}
+            onClick={() => {
+              setActiveTab('data-science');
+              setNotice(null);
+            }}
+          >
+            {isAr ? 'منظومة البيانات و Colab' : 'Data Science & BI'}
           </button>
           <button
             type="button"
@@ -725,8 +822,20 @@ export function GoogleSheetsCatalogModal({
             }}
           >
             {isAr
-              ? `إدارة المصممين والتصاميم (${designers.length})`
+              ? `إدارة المصممين (${designers.length})`
               : `Manage Designers (${designers.length})`}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'sheets'}
+            className={`admin-tab-btn${activeTab === 'sheets' ? ' is-active' : ''}`}
+            onClick={() => {
+              setActiveTab('sheets');
+              setNotice(null);
+            }}
+          >
+            {isAr ? 'ربط Sheets و Firebase' : 'Sheets & Firebase'}
           </button>
         </div>
 
@@ -740,7 +849,25 @@ export function GoogleSheetsCatalogModal({
             </div>
           )}
 
-          {activeTab === 'designers' ? (
+          {activeTab === 'erp-bi' ? (
+            <WorkshopErpBiPanel
+              lang={lang}
+              cycles={erpCycles}
+              isAdminUser={isAdminUser}
+              isBusy={isBusy}
+              onUpdateCycle={onUpdateErpCycle}
+              onSyncAllToFirebase={handleSyncAllErpToFirebase}
+              onResetDefaults={onResetErpCycles}
+            />
+          ) : activeTab === 'data-science' ? (
+            <DataScienceBiPanel
+              lang={lang}
+              cycles={erpCycles}
+              connectorConfig={connectorConfig}
+              isBusy={isBusy}
+              onSaveConnectorConfig={onSaveConnectorConfig}
+            />
+          ) : activeTab === 'designers' ? (
             <>
               <section className="sheets-section-card">
                 <div className="admin-designers-head">

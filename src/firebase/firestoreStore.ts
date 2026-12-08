@@ -42,6 +42,15 @@ import {
   normalizeSkuCode,
 } from '../data/designersAtelier';
 import {
+  DEFAULT_CONNECTORS_CONFIG,
+  ErpConnectorConfig,
+  ErpLineId,
+  ErpLineSummary,
+  ErpModelStockItem,
+  ErpMonthCycle,
+  EXCHANGE_RATE_OLD_SYP,
+} from '../data/erpSystem';
+import {
   ADMIN_EMAIL,
   auth,
   db,
@@ -756,6 +765,12 @@ export async function loadUserOrders(uid: string): Promise<SavedOrderSummary[]> 
   }
 }
 
+const LEGACY_PLACEHOLDER_DESIGNER_IDS = new Set([
+  'designer-layla-almansour',
+  'designer-nour-alshihabi',
+  'designer-sara-alhusseini',
+]);
+
 export async function loadFirestoreDesigners(): Promise<DesignerProfile[] | null> {
   const path = 'designers';
   try {
@@ -767,7 +782,8 @@ export async function loadFirestoreDesigners(): Promise<DesignerProfile[] | null
     const snap = await getDocs(q);
     if (snap.empty) return null;
 
-    return snap.docs
+    const mapped = snap.docs
+      .filter((docSnap) => !LEGACY_PLACEHOLDER_DESIGNER_IDS.has(docSnap.id))
       .map((docSnap, idx) => {
         const data = docSnap.data();
         const fallback = DEFAULT_DESIGNERS.find((d) => d.id === docSnap.id);
@@ -803,6 +819,8 @@ export async function loadFirestoreDesigners(): Promise<DesignerProfile[] | null
         };
       })
       .sort((a, b) => a.sortOrder - b.sortOrder);
+
+    return mapped.length > 0 ? mapped : null;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -888,5 +906,328 @@ export async function deleteDesignerFromFirestore(
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `designers/${docId}`);
+  }
+}
+
+function sanitizeErpLine(line: ErpLineSummary): ErpLineSummary {
+  const validLineIds: ReadonlySet<string> = new Set([
+    'jeans',
+    'wool',
+    'velvet',
+    'tops',
+    'coats',
+  ]);
+  const lineId: ErpLineId = validLineIds.has(line.lineId)
+    ? line.lineId
+    : 'wool';
+  return {
+    lineId,
+    rolls: Math.max(0, Math.round(Number(line.rolls) || 0)),
+    meters: Math.max(0, Math.round(Number(line.meters) || 0)),
+    producedUnits: Math.max(0, Math.round(Number(line.producedUnits) || 0)),
+    directCostUsd: Math.max(0, Number(line.directCostUsd) || 0),
+    fixedOverheadUsd: Math.max(0, Number(line.fixedOverheadUsd) || 0),
+    soldUnits: Math.max(0, Math.round(Number(line.soldUnits) || 0)),
+    realizedSalesUsd: Math.max(0, Number(line.realizedSalesUsd) || 0),
+    uncollectedUsd: Math.max(0, Number(line.uncollectedUsd) || 0),
+    remainingStockValueUsd: Math.max(
+      0,
+      Number(line.remainingStockValueUsd) || 0
+    ),
+    targetWholesaleProfitUsd: Math.max(
+      0,
+      Number(line.targetWholesaleProfitUsd) || 0
+    ),
+    targetRetailProfitUsd: Math.max(
+      0,
+      Number(line.targetRetailProfitUsd) || 0
+    ),
+  };
+}
+
+function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
+  const validLineIds: ReadonlySet<string> = new Set([
+    'jeans',
+    'wool',
+    'velvet',
+    'tops',
+    'coats',
+  ]);
+  const lineId: ErpLineId = validLineIds.has(item.lineId)
+    ? item.lineId
+    : 'wool';
+  return {
+    sku: clampStr(item.sku, 'LF-SKU', 32),
+    nameAr: clampStr(item.nameAr, item.sku, 160),
+    nameEn: clampStr(item.nameEn, item.sku, 160),
+    lineId,
+    categoryEn: clampStr(item.categoryEn, 'Atelier', 80),
+    fabricEn: clampStr(item.fabricEn, 'Winter Blend', 120),
+    fabricAr: clampStr(item.fabricAr, 'قماش شتوي', 120),
+    sizeSummary: clampStr(item.sizeSummary, 'S-XL', 40),
+    producedUnits: Math.max(0, Math.round(Number(item.producedUnits) || 0)),
+    soldUnits: Math.max(0, Math.round(Number(item.soldUnits) || 0)),
+    unitCostSyp: Math.max(0, Number(item.unitCostSyp) || 0),
+    wholesalePriceSyp: Math.max(0, Number(item.wholesalePriceSyp) || 0),
+    retailPriceSyp: Math.max(0, Number(item.retailPriceSyp) || 0),
+    uncollectedUsd: Math.max(0, Number(item.uncollectedUsd) || 0),
+  };
+}
+
+export async function loadErpCyclesFromFirestore(): Promise<
+  ErpMonthCycle[] | null
+> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) return null;
+
+  const path = 'erpCycles';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(24)));
+    if (snap.empty) return null;
+
+    const list: ErpMonthCycle[] = snap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        const linesRaw = Array.isArray(d.linesSummary) ? d.linesSummary : [];
+        const modelsRaw = Array.isArray(d.modelsInventory)
+          ? d.modelsInventory
+          : [];
+        return {
+          id: typeof d.id === 'string' ? d.id : docSnap.id,
+          monthKey:
+            typeof d.monthKey === 'string' ? d.monthKey : '2026-11',
+          monthIndex:
+            typeof d.monthIndex === 'number'
+              ? Math.min(12, Math.max(1, d.monthIndex))
+              : 11,
+          year: typeof d.year === 'number' ? d.year : 2026,
+          isActiveCycle: Boolean(d.isActiveCycle),
+          exchangeRateSyp:
+            typeof d.exchangeRateSyp === 'number' && d.exchangeRateSyp > 0
+              ? d.exchangeRateSyp
+              : EXCHANGE_RATE_OLD_SYP,
+          wholesaleMarginPct:
+            typeof d.wholesaleMarginPct === 'number'
+              ? d.wholesaleMarginPct
+              : 15,
+          retailMarginPct:
+            typeof d.retailMarginPct === 'number' ? d.retailMarginPct : 30,
+          fixedOverheadTotalUsd:
+            typeof d.fixedOverheadTotalUsd === 'number'
+              ? d.fixedOverheadTotalUsd
+              : 1466.36,
+          linesSummary: linesRaw
+            .slice(0, 12)
+            .map((l) => sanitizeErpLine(l as ErpLineSummary)),
+          modelsInventory: modelsRaw
+            .slice(0, 40)
+            .map((m) => sanitizeErpModelItem(m as ErpModelStockItem)),
+        };
+      })
+      .sort((a, b) => a.monthIndex - b.monthIndex);
+
+    return list.length > 0 ? list : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveErpCycleToFirestore(
+  cycle: ErpMonthCycle
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) return false;
+
+  const docId = sanitizeDocId(cycle.id, 'cycle');
+  const payload = {
+    monthKey: clampStr(cycle.monthKey, '2026-11', 32),
+    monthIndex: Math.min(12, Math.max(1, Math.round(cycle.monthIndex))),
+    year: Math.min(2040, Math.max(2024, Math.round(cycle.year))),
+    isActiveCycle: Boolean(cycle.isActiveCycle),
+    exchangeRateSyp:
+      cycle.exchangeRateSyp > 0
+        ? Math.min(cycle.exchangeRateSyp, 1000000)
+        : EXCHANGE_RATE_OLD_SYP,
+    wholesaleMarginPct: Math.min(
+      200,
+      Math.max(0, Number(cycle.wholesaleMarginPct) || 0)
+    ),
+    retailMarginPct: Math.min(
+      300,
+      Math.max(0, Number(cycle.retailMarginPct) || 0)
+    ),
+    fixedOverheadTotalUsd: Math.min(
+      100000,
+      Math.max(0, Number(cycle.fixedOverheadTotalUsd) || 0)
+    ),
+    linesSummary: cycle.linesSummary.slice(0, 12).map(sanitizeErpLine),
+    modelsInventory: cycle.modelsInventory
+      .slice(0, 40)
+      .map(sanitizeErpModelItem),
+    updatedBy: user.uid,
+    updatedAt: serverTimestamp(),
+  };
+
+  const ref = doc(db, 'erpCycles', docId);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `erpCycles/${docId}`);
+  }
+}
+
+export async function seedAllErpCyclesToFirestore(
+  cycles: ErpMonthCycle[]
+): Promise<number> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error(
+      'Verified Admin Google account required to sync workshop ERP cycles.'
+    );
+  }
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) {
+    throw new Error(
+      'Only the store administrator account can store confidential ERP analytics.'
+    );
+  }
+
+  const existingSnap = await getDocs(
+    query(collection(db, 'erpCycles'), limit(24))
+  );
+  const existingIds = new Set<string>();
+  existingSnap.forEach((d) => existingIds.add(d.id));
+
+  const batch = writeBatch(db);
+  const capped = cycles.slice(0, 12);
+
+  capped.forEach((cycle, idx) => {
+    const docId = sanitizeDocId(cycle.id, 'cycle', idx);
+    const ref = doc(db, 'erpCycles', docId);
+    const payload = {
+      monthKey: clampStr(cycle.monthKey, '2026-11', 32),
+      monthIndex: Math.min(12, Math.max(1, Math.round(cycle.monthIndex))),
+      year: Math.min(2040, Math.max(2024, Math.round(cycle.year))),
+      isActiveCycle: Boolean(cycle.isActiveCycle),
+      exchangeRateSyp:
+        cycle.exchangeRateSyp > 0
+          ? Math.min(cycle.exchangeRateSyp, 1000000)
+          : EXCHANGE_RATE_OLD_SYP,
+      wholesaleMarginPct: Math.min(
+        200,
+        Math.max(0, Number(cycle.wholesaleMarginPct) || 0)
+      ),
+      retailMarginPct: Math.min(
+        300,
+        Math.max(0, Number(cycle.retailMarginPct) || 0)
+      ),
+      fixedOverheadTotalUsd: Math.min(
+        100000,
+        Math.max(0, Number(cycle.fixedOverheadTotalUsd) || 0)
+      ),
+      linesSummary: cycle.linesSummary.slice(0, 12).map(sanitizeErpLine),
+      modelsInventory: cycle.modelsInventory
+        .slice(0, 40)
+        .map(sanitizeErpModelItem),
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (existingIds.has(docId)) {
+      batch.update(ref, payload);
+    } else {
+      batch.set(ref, {
+        id: docId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  });
+
+  try {
+    await batch.commit();
+    return capped.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'erpCycles');
+  }
+}
+
+export async function loadErpConnectorConfig(): Promise<ErpConnectorConfig | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) return null;
+
+  const path = 'erpConfig/default';
+  try {
+    const snap = await getDoc(doc(db, 'erpConfig', 'default'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      id: 'default',
+      githubUrl:
+        typeof d.githubUrl === 'string'
+          ? d.githubUrl
+          : DEFAULT_CONNECTORS_CONFIG.githubUrl,
+      lookerStudioUrl:
+        typeof d.lookerStudioUrl === 'string' ? d.lookerStudioUrl : '',
+      lastExportFormat:
+        typeof d.lastExportFormat === 'string' ? d.lastExportFormat : 'CSV',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveErpConnectorConfig(
+  config: ErpConnectorConfig
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) return false;
+
+  const ref = doc(db, 'erpConfig', 'default');
+  const payload = {
+    githubUrl: (config.githubUrl ?? '').trim().slice(0, 500),
+    lookerStudioUrl: (config.lookerStudioUrl ?? '').trim().slice(0, 500),
+    lastExportFormat: clampStr(config.lastExportFormat, 'CSV', 40),
+    updatedBy: user.uid,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        id: 'default',
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'erpConfig/default');
   }
 }

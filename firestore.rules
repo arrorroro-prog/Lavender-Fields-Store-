@@ -211,6 +211,49 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidErpCycle(data) {
+      return data.keys().hasAll([
+          'id', 'monthKey', 'monthIndex', 'year', 'isActiveCycle',
+          'exchangeRateSyp', 'wholesaleMarginPct', 'retailMarginPct',
+          'fixedOverheadTotalUsd', 'linesSummary', 'modelsInventory',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'monthKey', 'monthIndex', 'year', 'isActiveCycle',
+          'exchangeRateSyp', 'wholesaleMarginPct', 'retailMarginPct',
+          'fixedOverheadTotalUsd', 'linesSummary', 'modelsInventory',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.monthKey is string && data.monthKey.size() >= 4 && data.monthKey.size() <= 32 &&
+        data.monthIndex is number && data.monthIndex >= 1 && data.monthIndex <= 12 &&
+        data.year is number && data.year >= 2024 && data.year <= 2040 &&
+        data.isActiveCycle is bool &&
+        data.exchangeRateSyp is number && data.exchangeRateSyp > 0 && data.exchangeRateSyp <= 1000000 &&
+        data.wholesaleMarginPct is number && data.wholesaleMarginPct >= 0 && data.wholesaleMarginPct <= 200 &&
+        data.retailMarginPct is number && data.retailMarginPct >= 0 && data.retailMarginPct <= 300 &&
+        data.fixedOverheadTotalUsd is number && data.fixedOverheadTotalUsd >= 0 && data.fixedOverheadTotalUsd <= 100000 &&
+        data.linesSummary is list && data.linesSummary.size() <= 12 &&
+        (data.linesSummary.size() == 0 || data.linesSummary[0] is map) &&
+        data.modelsInventory is list && data.modelsInventory.size() <= 40 &&
+        (data.modelsInventory.size() == 0 || data.modelsInventory[0] is map) &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidErpConnectorConfig(data) {
+      return data.keys().hasAll(['id', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'githubUrl', 'lookerStudioUrl', 'lastExportFormat', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        (!('githubUrl' in data) || (data.githubUrl is string && data.githubUrl.size() <= 500)) &&
+        (!('lookerStudioUrl' in data) || (data.lookerStudioUrl is string && data.lookerStudioUrl.size() <= 500)) &&
+        (!('lastExportFormat' in data) || (data.lastExportFormat is string && data.lastExportFormat.size() <= 40)) &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =====================================================================
     // Collection Rules
     // =====================================================================
@@ -276,6 +319,53 @@ service cloud.firestore {
           'isActive', 'sortOrder', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isVerifiedEmail() && isValidId(designerId);
+    }
+
+    // Confidential Workshop ERP & BI Cycles (admin-only read and write)
+    match /erpCycles/{cycleId} {
+      allow get: if isAdmin() && isVerifiedEmail() && isValidId(cycleId);
+      allow list: if isAdmin() && isVerifiedEmail();
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(cycleId) &&
+        isValidErpCycle(incoming()) &&
+        incoming().id == cycleId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(cycleId) &&
+        isValidErpCycle(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'monthKey', 'monthIndex', 'year', 'isActiveCycle',
+          'exchangeRateSyp', 'wholesaleMarginPct', 'retailMarginPct',
+          'fixedOverheadTotalUsd', 'linesSummary', 'modelsInventory',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(cycleId);
+    }
+
+    // Admin BI Cloud Connectors (admin-only)
+    match /erpConfig/{configId} {
+      allow get: if isAdmin() && isVerifiedEmail() && isValidId(configId);
+      allow list: if isAdmin() && isVerifiedEmail();
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(configId) &&
+        isValidErpConnectorConfig(incoming()) &&
+        incoming().id == configId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(configId) &&
+        isValidErpConnectorConfig(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'githubUrl', 'lookerStudioUrl', 'lastExportFormat', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
     // Storefront Sheet Sync Metadata (non-PII; admin-only mutations)

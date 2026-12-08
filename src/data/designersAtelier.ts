@@ -1,6 +1,5 @@
-import designerLaylaImg from '../assets/images/atelier_designer_layla_1796646361843.jpg';
-import designerNourImg from '../assets/images/atelier_designer_nour_1796646364239.jpg';
-import designerSaraImg from '../assets/images/atelier_designer_sara_1796646363238.jpg';
+import designerRubaImg from '../assets/images/atelier_designer_layla_1796646361843.jpg';
+import designerRawanImg from '../assets/images/atelier_designer_nour_1796646364239.jpg';
 import sketchKensingtonImg from '../assets/images/sketch_kensington_coat_1796646364249.jpg';
 import sketchLumiereImg from '../assets/images/sketch_lumiere_silk_1796646364175.jpg';
 import sketchElanImg from '../assets/images/sketch_elan_pleated_1796646364327.jpg';
@@ -55,16 +54,16 @@ export const ATELIER_MOTTO: Record<Language, { eyebrow: string; title: string; s
 
 export const DEFAULT_DESIGNERS: DesignerProfile[] = [
   {
-    id: 'designer-layla-almansour',
-    name: 'Layla Al-Mansour',
-    arabicName: 'ليلى المنصور',
-    specialty: 'Luxury Winter Tailoring & Outerwear',
-    arabicSpecialty: 'التفصيل الشتوي الفاخر وتصميم المعاطف',
-    bio: 'Layla believes a structured overcoat is a woman’s quiet signature; sculpting architectural silhouettes from double-faced Merino wool and heavy gabardine to unite warmth with poised elegance.',
+    id: 'designer-ruba-ashi',
+    name: 'Ruba Ashi',
+    arabicName: 'ربا عشي',
+    specialty: 'Luxury Winter Tailoring, Wool Coats & Outerwear',
+    arabicSpecialty: 'التفصيل الشتوي الفاخر وتصميم المعاطف والجوخ',
+    bio: 'Ruba believes a structured overcoat is a woman’s quiet signature; sculpting architectural silhouettes from double-faced Merino wool and heavy gabardine to unite warmth with poised elegance.',
     arabicBio:
-      'تؤمن ليلى بأن المعطف الشتوي الفاخر هو العنوان الأول لحضور المرأة؛ فتصيغ قصّات معمارية من الجوخ الأسترالي والجبردين السميك لتجمع بين الهيبة والدفء في كل خطوة.',
-    monogram: 'L·M',
-    image: designerLaylaImg,
+      'تؤمن ربا عشي بأن المعطف الشتوي الفاخر هو العنوان الأول لحضور المرأة؛ فتصيغ قصّات معمارية من الجوخ الأسترالي والجبردين السميك لتجمع بين الهيبة والدفء في كل خطوة.',
+    monogram: 'R·A',
+    image: designerRubaImg,
     linkedCodes: [
       'LF-01',
       'LF-02',
@@ -79,53 +78,35 @@ export const DEFAULT_DESIGNERS: DesignerProfile[] = [
     sortOrder: 0,
   },
   {
-    id: 'designer-nour-alshihabi',
-    name: 'Nour Al-Shihabi',
-    arabicName: 'نور الشهابي',
-    specialty: 'Evening Couture, Mulberry Silk & Velvet',
-    arabicSpecialty: 'أزياء السهرة والحرير والمخمل الفاخر',
-    bio: 'Nour draws inspiration from evening light moving across mulberry silk and soft velvet; shaping sunburst pleats and fluid bias cuts crafted for refined, unforgettable occasions.',
+    id: 'designer-rawan-qaddour',
+    name: 'Rawan Qaddour',
+    arabicName: 'روان قدور',
+    specialty: 'Evening Couture, Mulberry Silk, Knitwear & Denim',
+    arabicSpecialty: 'أزياء السهرة والحرير والمخمل والدنيم العصري',
+    bio: 'Rawan draws inspiration from evening light moving across mulberry silk, plush velvet, and noble denim weaves; shaping balanced silhouettes created for both everyday presence and refined occasions.',
     arabicBio:
-      'تستوحي نور تصاميمها من انسيابية الضوء على الحرير والمخمل الناعم؛ فتمنح كل قطعة سهرة وبليسية لمسة أنثوية هادئة تحتفي بتفاصيل اللحظة وتفردها.',
-    monogram: 'N·S',
-    image: designerNourImg,
-    linkedCodes: [
-      'LF-05',
-      'LF-06',
-      'COT-CP01',
-      'TOP-ST01',
-      'TOP-PF01',
-      'FAB-VL01',
-      'FAB-CRP01',
-    ],
-    isActive: true,
-    sortOrder: 1,
-  },
-  {
-    id: 'designer-sara-alhusseini',
-    name: 'Sara Al-Husseini',
-    arabicName: 'سارة الحسيني',
-    specialty: 'Modern Classics, Cashmere Knitwear & Denim',
-    arabicSpecialty: 'الأزياء الكلاسيكية العصرية والتريكو والدنيم',
-    bio: 'Sara unites everyday ease with noble natural yarns; engineering balanced denim cuts, plush corduroy, and fine-gauge Merino knitwear made to accompany every chapter of your day.',
-    arabicBio:
-      'تجمع سارة بين البساطة العملية وجودة الغزل الطبيعي؛ فتبتكر قصات الدنيم المتوازنة وكنزات الصوف والكشمير التي ترافقكِ في العمل والجامعة وأمسيات الشتاء.',
-    monogram: 'S·H',
-    image: designerSaraImg,
+      'تستوحي روان قدور تصاميمها من انسيابية الضوء على الحرير والمخمل والدنيم المتوازن؛ فتمنح كل إطلالة يومية أو مسائية لمسة أنثوية هادئة تحتفي بالتفاصيل وتفرد اللحظة.',
+    monogram: 'R·Q',
+    image: designerRawanImg,
     linkedCodes: [
       'LF-03',
+      'LF-05',
+      'LF-06',
       'LF-07',
+      'COT-CP01',
+      'COT-PF01',
+      'TOP-ST01',
+      'TOP-PF01',
+      'TOP-KN01',
+      'TOP-CD01',
+      'FAB-VL01',
+      'FAB-CR01',
       'LF-DNM-01',
       'LF-DNM-03',
       'LF-DNM-S01',
-      'FAB-CR01',
-      'TOP-KN01',
-      'TOP-CD01',
-      'TOP-CS01',
-      'COT-PF01',
     ],
     isActive: true,
-    sortOrder: 2,
+    sortOrder: 1,
   },
 ];
 
@@ -133,7 +114,7 @@ export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   {
     id: 'sketch-lf01-kensington',
     code: 'LF-01',
-    designerId: 'designer-layla-almansour',
+    designerId: 'designer-ruba-ashi',
     titleEn: 'The Kensington Wool Coat',
     titleAr: 'معطف كينسينغتون الصوفي',
     fabricEn: '100% Double-Faced Australian Merino Wool · 540 gsm',
@@ -148,7 +129,7 @@ export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   {
     id: 'sketch-lf06-lumiere',
     code: 'LF-06',
-    designerId: 'designer-nour-alshihabi',
+    designerId: 'designer-rawan-qaddour',
     titleEn: 'The Lumière Silk-Satin Blouse',
     titleAr: 'بلوزة لوميير حرير ساتان',
     fabricEn: '100% 6A Grade Mulberry Silk Satin · 19 momme',
@@ -163,7 +144,7 @@ export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   {
     id: 'sketch-lf05-elan',
     code: 'LF-05',
-    designerId: 'designer-nour-alshihabi',
+    designerId: 'designer-rawan-qaddour',
     titleEn: 'The Élan Pleated Midi Skirt',
     titleAr: 'تنورة إيلان ميدي بكسرات',
     fabricEn: '75% Mulberry Silk Georgette, 25% Fine Merino · 165 gsm',
@@ -177,7 +158,7 @@ export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   },
 ];
 
-export const CUSTOM_DESIGNERS_STORAGE_KEY = 'lf_custom_designers_v1';
+export const CUSTOM_DESIGNERS_STORAGE_KEY = 'lf_custom_designers_v2';
 
 export function normalizeSkuCode(code: string): string {
   return code.trim().toUpperCase();

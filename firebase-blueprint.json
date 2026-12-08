@@ -503,6 +503,123 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ErpCycle": {
+      "title": "ErpCycle",
+      "description": "Confidential monthly workshop ERP, production cost, sales, and inventory cycle stored strictly for admin BI access.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "monthIndex": {
+          "type": "number"
+        },
+        "year": {
+          "type": "number"
+        },
+        "isActiveCycle": {
+          "type": "boolean"
+        },
+        "exchangeRateSyp": {
+          "type": "number"
+        },
+        "wholesaleMarginPct": {
+          "type": "number"
+        },
+        "retailMarginPct": {
+          "type": "number"
+        },
+        "fixedOverheadTotalUsd": {
+          "type": "number"
+        },
+        "linesSummary": {
+          "type": "array",
+          "description": "Bounded list of up to 12 product-line summary maps (jeans, wool, velvet, tops, coats)."
+        },
+        "modelsInventory": {
+          "type": "array",
+          "description": "Bounded list of up to 40 produced SKU production & stock records for this cycle."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "monthKey",
+        "monthIndex",
+        "year",
+        "isActiveCycle",
+        "exchangeRateSyp",
+        "wholesaleMarginPct",
+        "retailMarginPct",
+        "fixedOverheadTotalUsd",
+        "linesSummary",
+        "modelsInventory",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ErpConnectorConfig": {
+      "title": "ErpConnectorConfig",
+      "description": "Admin-only BI cloud connector endpoints for GitHub repository, Looker Studio, Colab, and Tableau export metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "githubUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lookerStudioUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lastExportFormat": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -533,6 +650,14 @@
     "/designers/{designerId}": {
       "schema": { "$ref": "#/entities/Designer" },
       "description": "Lavender Atelier house and guest fashion designers with linked SKU collections."
+    },
+    "/erpCycles/{cycleId}": {
+      "schema": { "$ref": "#/entities/ErpCycle" },
+      "description": "Confidential monthly production, cost, sales, and inventory ERP cycles readable and writable exclusively by store admins."
+    },
+    "/erpConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ErpConnectorConfig" },
+      "description": "Admin-only BI connector URLs and data export metadata."
     }
   }
 }
