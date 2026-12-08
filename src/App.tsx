@@ -87,6 +87,7 @@ import {
   loadErpCyclesFromFirestore,
   loadFirestoreCatalog,
   loadFirestoreDesigners,
+  loadFirestoreStoreMeta,
   loadUserWishlist,
   saveErpConnectorConfig,
   saveErpCycleToFirestore,
@@ -495,8 +496,10 @@ export default function App() {
   }, [authReady, firebaseUser]);
 
   useEffect(() => {
-    const controller = new AbortController();
+    let disposed = false;
+    let activeController: AbortController | null = null;
     let liveSheetApplied = false;
+    let configuredSheetUrl: string | undefined;
 
     const applyPiecesWithSelections = (pieces: CapsulePiece[]) => {
       setCatalogPieces(pieces);
@@ -514,9 +517,25 @@ export default function App() {
       });
     };
 
+    const syncLiveSheet = () => {
+      if (disposed) return;
+      activeController?.abort();
+      const ctrl = new AbortController();
+      activeController = ctrl;
+      fetchGoogleSheetsCatalog(ctrl.signal, configuredSheetUrl)
+        .then((sheetPieces) => {
+          if (disposed || !sheetPieces || sheetPieces.length === 0) return;
+          liveSheetApplied = true;
+          applyPiecesWithSelections(sheetPieces);
+        })
+        .catch(() => {
+          // Keep Firestore catalog or built-in CAPSULE_PIECES seamlessly as fallback
+        });
+    };
+
     loadFirestoreCatalog()
       .then((cachedPieces) => {
-        if (!liveSheetApplied && cachedPieces && cachedPieces.length > 0) {
+        if (!disposed && !liveSheetApplied && cachedPieces && cachedPieces.length > 0) {
           applyPiecesWithSelections(cachedPieces);
         }
       })
@@ -524,24 +543,39 @@ export default function App() {
 
     loadFirestoreDesigners()
       .then((cloudDesigners) => {
-        if (cloudDesigners && cloudDesigners.length > 0) {
+        if (!disposed && cloudDesigners && cloudDesigners.length > 0) {
           setDesigners(cloudDesigners);
         }
       })
       .catch(() => {});
 
-    fetchGoogleSheetsCatalog(controller.signal)
-      .then((sheetPieces) => {
-        if (!sheetPieces || sheetPieces.length === 0) return;
-        liveSheetApplied = true;
-        applyPiecesWithSelections(sheetPieces);
+    loadFirestoreStoreMeta()
+      .then((meta) => {
+        if (disposed) return;
+        if (meta?.sheetUrl) {
+          configuredSheetUrl = meta.sheetUrl;
+        }
+        syncLiveSheet();
       })
       .catch(() => {
-        // Keep Firestore catalog or built-in CAPSULE_PIECES seamlessly as fallback
+        syncLiveSheet();
       });
 
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncLiveSheet();
+      }
+    };
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    const intervalId = window.setInterval(syncLiveSheet, 60_000);
+
     return () => {
-      controller.abort();
+      disposed = true;
+      activeController?.abort();
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.clearInterval(intervalId);
     };
   }, []);
 
@@ -1299,18 +1333,37 @@ export default function App() {
 
   const deletedIdSet = useMemo(() => new Set(deletedModelIds), [deletedModelIds]);
 
+  const liveSheetByCode = useMemo(() => {
+    const map = new Map<string, CapsulePiece>();
+    for (const p of catalogPieces) {
+      const codeKey = normalizeSkuCode(p.code);
+      if (codeKey) map.set(codeKey, p);
+    }
+    return map;
+  }, [catalogPieces]);
+
+  const resolveEffectivePiece = (raw: CapsulePiece): CapsulePiece => {
+    if (editedModels[raw.id]) return editedModels[raw.id];
+    const codeKey = normalizeSkuCode(raw.code);
+    const liveMatch = codeKey ? liveSheetByCode.get(codeKey) : undefined;
+    if (liveMatch && liveMatch.price > 0 && liveMatch.price !== raw.price) {
+      return { ...raw, price: liveMatch.price };
+    }
+    return raw;
+  };
+
   const storeCollectionPieces = useMemo(() => {
     const seen = new Set<string>();
     const combined: CapsulePiece[] = [];
     for (const raw of [...customModels, ...catalogPieces]) {
-      const p = editedModels[raw.id] ?? raw;
+      const p = resolveEffectivePiece(raw);
       if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
         seen.add(p.id);
         combined.push(p);
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
 
   const denimCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1320,14 +1373,14 @@ export default function App() {
       ...catalogPieces.filter((item) => item.category === 'Denim'),
       ...DENIM_CATALOG_PIECES,
     ]) {
-      const p = editedModels[raw.id] ?? raw;
+      const p = resolveEffectivePiece(raw);
       if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
         seen.add(p.id);
         combined.push(p);
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
 
   const fabricsCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1341,14 +1394,14 @@ export default function App() {
       ),
       ...FABRIC_TROUSERS_CATALOG,
     ]) {
-      const p = editedModels[raw.id] ?? raw;
+      const p = resolveEffectivePiece(raw);
       if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
         seen.add(p.id);
         combined.push(p);
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
 
   const topsCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1362,14 +1415,14 @@ export default function App() {
       ),
       ...TOPS_BLOUSES_CATALOG,
     ]) {
-      const p = editedModels[raw.id] ?? raw;
+      const p = resolveEffectivePiece(raw);
       if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
         seen.add(p.id);
         combined.push(p);
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
 
   const coatsCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1383,14 +1436,14 @@ export default function App() {
       ),
       ...COATS_JACKETS_CATALOG,
     ]) {
-      const p = editedModels[raw.id] ?? raw;
+      const p = resolveEffectivePiece(raw);
       if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
         seen.add(p.id);
         combined.push(p);
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
 
   const allPiecesForLookup = useMemo(() => {
     const seen = new Set<string>();
@@ -1404,14 +1457,14 @@ export default function App() {
       ...COATS_JACKETS_CATALOG,
       ...CAPSULE_PIECES,
     ]) {
-      const p = editedModels[raw.id] ?? raw;
+      const p = resolveEffectivePiece(raw);
       if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
         seen.add(p.id);
         combined.push(p);
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

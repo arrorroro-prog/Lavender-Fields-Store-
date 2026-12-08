@@ -19,6 +19,8 @@ import {
   HOUSE_COLORS,
 } from './capsule';
 
+export const ACTIVE_SHEET_URL_STORAGE_KEY = 'lf_active_sheet_url_v1';
+
 // Connected Google Sheets URL (overridable via VITE_GOOGLE_SHEETS_CSV_URL)
 export const GOOGLE_SHEETS_URL =
   import.meta.env.VITE_GOOGLE_SHEETS_CSV_URL?.trim() ||
@@ -1413,8 +1415,13 @@ export function resolveConfiguredSheetUrl(overrideUrl?: string): string | null {
       const converted = toGoogleSheetsCsvUrl(querySheet);
       if (converted) return converted;
     }
+    const saved = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY);
+    if (saved) {
+      const converted = toGoogleSheetsCsvUrl(saved);
+      if (converted) return converted;
+    }
   } catch {
-    // Ignore URL parsing errors
+    // Ignore URL/storage parsing errors
   }
 
   return toGoogleSheetsCsvUrl(GOOGLE_SHEETS_URL);
@@ -1424,8 +1431,11 @@ async function fetchCsvText(
   url: string,
   signal?: AbortSignal
 ): Promise<string> {
-  const response = await fetch(url, {
+  const separator = url.includes('?') ? '&' : '?';
+  const freshUrl = `${url}${separator}_cb=${Date.now()}`;
+  const response = await fetch(freshUrl, {
     method: 'GET',
+    cache: 'no-store',
     headers: {
       Accept: 'text/csv,text/plain,*/*',
     },
@@ -1462,7 +1472,13 @@ export async function fetchGoogleSheetsCatalog(
   signal?: AbortSignal,
   overrideUrl?: string
 ): Promise<CapsulePiece[] | null> {
-  const rawInput = overrideUrl?.trim() || GOOGLE_SHEETS_URL;
+  let savedSheetUrl = '';
+  try {
+    savedSheetUrl = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY) ?? '';
+  } catch {
+    savedSheetUrl = '';
+  }
+  const rawInput = overrideUrl?.trim() || savedSheetUrl.trim() || GOOGLE_SHEETS_URL;
   const { sheetId, gid } = extractSheetInfo(rawInput);
 
   // Connected November 2026 8-Model Warehouse & Pricing Calculator spreadsheet

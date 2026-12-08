@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import { CapsulePiece, Language } from '../data/capsule';
 import {
+  ACTIVE_SHEET_URL_STORAGE_KEY,
   fetchGoogleSheetsCatalog,
   GOOGLE_SHEETS_URL,
 } from '../data/sheetsCatalog';
@@ -104,7 +105,16 @@ export function GoogleSheetsCatalogModal({
     useState<string>('');
   const [sheetTitles, setSheetTitles] = useState<string[]>([]);
   const [selectedSheetTitle, setSelectedSheetTitle] = useState<string>('');
-  const [publicCsvUrl, setPublicCsvUrl] = useState<string>(GOOGLE_SHEETS_URL);
+  const [publicCsvUrl, setPublicCsvUrl] = useState<string>(() => {
+    try {
+      return (
+        window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY)?.trim() ||
+        GOOGLE_SHEETS_URL
+      );
+    } catch {
+      return GOOGLE_SHEETS_URL;
+    }
+  });
 
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [notice, setNotice] = useState<{
@@ -396,11 +406,19 @@ export function GoogleSheetsCatalogModal({
           isError: true,
         });
       } else {
+        try {
+          window.localStorage.setItem(
+            ACTIVE_SHEET_URL_STORAGE_KEY,
+            publicCsvUrl.trim()
+          );
+        } catch {
+          // Ignore storage restrictions
+        }
         onApplyCatalog(pieces);
         setNotice({
           text: isAr
-            ? `تم تحميل ${pieces.length} منتجات بنجاح من رابط CSV العام.`
-            : `Loaded ${pieces.length} products from the public Google Sheets CSV link.`,
+            ? `تم تحميل ${pieces.length} منتجات بنجاح من رابط CSV العام وتفعيل التحديث التلقائي.`
+            : `Loaded ${pieces.length} products from the public Google Sheets CSV link and enabled live price auto-sync.`,
         });
       }
     } catch {
