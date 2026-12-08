@@ -79,21 +79,81 @@ import {
   GoogleSheetsCatalogModal,
 } from './components/GoogleSheetsCatalogModal';
 import { LavenderStoriesSection } from './components/LavenderStoriesSection';
+import { CommunityMapSection } from './components/CommunityMapSection';
+import { CapsuleChallengeSection } from './components/CapsuleChallengeSection';
+import {
+  CommunityAuthPortalModal,
+  PortalModalTab,
+} from './components/CommunityAuthPortalModal';
+import {
+  capChatMessagesTo50,
+  ChallengeSubmission,
+  FabricOfferStatus,
+  FabricSupplyOffer,
+  INITIAL_CHALLENGE_SUBMISSIONS,
+  INITIAL_FABRIC_OFFERS,
+  INITIAL_LIVE_MEETINGS,
+  INITIAL_SUPPLY_CHAT_MESSAGES,
+  INITIAL_WORKSHOP_RATINGS,
+  LF_CHALLENGES_KEY,
+  LF_CHALLENGE_VOTES_KEY,
+  LF_FABRIC_OFFERS_KEY,
+  LF_MEETINGS_KEY,
+  LF_SUPPLY_CHAT_KEY,
+  LF_WORKSHOP_RATINGS_KEY,
+  LiveMeetingSession,
+  loadLocalJson,
+  saveLocalJson,
+  SupplyChatMessage,
+  WorkshopSpeedRating,
+} from './data/collaborationEcosystem';
+import {
+  CommunityUserProfile,
+  DEFAULT_SHIPPING_RATES,
+  getGovernorateLabel,
+  GOVERNORATE_BY_ID,
+  GovernorateShippingRate,
+  LF_COMMUNITY_DIR_KEY,
+  LF_COMMUNITY_USERS_KEY,
+  LF_SELECTED_GOV_KEY,
+  LF_SHIPPING_RATES_KEY,
+  PublicPartnerPin,
+  PublicPartnerRole,
+  SEED_PUBLIC_PARTNER_PINS,
+  SYRIAN_GOVERNORATES,
+  UserRole,
+} from './data/communitySupplyChain';
 import { subscribeFirebaseAuth } from './firebase/client';
 import {
+  deleteLiveMeetingFromFirestore,
   deleteProductFromFirestore,
   isStoreAdmin,
+  loadChallengeSubmissionsFromFirestore,
   loadErpConnectorConfig,
   loadErpCyclesFromFirestore,
+  loadFabricSupplyOffersFromFirestore,
   loadFirestoreCatalog,
   loadFirestoreDesigners,
   loadFirestoreStoreMeta,
+  loadLiveMeetingsFromFirestore,
+  loadMyCommunityProfile,
+  loadShippingRatesFromFirestore,
   loadUserWishlist,
+  loadVerifiedPublicDirectory,
+  loadWorkshopRatingsFromFirestore,
   saveErpConnectorConfig,
   saveErpCycleToFirestore,
+  saveFabricSupplyOfferToFirestore,
+  saveLiveMeetingToFirestore,
   saveOrderToFirestore,
   saveUserWishlist,
+  saveWorkshopRatingToFirestore,
+  sendSupplyChatMessageToFirestore,
+  submitDesignChallengeEntry,
+  subscribeSupplyChatMessages,
+  updateFabricOfferStatusInFirestore,
   upsertSingleProductInFirestore,
+  voteForChallengeInFirestore,
 } from './firebase/firestoreStore';
 
 // Official Lavender Fields WhatsApp Business Contact
@@ -249,6 +309,90 @@ export default function App() {
   const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('erp-bi');
   const [adminMode, setAdminMode] = useState<boolean>(false);
   const [adminStatusNote, setAdminStatusNote] = useState<string | null>(null);
+
+  // RBAC Community Portal, Verified Map Directory & Dynamic Governorate Shipping Rates
+  const [communityPortalOpen, setCommunityPortalOpen] = useState<boolean>(false);
+  const [communityPortalTab, setCommunityPortalTab] = useState<PortalModalTab>('join');
+  const [myCommunityProfile, setMyCommunityProfile] =
+    useState<CommunityUserProfile | null>(null);
+  const [localCommunityUsers, setLocalCommunityUsers] = useState<
+    CommunityUserProfile[]
+  >(() => {
+    try {
+      const saved = window.localStorage.getItem(LF_COMMUNITY_USERS_KEY);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? (parsed as CommunityUserProfile[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [communityPins, setCommunityPins] = useState<PublicPartnerPin[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(LF_COMMUNITY_DIR_KEY);
+      if (!saved) return SEED_PUBLIC_PARTNER_PINS;
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        return SEED_PUBLIC_PARTNER_PINS;
+      }
+      const map = new Map<string, PublicPartnerPin>();
+      SEED_PUBLIC_PARTNER_PINS.forEach((p) => map.set(p.id, p));
+      (parsed as PublicPartnerPin[])
+        .filter((p) => p && p.isVerified)
+        .forEach((p) => map.set(p.id, p));
+      return Array.from(map.values());
+    } catch {
+      return SEED_PUBLIC_PARTNER_PINS;
+    }
+  });
+  const [shippingRates, setShippingRates] = useState<GovernorateShippingRate[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(LF_SHIPPING_RATES_KEY);
+      if (!saved) return DEFAULT_SHIPPING_RATES;
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        return DEFAULT_SHIPPING_RATES;
+      }
+      const map = new Map<string, GovernorateShippingRate>();
+      DEFAULT_SHIPPING_RATES.forEach((r) => map.set(r.id, r));
+      (parsed as GovernorateShippingRate[]).forEach((r) => {
+        if (r && r.id) map.set(r.id, r);
+      });
+      return Array.from(map.values());
+    } catch {
+      return DEFAULT_SHIPPING_RATES;
+    }
+  });
+  const [selectedGovernorateId, setSelectedGovernorateId] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem(LF_SELECTED_GOV_KEY);
+      return saved && GOVERNORATE_BY_ID[saved] ? saved : 'latakia';
+    } catch {
+      return 'latakia';
+    }
+  });
+
+  // Monthly Capsule Challenge, Speed Leaderboard, Google Meet, Instant Fabric Supply & 50-msg Chat
+  const [challengeSubmissions, setChallengeSubmissions] = useState<ChallengeSubmission[]>(() =>
+    loadLocalJson<ChallengeSubmission[]>(LF_CHALLENGES_KEY, INITIAL_CHALLENGE_SUBMISSIONS)
+  );
+  const [votedChallengeIds, setVotedChallengeIds] = useState<string[]>(() =>
+    loadLocalJson<string[]>(LF_CHALLENGE_VOTES_KEY, [])
+  );
+  const [workshopRatings, setWorkshopRatings] = useState<WorkshopSpeedRating[]>(() =>
+    loadLocalJson<WorkshopSpeedRating[]>(LF_WORKSHOP_RATINGS_KEY, INITIAL_WORKSHOP_RATINGS)
+  );
+  const [liveMeetings, setLiveMeetings] = useState<LiveMeetingSession[]>(() =>
+    loadLocalJson<LiveMeetingSession[]>(LF_MEETINGS_KEY, INITIAL_LIVE_MEETINGS)
+  );
+  const [fabricOffers, setFabricOffers] = useState<FabricSupplyOffer[]>(() =>
+    loadLocalJson<FabricSupplyOffer[]>(LF_FABRIC_OFFERS_KEY, INITIAL_FABRIC_OFFERS)
+  );
+  const [supplyChatMessages, setSupplyChatMessages] = useState<SupplyChatMessage[]>(() =>
+    capChatMessagesTo50(
+      loadLocalJson<SupplyChatMessage[]>(LF_SUPPLY_CHAT_KEY, INITIAL_SUPPLY_CHAT_MESSAGES)
+    )
+  );
   const [erpCycles, setErpCycles] = useState<ErpMonthCycle[]>(() => {
     try {
       const saved = window.localStorage.getItem(ERP_CYCLES_STORAGE_KEY);
@@ -490,10 +634,52 @@ export default function App() {
           .catch(() => {});
       })
       .catch(() => {});
+
+    loadMyCommunityProfile(firebaseUser.uid)
+      .then((prof) => {
+        if (active && prof) {
+          setMyCommunityProfile(prof);
+        }
+      })
+      .catch(() => {});
+
+    // Load role-gated Live Meetings, Fabric Supply Offers & Real-Time 50-Message Capped Chat
+    let unsubChat: (() => void) | undefined;
+    isStoreAdmin(firebaseUser)
+      .then((isAdm) => {
+        if (!active) return;
+        const canAccessSupplyCollab = isAdm || myCommunityProfile?.verificationStatus === 'verified';
+        if (!canAccessSupplyCollab) return;
+
+        loadLiveMeetingsFromFirestore(isAdm, firebaseUser.uid)
+          .then((remoteMeets) => {
+            if (active && remoteMeets.length > 0) {
+              setLiveMeetings(remoteMeets);
+            }
+          })
+          .catch(() => {});
+
+        loadFabricSupplyOffersFromFirestore()
+          .then((remoteOffers) => {
+            if (active && remoteOffers.length > 0) {
+              setFabricOffers(remoteOffers);
+            }
+          })
+          .catch(() => {});
+
+        unsubChat = subscribeSupplyChatMessages((remoteMsgs) => {
+          if (active && remoteMsgs.length > 0) {
+            setSupplyChatMessages(capChatMessagesTo50(remoteMsgs));
+          }
+        });
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
+      if (unsubChat) unsubChat();
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, firebaseUser, myCommunityProfile?.verificationStatus]);
 
   useEffect(() => {
     let disposed = false;
@@ -546,6 +732,56 @@ export default function App() {
         if (!disposed && cloudDesigners && cloudDesigners.length > 0) {
           setDesigners(cloudDesigners);
         }
+      })
+      .catch(() => {});
+
+    loadVerifiedPublicDirectory()
+      .then((remotePins) => {
+        if (disposed || remotePins.length === 0) return;
+        setCommunityPins((prev) => {
+          const map = new Map<string, PublicPartnerPin>();
+          prev.forEach((p) => map.set(p.id, p));
+          remotePins
+            .filter((p) => p.isVerified)
+            .forEach((p) => map.set(p.id, p));
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => {});
+
+    loadShippingRatesFromFirestore()
+      .then((remoteRates) => {
+        if (disposed || remoteRates.length === 0) return;
+        setShippingRates((prev) => {
+          const map = new Map<string, GovernorateShippingRate>();
+          prev.forEach((r) => map.set(r.id, r));
+          remoteRates.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => {});
+
+    loadChallengeSubmissionsFromFirestore(false)
+      .then((remoteChallenges) => {
+        if (disposed || remoteChallenges.length === 0) return;
+        setChallengeSubmissions((prev) => {
+          const map = new Map<string, ChallengeSubmission>();
+          prev.forEach((c) => map.set(c.id, c));
+          remoteChallenges.forEach((c) => map.set(c.id, c));
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => {});
+
+    loadWorkshopRatingsFromFirestore()
+      .then((remoteRatings) => {
+        if (disposed || remoteRatings.length === 0) return;
+        setWorkshopRatings((prev) => {
+          const map = new Map<string, WorkshopSpeedRating>();
+          prev.forEach((w) => map.set(w.id, w));
+          remoteRatings.forEach((w) => map.set(w.id, w));
+          return Array.from(map.values());
+        });
       })
       .catch(() => {});
 
@@ -684,6 +920,288 @@ export default function App() {
   };
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        LF_COMMUNITY_USERS_KEY,
+        JSON.stringify(localCommunityUsers)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  }, [localCommunityUsers]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        LF_COMMUNITY_DIR_KEY,
+        JSON.stringify(communityPins)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  }, [communityPins]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        LF_SHIPPING_RATES_KEY,
+        JSON.stringify(shippingRates)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  }, [shippingRates]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LF_SELECTED_GOV_KEY, selectedGovernorateId);
+    } catch {
+      // Ignore storage quota
+    }
+  }, [selectedGovernorateId]);
+
+  const handleCommunityProfileSaved = (profile: CommunityUserProfile) => {
+    setMyCommunityProfile(profile);
+    setLocalCommunityUsers((prev) => {
+      const exists = prev.some((u) => u.uid === profile.uid);
+      if (exists) {
+        return prev.map((u) => (u.uid === profile.uid ? profile : u));
+      }
+      return [profile, ...prev];
+    });
+    if (profile.verificationStatus === 'verified' && profile.role !== 'super_admin') {
+      setCommunityPins((prev) => {
+        const pin: PublicPartnerPin = {
+          id: profile.uid,
+          uid: profile.uid,
+          displayName: profile.facilityName || profile.fullName,
+          arabicDisplayName: profile.facilityName || profile.fullName,
+          role: profile.role as PublicPartnerRole,
+          isVerified: true,
+          governorate: profile.governorate,
+          district: profile.district,
+          lat: profile.lat,
+          lng: profile.lng,
+          specialty: profile.specialty,
+          fabricFocus: profile.fabricFocus,
+          portfolioUrl: profile.portfolioUrl,
+          capacityUnitsPerMonth: profile.capacityUnitsPerMonth,
+          availableStockUnits: profile.availableStockUnits,
+          capacityNotes: profile.capacityNotes,
+        };
+        const exists = prev.some((p) => p.id === pin.id);
+        return exists ? prev.map((p) => (p.id === pin.id ? pin : p)) : [pin, ...prev];
+      });
+    }
+  };
+
+  const handleAdminApproveOrReject = async (
+    partner: CommunityUserProfile,
+    nextStatus: 'verified' | 'rejected',
+    overrideRole?: UserRole
+  ) => {
+    const resolvedRole = overrideRole ?? partner.role;
+    const updatedPartner: CommunityUserProfile = {
+      ...partner,
+      role: resolvedRole,
+      verificationStatus: nextStatus,
+    };
+
+    setLocalCommunityUsers((prev) => {
+      const exists = prev.some((u) => u.uid === partner.uid);
+      if (exists) {
+        return prev.map((u) => (u.uid === partner.uid ? updatedPartner : u));
+      }
+      return [updatedPartner, ...prev];
+    });
+
+    if (myCommunityProfile?.uid === partner.uid) {
+      setMyCommunityProfile(updatedPartner);
+    }
+
+    if (nextStatus === 'verified' && resolvedRole !== 'super_admin') {
+      const newPin: PublicPartnerPin = {
+        id: partner.uid,
+        uid: partner.uid,
+        displayName: partner.facilityName || partner.fullName,
+        arabicDisplayName: partner.facilityName || partner.fullName,
+        role: resolvedRole as PublicPartnerRole,
+        isVerified: true,
+        governorate: partner.governorate,
+        district: partner.district,
+        lat: partner.lat,
+        lng: partner.lng,
+        specialty: partner.specialty,
+        fabricFocus: partner.fabricFocus,
+        portfolioUrl: partner.portfolioUrl,
+        capacityUnitsPerMonth: partner.capacityUnitsPerMonth,
+        availableStockUnits: partner.availableStockUnits,
+        capacityNotes: partner.capacityNotes,
+      };
+      setCommunityPins((prev) => {
+        const exists = prev.some((p) => p.id === newPin.id);
+        return exists
+          ? prev.map((p) => (p.id === newPin.id ? newPin : p))
+          : [newPin, ...prev];
+      });
+    } else {
+      setCommunityPins((prev) => prev.filter((p) => p.id !== partner.uid));
+    }
+  };
+
+  const handleUpdateShippingRate = async (updatedRate: GovernorateShippingRate) => {
+    setShippingRates((prev) =>
+      prev.map((r) => (r.id === updatedRate.id ? updatedRate : r))
+    );
+  };
+
+  // Persist Competitive Challenges, Votes, Ratings, Meet Sessions, Fabric Offers & Capped Chat locally
+  useEffect(() => {
+    saveLocalJson(LF_CHALLENGES_KEY, challengeSubmissions);
+  }, [challengeSubmissions]);
+  useEffect(() => {
+    saveLocalJson(LF_CHALLENGE_VOTES_KEY, votedChallengeIds);
+  }, [votedChallengeIds]);
+  useEffect(() => {
+    saveLocalJson(LF_WORKSHOP_RATINGS_KEY, workshopRatings);
+  }, [workshopRatings]);
+  useEffect(() => {
+    saveLocalJson(LF_MEETINGS_KEY, liveMeetings);
+  }, [liveMeetings]);
+  useEffect(() => {
+    saveLocalJson(LF_FABRIC_OFFERS_KEY, fabricOffers);
+  }, [fabricOffers]);
+  useEffect(() => {
+    saveLocalJson(LF_SUPPLY_CHAT_KEY, capChatMessagesTo50(supplyChatMessages));
+  }, [supplyChatMessages]);
+
+  const handleVoteChallenge = async (submissionId: string) => {
+    if (votedChallengeIds.includes(submissionId)) return;
+    setVotedChallengeIds((prev) => [...prev, submissionId]);
+    setChallengeSubmissions((prev) =>
+      prev.map((item) =>
+        item.id === submissionId ? { ...item, votesCount: item.votesCount + 1 } : item
+      )
+    );
+    if (firebaseUser?.emailVerified) {
+      await voteForChallengeInFirestore(submissionId).catch(() => {});
+    }
+  };
+
+  const handleSubmitChallengeEntry = async (entry: {
+    titleAr: string;
+    titleEn: string;
+    conceptAr: string;
+    conceptEn: string;
+    fabricSpec: string;
+    sketchUrl?: string;
+  }): Promise<boolean> => {
+    const newEntry: ChallengeSubmission = {
+      id: `chal-${Date.now().toString(36)}`,
+      cycleMonth: '2026-12',
+      designerUid: firebaseUser?.uid ?? myCommunityProfile?.uid ?? 'local-designer',
+      designerName:
+        myCommunityProfile?.facilityName ||
+        myCommunityProfile?.fullName ||
+        firebaseUser?.displayName ||
+        (isAr ? 'مصممة معتمدة — لافندر' : 'Verified Lavender Designer'),
+      titleAr: entry.titleAr,
+      titleEn: entry.titleEn,
+      conceptAr: entry.conceptAr,
+      conceptEn: entry.conceptEn,
+      fabricSpec: entry.fabricSpec,
+      sketchUrl: entry.sketchUrl,
+      votesCount: 0,
+      isApproved: true,
+      createdAtMs: Date.now(),
+    };
+    setChallengeSubmissions((prev) => [newEntry, ...prev]);
+    if (firebaseUser?.emailVerified) {
+      await submitDesignChallengeEntry(newEntry).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleSaveWorkshopRating = async (rating: WorkshopSpeedRating): Promise<boolean> => {
+    setWorkshopRatings((prev) => {
+      const exists = prev.some((w) => w.id === rating.id);
+      return exists ? prev.map((w) => (w.id === rating.id ? rating : w)) : [rating, ...prev];
+    });
+    if (firebaseUser?.emailVerified) {
+      await saveWorkshopRatingToFirestore(rating).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleSaveLiveMeeting = async (meeting: LiveMeetingSession): Promise<boolean> => {
+    setLiveMeetings((prev) => {
+      const exists = prev.some((m) => m.id === meeting.id);
+      return exists ? prev.map((m) => (m.id === meeting.id ? meeting : m)) : [meeting, ...prev];
+    });
+    if (firebaseUser?.emailVerified) {
+      await saveLiveMeetingToFirestore(meeting).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleDeleteLiveMeeting = async (meetingId: string): Promise<boolean> => {
+    setLiveMeetings((prev) => prev.filter((m) => m.id !== meetingId));
+    if (firebaseUser?.emailVerified) {
+      await deleteLiveMeetingFromFirestore(meetingId).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleSaveFabricOffer = async (offer: FabricSupplyOffer): Promise<boolean> => {
+    setFabricOffers((prev) => {
+      const exists = prev.some((o) => o.id === offer.id);
+      return exists ? prev.map((o) => (o.id === offer.id ? offer : o)) : [offer, ...prev];
+    });
+    if (firebaseUser?.emailVerified) {
+      await saveFabricSupplyOfferToFirestore(offer).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleUpdateFabricOfferStatus = async (
+    offerId: string,
+    status: FabricOfferStatus
+  ): Promise<boolean> => {
+    setFabricOffers((prev) =>
+      prev.map((o) => (o.id === offerId ? { ...o, status } : o))
+    );
+    if (firebaseUser?.emailVerified) {
+      await updateFabricOfferStatusInFirestore(offerId, status).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleSendSupplyChatMessage = async (
+    messageText: string,
+    senderName: string,
+    senderRole: string
+  ): Promise<boolean> => {
+    const newMsg: SupplyChatMessage = {
+      id: `msg-${Date.now().toString(36)}`,
+      channelId: 'supply-general',
+      senderUid: firebaseUser?.uid ?? myCommunityProfile?.uid ?? 'local-user',
+      senderName,
+      senderRole,
+      messageText: messageText.trim().slice(0, 500),
+      createdAtMs: Date.now(),
+    };
+    setSupplyChatMessages((prev) => capChatMessagesTo50([...prev, newMsg]));
+    if (firebaseUser?.emailVerified) {
+      await sendSupplyChatMessageToFirestore({
+        senderName,
+        senderRole,
+        messageText,
+      }).catch(() => {});
+    }
+    return true;
+  };
+
+  useEffect(() => {
     if (!adminMode) {
       setPendingDeleteId(null);
       setQuickPriceId(null);
@@ -721,7 +1239,9 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
-        if (addModelOpen) {
+        if (communityPortalOpen) {
+          setCommunityPortalOpen(false);
+        } else if (addModelOpen) {
           setAddModelOpen(false);
           setEditingPiece(null);
         } else if (sheetsModalOpen) {
@@ -749,6 +1269,7 @@ export default function App() {
   }, [
     addModelOpen,
     coatsDropdownOpen,
+    communityPortalOpen,
     denimDropdownOpen,
     drawerOpen,
     fabricsDropdownOpen,
@@ -1762,7 +2283,14 @@ export default function App() {
     return HOUSE_COLORS.filter((c) => present.has(c.id));
   }, [allPiecesForLookup]);
 
-  // Bag totals & automatic bundle + free shipping math
+  const selectedShippingRate = useMemo(() => {
+    return (
+      shippingRates.find((r) => r.id === selectedGovernorateId) ??
+      DEFAULT_SHIPPING_RATES[0]
+    );
+  }, [selectedGovernorateId, shippingRates]);
+
+  // Bag totals & automatic bundle + dynamic governorate shipping math
   const bagSummary = useMemo(() => {
     const totalQty = bag.reduce((sum, item) => sum + item.qty, 0);
     const subtotal = bag.reduce((sum, item) => {
@@ -1775,8 +2303,10 @@ export default function App() {
     const discountedSubtotal =
       Math.round((subtotal - discountAmount) * 100) / 100;
     const qualifiesFreeShipping = discountedSubtotal >= FREE_SHIPPING_THRESHOLD;
+    const governorateShippingFee =
+      selectedShippingRate?.feeUsd ?? STANDARD_SHIPPING_FEE;
     const shippingCost =
-      totalQty === 0 ? 0 : qualifiesFreeShipping ? 0 : STANDARD_SHIPPING_FEE;
+      totalQty === 0 ? 0 : qualifiesFreeShipping ? 0 : governorateShippingFee;
     const finalTotal = Math.round((discountedSubtotal + shippingCost) * 100) / 100;
     const amountToFreeShipping = Math.max(
       0,
@@ -1791,10 +2321,11 @@ export default function App() {
       discountedSubtotal,
       qualifiesFreeShipping,
       shippingCost,
+      governorateShippingFee,
       finalTotal,
       amountToFreeShipping,
     };
-  }, [allPiecesForLookup, bag]);
+  }, [allPiecesForLookup, bag, selectedShippingRate?.feeUsd]);
 
   const whatsappOrderMessage = useMemo(() => {
     if (bag.length === 0) return '';
@@ -1832,15 +2363,18 @@ export default function App() {
         ? `خصم المجموعة (${discountPct}%): -${formatMoney(bagSummary.discountAmount)}`
         : 'خصم المجموعة: لا يوجد';
 
+    const govNameEn = selectedShippingRate?.governorateNameEn ?? 'Latakia';
+    const govNameAr = selectedShippingRate?.governorateNameAr ?? 'اللاذقية';
+
     const shippingLineEn =
       bagSummary.shippingCost === 0
-        ? 'Shipping: Complimentary (Free over $150)'
-        : `Shipping: ${formatMoney(bagSummary.shippingCost)}`;
+        ? `Delivery to ${govNameEn}: Complimentary (Free over $150)`
+        : `Delivery to ${govNameEn}: ${formatMoney(bagSummary.shippingCost)}`;
 
     const shippingLineAr =
       bagSummary.shippingCost === 0
-        ? 'الشحن: مجاني (للطلبات فوق $150)'
-        : `الشحن: ${formatMoney(bagSummary.shippingCost)}`;
+        ? `التوصيل إلى ${govNameAr}: مجاني (للطلبات فوق $150)`
+        : `التوصيل إلى ${govNameAr}: ${formatMoney(bagSummary.shippingCost)}`;
 
     return [
       'LAVENDER FIELDS — Capsule Order',
@@ -1865,7 +2399,7 @@ export default function App() {
       shippingLineAr,
       `الإجمالي النهائي: ${formatMoney(bagSummary.finalTotal)}`,
     ].join('\n');
-  }, [allPiecesForLookup, bag, bagSummary]);
+  }, [allPiecesForLookup, bag, bagSummary, selectedShippingRate]);
 
   const whatsappHref = useMemo(() => {
     return `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(whatsappOrderMessage)}`;
@@ -1904,6 +2438,8 @@ export default function App() {
     if (firebaseUser?.uid && firebaseUser.emailVerified && snapshotItems.length > 0) {
       saveOrderToFirestore({
         orderNumber,
+        governorateId: selectedGovernorateId,
+        governorateName: getGovernorateLabel(selectedGovernorateId, lang),
         itemCount: bagSummary.totalQty,
         subtotal: bagSummary.subtotal,
         discountAmount: bagSummary.discountAmount,
@@ -2482,6 +3018,12 @@ export default function App() {
             <a href="#designers-atelier" className="nav-link">
               {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
             </a>
+            <a href="#capsule-challenge" className="nav-link">
+              {isAr ? 'تحدي الكبسولة' : 'Challenge'}
+            </a>
+            <a href="#community-map" className="nav-link">
+              {isAr ? 'خريطة المجتمع' : 'Community Map'}
+            </a>
             <a href="#boutique-story" className="nav-link">
               {isAr ? 'قصة البوتيك' : 'Boutique Story'}
             </a>
@@ -2491,6 +3033,16 @@ export default function App() {
           </nav>
 
           <div className="header-actions">
+            <button
+              type="button"
+              className="join-community-nav-btn"
+              onClick={() => {
+                setCommunityPortalTab('join');
+                setCommunityPortalOpen(true);
+              }}
+            >
+              {isAr ? 'شارك معنا / انضم للمجتمع' : 'Join Community'}
+            </button>
             <button
               type="button"
               className="lang-toggle-btn"
@@ -2821,6 +3373,32 @@ export default function App() {
           >
             {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
           </a>
+          <a
+            href="#capsule-challenge"
+            className="nav-link"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            {isAr ? 'تحدي الكبسولة والتصويت' : 'Monthly Capsule Challenge'}
+          </a>
+          <a
+            href="#community-map"
+            className="nav-link"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            {isAr ? 'خريطة المجتمع وسلسلة التوريد' : 'Community & Supply Map'}
+          </a>
+          <button
+            type="button"
+            className="nav-link"
+            style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
+            onClick={() => {
+              setMobileNavOpen(false);
+              setCommunityPortalTab('join');
+              setCommunityPortalOpen(true);
+            }}
+          >
+            {isAr ? 'شارك معنا / انضم للمجتمع' : 'Join Our Community'}
+          </button>
           <a
             href="#boutique-story"
             className="nav-link"
@@ -6270,6 +6848,37 @@ export default function App() {
           </div>
         </section>
 
+        {/* MONTHLY CAPSULE DESIGN CHALLENGE, PUBLIC VOTING & DUAL LEADERBOARD */}
+        <CapsuleChallengeSection
+          lang={lang}
+          submissions={challengeSubmissions}
+          votedIds={votedChallengeIds}
+          workshopRatings={workshopRatings}
+          currentProfile={myCommunityProfile}
+          isAdminMode={adminMode}
+          onVoteSubmission={handleVoteChallenge}
+          onSubmitChallengeEntry={handleSubmitChallengeEntry}
+          onSaveWorkshopRating={handleSaveWorkshopRating}
+          onOpenCommunityPortal={() => {
+            setCommunityPortalTab('join');
+            setCommunityPortalOpen(true);
+          }}
+        />
+
+        {/* VERIFIED SYRIAN COMMUNITY & SUPPLY-CHAIN LEAFLET MAP */}
+        <CommunityMapSection
+          lang={lang}
+          pins={communityPins}
+          onOpenJoinModal={() => {
+            setCommunityPortalTab('join');
+            setCommunityPortalOpen(true);
+          }}
+          onOpenPortalModal={() => {
+            setCommunityPortalTab('workspace');
+            setCommunityPortalOpen(true);
+          }}
+        />
+
         {/* 5) CONTACT SECTION (Direct Boutique Line 0982131554 & WhatsApp Concierge) */}
         <section id="contact" className="contact-section">
           <div className="container">
@@ -6482,6 +7091,16 @@ export default function App() {
               {isAr
                 ? 'إدارة المصممين'
                 : 'Manage Designers'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
+              onClick={() => {
+                setCommunityPortalTab('workspace');
+                setCommunityPortalOpen(true);
+              }}
+            >
+              {isAr ? 'توثيق الشركاء (RBAC)' : 'Verify Partners (RBAC)'}
             </button>
             <button
               type="button"
@@ -7003,6 +7622,32 @@ export default function App() {
         onOpenAddModel={() => openAddModelModal()}
       />
 
+      {/* RBAC MULTI-ENVIRONMENT PORTAL & COMMUNITY REGISTRATION MODAL */}
+      <CommunityAuthPortalModal
+        open={communityPortalOpen}
+        initialTab={communityPortalTab}
+        lang={lang}
+        shippingRates={shippingRates}
+        myProfile={myCommunityProfile}
+        localUsers={localCommunityUsers}
+        onClose={() => setCommunityPortalOpen(false)}
+        onProfileSaved={handleCommunityProfileSaved}
+        onAdminApproveOrReject={handleAdminApproveOrReject}
+        onUpdateShippingRate={handleUpdateShippingRate}
+        onOpenAdminErpHub={() => {
+          setAdminModalTab('erp-bi');
+          setSheetsModalOpen(true);
+        }}
+        liveMeetings={liveMeetings}
+        fabricOffers={fabricOffers}
+        chatMessages={supplyChatMessages}
+        onSaveMeeting={handleSaveLiveMeeting}
+        onDeleteMeeting={handleDeleteLiveMeeting}
+        onSaveFabricOffer={handleSaveFabricOffer}
+        onUpdateFabricOfferStatus={handleUpdateFabricOfferStatus}
+        onSendChatMessage={handleSendSupplyChatMessage}
+      />
+
       {/* SLIDE-OVER WHATSAPP SHOPPING BAG DRAWER */}
       <div
         className="drawer-backdrop"
@@ -7385,8 +8030,35 @@ export default function App() {
               </div>
             )}
 
+            <div className="bag-gov-selector-row">
+              <label htmlFor="bag-gov-select">
+                {isAr ? 'المحافظة للتوصيل' : 'Syrian Governorate'}
+              </label>
+              <select
+                id="bag-gov-select"
+                value={selectedGovernorateId}
+                onChange={(e) => setSelectedGovernorateId(e.target.value)}
+              >
+                {SYRIAN_GOVERNORATES.map((gov) => {
+                  const rate = shippingRates.find((r) => r.id === gov.id);
+                  const fee = rate?.feeUsd ?? gov.defaultShippingFeeUsd;
+                  return (
+                    <option key={gov.id} value={gov.id}>
+                      {isAr
+                        ? `${gov.nameAr} ($${fee})`
+                        : `${gov.nameEn} ($${fee})`}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
             <div className="drawer-summary-row">
-              <span>{isAr ? 'الشحن' : 'Shipping'}</span>
+              <span>
+                {isAr
+                  ? `التوصيل (${selectedShippingRate?.governorateNameAr ?? 'اللاذقية'})`
+                  : `Shipping (${selectedShippingRate?.governorateNameEn ?? 'Latakia'})`}
+              </span>
               <span>
                 {bagSummary.shippingCost === 0
                   ? isAr

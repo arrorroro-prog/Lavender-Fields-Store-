@@ -6,6 +6,8 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -14,6 +16,19 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  capChatMessagesTo50,
+  ChallengeSubmission,
+  computeWorkshopSpeedScore,
+  FabricOfferStatus,
+  FabricSupplyOffer,
+  isValidGoogleMeetUrl,
+  LiveMeetingSession,
+  normalizeGoogleMeetUrl,
+  SUPPLY_CHAT_MAX_MESSAGES,
+  SupplyChatMessage,
+  WorkshopSpeedRating,
+} from '../data/collaborationEcosystem';
 import {
   CAPSULE_PIECES,
   CapsulePiece,
@@ -51,6 +66,18 @@ import {
   EXCHANGE_RATE_OLD_SYP,
 } from '../data/erpSystem';
 import {
+  CommunityUserProfile,
+  GOVERNORATE_BY_ID,
+  GovernorateShippingRate,
+  OrderFulfillmentRecord,
+  PublicPartnerPin,
+  PublicPartnerRole,
+  ShipmentStatus,
+  TeamStaffMember,
+  UserRole,
+  VerificationStatus,
+} from '../data/communitySupplyChain';
+import {
   ADMIN_EMAIL,
   auth,
   db,
@@ -77,6 +104,8 @@ export interface OrderLineInput {
 
 export interface CreateOrderInput {
   orderNumber: string;
+  governorateId?: string;
+  governorateName?: string;
   itemCount: number;
   subtotal: number;
   discountAmount: number;
@@ -701,6 +730,8 @@ export async function saveOrderToFirestore(
     userId: user.uid,
     customerEmail: user.email.slice(0, 160),
     status: 'submitted',
+    ...(input.governorateId ? { governorateId: input.governorateId.slice(0, 48) } : {}),
+    ...(input.governorateName ? { governorateName: input.governorateName.slice(0, 80) } : {}),
     itemCount: Math.min(Math.max(1, input.itemCount), 100),
     subtotal: Math.max(0, input.subtotal),
     discountAmount: Math.max(0, input.discountAmount),
@@ -1231,3 +1262,1110 @@ export async function saveErpConnectorConfig(
     handleFirestoreError(error, OperationType.WRITE, 'erpConfig/default');
   }
 }
+
+// =====================================================================
+// RBAC, Community Directory, Sub-Team Staff, Shipping Rates & Fulfillment
+// =====================================================================
+
+const VALID_ROLES_SET: ReadonlySet<string> = new Set([
+  'super_admin',
+  'workshop_manager',
+  'fabric_merchant',
+  'designer',
+  'artisan',
+  'shipping_partner',
+]);
+
+const VALID_PUBLIC_ROLES_SET: ReadonlySet<string> = new Set([
+  'workshop_manager',
+  'fabric_merchant',
+  'designer',
+  'artisan',
+  'shipping_partner',
+]);
+
+function clampLatLng(lat: number, lng: number): { lat: number; lng: number } {
+  const safeLat = Number.isFinite(lat) ? Math.min(38, Math.max(31, lat)) : 35.5317;
+  const safeLng = Number.isFinite(lng) ? Math.min(43, Math.max(35, lng)) : 35.7915;
+  return { lat: safeLat, lng: safeLng };
+}
+
+function mapDocToCommunityUser(uid: string, d: Record<string, unknown>): CommunityUserProfile {
+  const roleRaw = typeof d.role === 'string' && VALID_ROLES_SET.has(d.role)
+    ? (d.role as UserRole)
+    : 'artisan';
+  const statusRaw =
+    d.verificationStatus === 'verified' || d.verificationStatus === 'rejected'
+      ? d.verificationStatus
+      : 'pending';
+  const govId = typeof d.governorate === 'string' ? d.governorate : 'latakia';
+  const gov = GOVERNORATE_BY_ID[govId];
+  const { lat, lng } = clampLatLng(
+    typeof d.lat === 'number' ? d.lat : (gov?.lat ?? 35.5317),
+    typeof d.lng === 'number' ? d.lng : (gov?.lng ?? 35.7915)
+  );
+  const createdTs = d.createdAt as Timestamp | undefined;
+  const updatedTs = d.updatedAt as Timestamp | undefined;
+
+  return {
+    uid: typeof d.uid === 'string' ? d.uid : uid,
+    email: typeof d.email === 'string' ? d.email : '',
+    fullName: typeof d.fullName === 'string' ? d.fullName : uid,
+    facilityName: typeof d.facilityName === 'string' ? d.facilityName : undefined,
+    birthDate: typeof d.birthDate === 'string' ? d.birthDate : undefined,
+    phone: typeof d.phone === 'string' ? d.phone : '',
+    role: roleRaw,
+    verificationStatus: statusRaw,
+    governorate: govId,
+    district: typeof d.district === 'string' ? d.district : undefined,
+    lat,
+    lng,
+    specialty: typeof d.specialty === 'string' ? d.specialty : '',
+    fabricFocus: typeof d.fabricFocus === 'string' ? d.fabricFocus : undefined,
+    portfolioUrl: typeof d.portfolioUrl === 'string' ? d.portfolioUrl : undefined,
+    capacityUnitsPerMonth:
+      typeof d.capacityUnitsPerMonth === 'number' ? d.capacityUnitsPerMonth : undefined,
+    availableStockUnits:
+      typeof d.availableStockUnits === 'number' ? d.availableStockUnits : undefined,
+    capacityNotes: typeof d.capacityNotes === 'string' ? d.capacityNotes : undefined,
+    verifiedBy: typeof d.verifiedBy === 'string' ? d.verifiedBy : undefined,
+    createdAtMs: createdTs?.toMillis ? createdTs.toMillis() : undefined,
+    updatedAtMs: updatedTs?.toMillis ? updatedTs.toMillis() : undefined,
+  };
+}
+
+export async function loadMyCommunityProfile(
+  uid: string
+): Promise<CommunityUserProfile | null> {
+  if (!VALID_ID_RE.test(uid)) return null;
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    return mapDocToCommunityUser(uid, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export interface RegisterPartnerInput {
+  fullName: string;
+  facilityName?: string;
+  birthDate?: string;
+  phone: string;
+  role: PublicPartnerRole;
+  governorate: string;
+  district?: string;
+  lat: number;
+  lng: number;
+  specialty: string;
+  fabricFocus?: string;
+  portfolioUrl?: string;
+}
+
+export async function registerCommunityPartnerInFirestore(
+  input: RegisterPartnerInput
+): Promise<CommunityUserProfile> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !user.email) {
+    throw new Error('Verified Google account required to submit registration.');
+  }
+
+  const uid = user.uid;
+  const ref = doc(db, 'users', uid);
+  const existing = await getDoc(ref);
+  const { lat, lng } = clampLatLng(input.lat, input.lng);
+
+  const safeRole: PublicPartnerRole = VALID_PUBLIC_ROLES_SET.has(input.role)
+    ? input.role
+    : 'designer';
+
+  const coreFields: Record<string, unknown> = {
+    fullName: clampStr(input.fullName, user.displayName || 'Lavender Partner', 160),
+    phone: clampStr(input.phone, '0900000000', 40),
+    governorate: clampStr(input.governorate, 'latakia', 64),
+    lat,
+    lng,
+    specialty: clampStr(input.specialty, 'Atelier & Supply Chain', 160),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.facilityName?.trim()) {
+    coreFields.facilityName = input.facilityName.trim().slice(0, 160);
+  }
+  if (input.birthDate?.trim()) {
+    coreFields.birthDate = input.birthDate.trim().slice(0, 32);
+  }
+  if (input.district?.trim()) {
+    coreFields.district = input.district.trim().slice(0, 120);
+  }
+  if (input.fabricFocus?.trim()) {
+    coreFields.fabricFocus = input.fabricFocus.trim().slice(0, 160);
+  }
+  if (input.portfolioUrl?.trim()) {
+    coreFields.portfolioUrl = input.portfolioUrl.trim().slice(0, 500);
+  }
+
+  try {
+    if (existing.exists()) {
+      await updateDoc(ref, coreFields);
+      const updated = await getDoc(ref);
+      return mapDocToCommunityUser(uid, (updated.data() ?? {}) as Record<string, unknown>);
+    }
+
+    const createPayload: Record<string, unknown> = {
+      uid,
+      email: user.email.slice(0, 160),
+      ...coreFields,
+      role: safeRole,
+      verificationStatus: 'pending' as VerificationStatus,
+      createdAt: serverTimestamp(),
+    };
+    await setDoc(ref, createPayload);
+    return {
+      uid,
+      email: user.email,
+      fullName: String(coreFields.fullName),
+      facilityName: coreFields.facilityName as string | undefined,
+      birthDate: coreFields.birthDate as string | undefined,
+      phone: String(coreFields.phone),
+      role: safeRole,
+      verificationStatus: 'pending',
+      governorate: String(coreFields.governorate),
+      district: coreFields.district as string | undefined,
+      lat,
+      lng,
+      specialty: String(coreFields.specialty),
+      fabricFocus: coreFields.fabricFocus as string | undefined,
+      portfolioUrl: coreFields.portfolioUrl as string | undefined,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+export async function updateMyPartnerWorkspaceInFirestore(
+  patch: Partial<
+    Pick<
+      CommunityUserProfile,
+      | 'facilityName'
+      | 'specialty'
+      | 'fabricFocus'
+      | 'portfolioUrl'
+      | 'capacityUnitsPerMonth'
+      | 'availableStockUnits'
+      | 'capacityNotes'
+      | 'governorate'
+      | 'district'
+      | 'lat'
+      | 'lng'
+    >
+  >
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const uid = user.uid;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) return false;
+    const current = snap.data() as Record<string, unknown>;
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+
+    if (patch.facilityName !== undefined) {
+      updatePayload.facilityName = patch.facilityName.trim().slice(0, 160);
+    }
+    if (patch.specialty !== undefined && patch.specialty.trim()) {
+      updatePayload.specialty = patch.specialty.trim().slice(0, 160);
+    }
+    if (patch.fabricFocus !== undefined) {
+      updatePayload.fabricFocus = patch.fabricFocus.trim().slice(0, 160);
+    }
+    if (patch.portfolioUrl !== undefined) {
+      updatePayload.portfolioUrl = patch.portfolioUrl.trim().slice(0, 500);
+    }
+    if (patch.capacityUnitsPerMonth !== undefined) {
+      updatePayload.capacityUnitsPerMonth = Math.max(
+        0,
+        Math.min(1000000, Math.round(Number(patch.capacityUnitsPerMonth) || 0))
+      );
+    }
+    if (patch.availableStockUnits !== undefined) {
+      updatePayload.availableStockUnits = Math.max(
+        0,
+        Math.min(1000000, Math.round(Number(patch.availableStockUnits) || 0))
+      );
+    }
+    if (patch.capacityNotes !== undefined) {
+      updatePayload.capacityNotes = patch.capacityNotes.trim().slice(0, 400);
+    }
+    if (patch.governorate !== undefined && patch.governorate.trim()) {
+      updatePayload.governorate = patch.governorate.trim().slice(0, 64);
+    }
+    if (patch.district !== undefined) {
+      updatePayload.district = patch.district.trim().slice(0, 120);
+    }
+    if (patch.lat !== undefined && patch.lng !== undefined) {
+      const safe = clampLatLng(patch.lat, patch.lng);
+      updatePayload.lat = safe.lat;
+      updatePayload.lng = safe.lng;
+    }
+
+    await updateDoc(userRef, updatePayload);
+
+    // If partner is already verified, also mirror safe public metrics to communityDirectory/{uid}
+    if (
+      current.verificationStatus === 'verified' &&
+      typeof current.role === 'string' &&
+      VALID_PUBLIC_ROLES_SET.has(current.role)
+    ) {
+      const dirRef = doc(db, 'communityDirectory', uid);
+      const dirSnap = await getDoc(dirRef);
+      if (dirSnap.exists()) {
+        const publicPatch: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (updatePayload.facilityName) {
+          publicPatch.displayName = updatePayload.facilityName;
+          publicPatch.arabicDisplayName = updatePayload.facilityName;
+        }
+        if (updatePayload.specialty) publicPatch.specialty = updatePayload.specialty;
+        if (updatePayload.fabricFocus !== undefined) {
+          publicPatch.fabricFocus = updatePayload.fabricFocus;
+        }
+        if (updatePayload.portfolioUrl !== undefined) {
+          publicPatch.portfolioUrl = updatePayload.portfolioUrl;
+        }
+        if (updatePayload.capacityUnitsPerMonth !== undefined) {
+          publicPatch.capacityUnitsPerMonth = updatePayload.capacityUnitsPerMonth;
+        }
+        if (updatePayload.availableStockUnits !== undefined) {
+          publicPatch.availableStockUnits = updatePayload.availableStockUnits;
+        }
+        if (updatePayload.capacityNotes !== undefined) {
+          publicPatch.capacityNotes = updatePayload.capacityNotes;
+        }
+        if (updatePayload.governorate) publicPatch.governorate = updatePayload.governorate;
+        if (updatePayload.district !== undefined) publicPatch.district = updatePayload.district;
+        if (updatePayload.lat !== undefined) publicPatch.lat = updatePayload.lat;
+        if (updatePayload.lng !== undefined) publicPatch.lng = updatePayload.lng;
+        await updateDoc(dirRef, publicPatch);
+      }
+    }
+
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function loadAllCommunityUsersForAdmin(): Promise<CommunityUserProfile[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return [];
+  const admin = await isStoreAdmin(user);
+  if (!admin) return [];
+
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
+    return snap.docs
+      .map((d) => mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export async function verifyOrRejectPartnerInFirestore(
+  partner: CommunityUserProfile,
+  nextStatus: VerificationStatus,
+  overrideRole?: UserRole
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const admin = await isStoreAdmin(user);
+  if (!admin) return false;
+
+  const targetUid = sanitizeDocId(partner.uid, 'user');
+  const nextRole: UserRole =
+    overrideRole && VALID_ROLES_SET.has(overrideRole) ? overrideRole : partner.role;
+
+  const batch = writeBatch(db);
+  const userRef = doc(db, 'users', targetUid);
+
+  const userPatch: Record<string, unknown> = {
+    verificationStatus: nextStatus,
+    role: nextRole,
+    verifiedBy: user.uid,
+    verifiedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  batch.update(userRef, userPatch);
+
+  const dirRef = doc(db, 'communityDirectory', targetUid);
+  if (nextStatus === 'verified' && VALID_PUBLIC_ROLES_SET.has(nextRole)) {
+    const existingDir = await getDoc(dirRef);
+    const displayName = clampStr(
+      partner.facilityName || partner.fullName,
+      partner.fullName,
+      160
+    );
+    const safeCoords = clampLatLng(partner.lat, partner.lng);
+    const dirPayload: Record<string, unknown> = {
+      id: targetUid,
+      uid: targetUid,
+      displayName,
+      arabicDisplayName: displayName,
+      role: nextRole as PublicPartnerRole,
+      isVerified: true,
+      governorate: clampStr(partner.governorate, 'latakia', 64),
+      lat: safeCoords.lat,
+      lng: safeCoords.lng,
+      specialty: clampStr(partner.specialty, 'Atelier Partner', 160),
+      updatedAt: serverTimestamp(),
+    };
+    if (partner.district?.trim()) dirPayload.district = partner.district.trim().slice(0, 120);
+    if (partner.fabricFocus?.trim()) dirPayload.fabricFocus = partner.fabricFocus.trim().slice(0, 160);
+    if (partner.portfolioUrl?.trim()) dirPayload.portfolioUrl = partner.portfolioUrl.trim().slice(0, 500);
+    if (typeof partner.capacityUnitsPerMonth === 'number') {
+      dirPayload.capacityUnitsPerMonth = Math.max(0, Math.round(partner.capacityUnitsPerMonth));
+    }
+    if (typeof partner.availableStockUnits === 'number') {
+      dirPayload.availableStockUnits = Math.max(0, Math.round(partner.availableStockUnits));
+    }
+    if (partner.capacityNotes?.trim()) {
+      dirPayload.capacityNotes = partner.capacityNotes.trim().slice(0, 400);
+    }
+
+    if (existingDir.exists()) {
+      batch.update(dirRef, dirPayload);
+    } else {
+      batch.set(dirRef, {
+        ...dirPayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } else {
+    const existingDir = await getDoc(dirRef);
+    if (existingDir.exists()) {
+      batch.delete(dirRef);
+    }
+  }
+
+  try {
+    await batch.commit();
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${targetUid}`);
+  }
+}
+
+export async function loadPartnerStaffFromFirestore(
+  ownerUid: string
+): Promise<TeamStaffMember[]> {
+  if (!VALID_ID_RE.test(ownerUid)) return [];
+  const path = `users/${ownerUid}/staff`;
+  try {
+    const snap = await getDocs(query(collection(db, 'users', ownerUid, 'staff'), limit(50)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts = data.createdAt as Timestamp | undefined;
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : ownerUid,
+          fullName: typeof data.fullName === 'string' ? data.fullName : d.id,
+          birthDate: typeof data.birthDate === 'string' ? data.birthDate : undefined,
+          specialty: typeof data.specialty === 'string' ? data.specialty : '',
+          phone: typeof data.phone === 'string' ? data.phone : '',
+          createdAtMs: ts?.toMillis ? ts.toMillis() : undefined,
+        };
+      })
+      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function savePartnerStaffMemberToFirestore(
+  ownerUid: string,
+  member: TeamStaffMember
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !VALID_ID_RE.test(ownerUid)) return false;
+
+  const memberId = sanitizeDocId(member.id || `staff-${Date.now().toString(36)}`, 'staff');
+  const ref = doc(db, 'users', ownerUid, 'staff', memberId);
+  const basePayload: Record<string, unknown> = {
+    fullName: clampStr(member.fullName, 'Staff Member', 160),
+    specialty: clampStr(member.specialty, 'Tailor', 160),
+    phone: clampStr(member.phone, '0900000000', 40),
+    updatedAt: serverTimestamp(),
+  };
+  if (member.birthDate?.trim()) {
+    basePayload.birthDate = member.birthDate.trim().slice(0, 32);
+  }
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, basePayload);
+    } else {
+      await setDoc(ref, {
+        id: memberId,
+        ownerUid,
+        ...basePayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${ownerUid}/staff/${memberId}`);
+  }
+}
+
+export async function deletePartnerStaffMemberFromFirestore(
+  ownerUid: string,
+  memberId: string
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !VALID_ID_RE.test(ownerUid)) return false;
+
+  const safeId = sanitizeDocId(memberId, 'staff');
+  try {
+    await deleteDoc(doc(db, 'users', ownerUid, 'staff', safeId));
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${ownerUid}/staff/${safeId}`);
+  }
+}
+
+export async function loadVerifiedPublicDirectory(): Promise<PublicPartnerPin[]> {
+  const path = 'communityDirectory';
+  try {
+    const q = query(
+      collection(db, path),
+      where('isVerified', '==', true),
+      limit(120)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const roleRaw =
+        typeof data.role === 'string' && VALID_PUBLIC_ROLES_SET.has(data.role)
+          ? (data.role as PublicPartnerRole)
+          : 'artisan';
+      const safeCoords = clampLatLng(
+        typeof data.lat === 'number' ? data.lat : 35.5317,
+        typeof data.lng === 'number' ? data.lng : 35.7915
+      );
+      return {
+        id: typeof data.id === 'string' ? data.id : d.id,
+        uid: typeof data.uid === 'string' ? data.uid : d.id,
+        displayName: typeof data.displayName === 'string' ? data.displayName : d.id,
+        arabicDisplayName:
+          typeof data.arabicDisplayName === 'string'
+            ? data.arabicDisplayName
+            : typeof data.displayName === 'string'
+              ? data.displayName
+              : d.id,
+        role: roleRaw,
+        isVerified: Boolean(data.isVerified),
+        governorate: typeof data.governorate === 'string' ? data.governorate : 'latakia',
+        district: typeof data.district === 'string' ? data.district : undefined,
+        lat: safeCoords.lat,
+        lng: safeCoords.lng,
+        specialty: typeof data.specialty === 'string' ? data.specialty : '',
+        fabricFocus: typeof data.fabricFocus === 'string' ? data.fabricFocus : undefined,
+        portfolioUrl: typeof data.portfolioUrl === 'string' ? data.portfolioUrl : undefined,
+        capacityUnitsPerMonth:
+          typeof data.capacityUnitsPerMonth === 'number'
+            ? data.capacityUnitsPerMonth
+            : undefined,
+        availableStockUnits:
+          typeof data.availableStockUnits === 'number'
+            ? data.availableStockUnits
+            : undefined,
+        capacityNotes: typeof data.capacityNotes === 'string' ? data.capacityNotes : undefined,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function loadShippingRatesFromFirestore(): Promise<GovernorateShippingRate[]> {
+  const path = 'shippingRates';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(25)));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: typeof data.id === 'string' ? data.id : d.id,
+        governorateNameAr:
+          typeof data.governorateNameAr === 'string' ? data.governorateNameAr : d.id,
+        governorateNameEn:
+          typeof data.governorateNameEn === 'string' ? data.governorateNameEn : d.id,
+        feeUsd: typeof data.feeUsd === 'number' ? data.feeUsd : 10,
+        estimatedDays:
+          typeof data.estimatedDays === 'string' ? data.estimatedDays : undefined,
+        carrierName:
+          typeof data.carrierName === 'string' ? data.carrierName : undefined,
+        updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveShippingRateToFirestore(
+  rate: GovernorateShippingRate
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const docId = sanitizeDocId(rate.id, 'gov');
+  const ref = doc(db, 'shippingRates', docId);
+  const payload: Record<string, unknown> = {
+    governorateNameAr: clampStr(rate.governorateNameAr, docId, 64),
+    governorateNameEn: clampStr(rate.governorateNameEn, docId, 64),
+    feeUsd: Math.max(0, Math.min(500, Math.round((Number(rate.feeUsd) || 0) * 100) / 100)),
+    updatedBy: user.uid,
+    updatedAt: serverTimestamp(),
+  };
+  if (rate.estimatedDays?.trim()) {
+    payload.estimatedDays = rate.estimatedDays.trim().slice(0, 40);
+  }
+  if (rate.carrierName?.trim()) {
+    payload.carrierName = rate.carrierName.trim().slice(0, 120);
+  }
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        ...payload,
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `shippingRates/${docId}`);
+  }
+}
+
+export async function loadOrdersForFulfillment(): Promise<OrderFulfillmentRecord[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return [];
+  const path = 'orders';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(60)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts = data.createdAt as Timestamp | undefined;
+        return {
+          id: d.id,
+          orderNumber:
+            typeof data.orderNumber === 'string' ? data.orderNumber : d.id,
+          customerEmail:
+            typeof data.customerEmail === 'string' ? data.customerEmail : '',
+          status:
+            typeof data.status === 'string'
+              ? (data.status as ShipmentStatus)
+              : 'submitted',
+          governorateId:
+            typeof data.governorateId === 'string' ? data.governorateId : undefined,
+          governorateName:
+            typeof data.governorateName === 'string'
+              ? data.governorateName
+              : undefined,
+          itemCount: typeof data.itemCount === 'number' ? data.itemCount : 1,
+          shippingCost:
+            typeof data.shippingCost === 'number' ? data.shippingCost : 0,
+          finalTotal: typeof data.finalTotal === 'number' ? data.finalTotal : 0,
+          createdAtMs: ts?.toMillis ? ts.toMillis() : 0,
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateOrderFulfillmentStatus(
+  orderId: string,
+  status: Extract<ShipmentStatus, 'preparing' | 'in_transit' | 'delivered'>
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const safeId = sanitizeDocId(orderId, 'order');
+  try {
+    await updateDoc(doc(db, 'orders', safeId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${safeId}`);
+  }
+}
+
+// =====================================================================
+// Competitive Talent Challenges, Speed Leaderboard, Google Meet & Chat
+// =====================================================================
+
+export async function loadChallengeSubmissionsFromFirestore(
+  isAdminMode = false
+): Promise<ChallengeSubmission[]> {
+  const path = 'challengeSubmissions';
+  try {
+    const q = isAdminMode
+      ? query(collection(db, path), limit(80))
+      : query(collection(db, path), where('isApproved', '==', true), limit(80));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts = data.createdAt as Timestamp | undefined;
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          cycleMonth: typeof data.cycleMonth === 'string' ? data.cycleMonth : '2026-12',
+          designerUid: typeof data.designerUid === 'string' ? data.designerUid : '',
+          designerName: typeof data.designerName === 'string' ? data.designerName : 'Designer',
+          titleAr: typeof data.titleAr === 'string' ? data.titleAr : '',
+          titleEn: typeof data.titleEn === 'string' ? data.titleEn : '',
+          conceptAr: typeof data.conceptAr === 'string' ? data.conceptAr : '',
+          conceptEn: typeof data.conceptEn === 'string' ? data.conceptEn : '',
+          fabricSpec: typeof data.fabricSpec === 'string' ? data.fabricSpec : '',
+          sketchUrl: typeof data.sketchUrl === 'string' ? data.sketchUrl : undefined,
+          votesCount: typeof data.votesCount === 'number' ? data.votesCount : 0,
+          isApproved: Boolean(data.isApproved),
+          createdAtMs: ts?.toMillis ? ts.toMillis() : 0,
+        };
+      })
+      .sort((a, b) => b.votesCount - a.votesCount);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function submitDesignChallengeEntry(
+  entry: Omit<ChallengeSubmission, 'votesCount' | 'createdAtMs'>
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const docId = sanitizeDocId(entry.id || `chal-${Date.now().toString(36)}`, 'chal');
+  const ref = doc(db, 'challengeSubmissions', docId);
+  const payload: Record<string, unknown> = {
+    id: docId,
+    cycleMonth: clampStr(entry.cycleMonth, '2026-12', 32),
+    designerUid: user.uid,
+    designerName: clampStr(entry.designerName, user.displayName || 'Verified Designer', 160),
+    titleAr: clampStr(entry.titleAr, entry.titleEn || 'تصميم كبسولة', 160),
+    titleEn: clampStr(entry.titleEn, entry.titleAr || 'Capsule Design', 160),
+    conceptAr: clampStr(entry.conceptAr, entry.conceptEn || 'تفصيل حصري للكبسولة', 600),
+    conceptEn: clampStr(entry.conceptEn, entry.conceptAr || 'Exclusive capsule concept', 600),
+    fabricSpec: clampStr(entry.fabricSpec, 'Atelier Fabric', 160),
+    votesCount: 0,
+    isApproved: Boolean(entry.isApproved),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (entry.sketchUrl?.trim()) {
+    payload.sketchUrl = entry.sketchUrl.trim().slice(0, 500);
+  }
+
+  try {
+    await setDoc(ref, payload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `challengeSubmissions/${docId}`);
+  }
+}
+
+export async function voteForChallengeInFirestore(
+  submissionId: string
+): Promise<'voted' | 'already_voted' | 'unauthenticated'> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return 'unauthenticated';
+
+  const safeSubId = sanitizeDocId(submissionId, 'chal');
+  const subRef = doc(db, 'challengeSubmissions', safeSubId);
+  const voteRef = doc(db, 'challengeSubmissions', safeSubId, 'votes', user.uid);
+
+  try {
+    const existingVote = await getDoc(voteRef);
+    if (existingVote.exists()) return 'already_voted';
+
+    const subSnap = await getDoc(subRef);
+    if (!subSnap.exists()) return 'already_voted';
+    const currentVotes =
+      typeof subSnap.data().votesCount === 'number' ? subSnap.data().votesCount : 0;
+
+    const batch = writeBatch(db);
+    batch.set(voteRef, {
+      voterUid: user.uid,
+      submissionId: safeSubId,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(subRef, {
+      votesCount: currentVotes + 1,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return 'voted';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `challengeSubmissions/${safeSubId}/votes/${user.uid}`);
+  }
+}
+
+export async function loadWorkshopRatingsFromFirestore(): Promise<WorkshopSpeedRating[]> {
+  const path = 'workshopRatings';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(40)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts = data.updatedAt as Timestamp | undefined;
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          workshopNameAr:
+            typeof data.workshopNameAr === 'string' ? data.workshopNameAr : d.id,
+          workshopNameEn:
+            typeof data.workshopNameEn === 'string' ? data.workshopNameEn : d.id,
+          governorate:
+            typeof data.governorate === 'string' ? data.governorate : 'latakia',
+          avgCompletionDays:
+            typeof data.avgCompletionDays === 'number' ? data.avgCompletionDays : 5,
+          onTimeRatePct:
+            typeof data.onTimeRatePct === 'number' ? data.onTimeRatePct : 95,
+          completedBatches:
+            typeof data.completedBatches === 'number' ? data.completedBatches : 10,
+          speedScore: typeof data.speedScore === 'number' ? data.speedScore : 90,
+          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+          updatedAtMs: ts?.toMillis ? ts.toMillis() : 0,
+        };
+      })
+      .sort((a, b) => b.speedScore - a.speedScore);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveWorkshopRatingToFirestore(
+  rating: WorkshopSpeedRating
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const docId = sanitizeDocId(rating.id || `ws-${Date.now().toString(36)}`, 'ws');
+  const ref = doc(db, 'workshopRatings', docId);
+  const days = Math.max(1, Math.min(60, Math.round((Number(rating.avgCompletionDays) || 5) * 10) / 10));
+  const onTime = Math.max(0, Math.min(100, Math.round((Number(rating.onTimeRatePct) || 95) * 10) / 10));
+  const batches = Math.max(0, Math.min(10000, Math.round(Number(rating.completedBatches) || 0)));
+  const speedScore =
+    typeof rating.speedScore === 'number' && rating.speedScore > 0
+      ? Math.max(0, Math.min(100, Math.round(rating.speedScore)))
+      : computeWorkshopSpeedScore(days, onTime);
+
+  try {
+    await setDoc(ref, {
+      id: docId,
+      workshopNameAr: clampStr(rating.workshopNameAr, rating.workshopNameEn || 'مشغل لافندر', 160),
+      workshopNameEn: clampStr(rating.workshopNameEn, rating.workshopNameAr || 'Lavender Workshop', 160),
+      governorate: clampStr(rating.governorate, 'latakia', 64),
+      avgCompletionDays: days,
+      onTimeRatePct: onTime,
+      completedBatches: batches,
+      speedScore,
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workshopRatings/${docId}`);
+  }
+}
+
+export async function loadLiveMeetingsFromFirestore(
+  isAdminMode: boolean,
+  partnerUid?: string
+): Promise<LiveMeetingSession[]> {
+  const path = 'liveMeetings';
+  try {
+    const mapDocs = (docs: Awaited<ReturnType<typeof getDocs>>['docs']): LiveMeetingSession[] =>
+      docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const ts = data.createdAt as Timestamp | undefined;
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          title: typeof data.title === 'string' ? data.title : 'Atelier Live Meeting',
+          scheduledAt: typeof data.scheduledAt === 'string' ? data.scheduledAt : '',
+          meetUrl: typeof data.meetUrl === 'string' ? data.meetUrl : 'https://meet.google.com/',
+          targetUid: typeof data.targetUid === 'string' ? data.targetUid : 'all',
+          targetRole:
+            typeof data.targetRole === 'string'
+              ? (data.targetRole as LiveMeetingSession['targetRole'])
+              : 'all',
+          notes: typeof data.notes === 'string' ? data.notes : undefined,
+          isActive: data.isActive !== false,
+          createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
+          createdAtMs: ts?.toMillis ? ts.toMillis() : 0,
+        };
+      });
+
+    if (isAdminMode) {
+      const snap = await getDocs(query(collection(db, path), limit(40)));
+      return mapDocs(snap.docs).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+    }
+
+    if (!partnerUid || !VALID_ID_RE.test(partnerUid)) return [];
+    const [targetedSnap, createdSnap] = await Promise.all([
+      getDocs(query(collection(db, path), where('targetUid', 'in', ['all', partnerUid]), limit(30))),
+      getDocs(query(collection(db, path), where('createdBy', '==', partnerUid), limit(20))),
+    ]);
+    const merged = new Map<string, LiveMeetingSession>();
+    for (const item of [...mapDocs(targetedSnap.docs), ...mapDocs(createdSnap.docs)]) {
+      merged.set(item.id, item);
+    }
+    return Array.from(merged.values()).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveLiveMeetingToFirestore(
+  meeting: LiveMeetingSession
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const normalizedUrl = normalizeGoogleMeetUrl(meeting.meetUrl);
+  if (!isValidGoogleMeetUrl(normalizedUrl)) {
+    throw new Error('Google Meet URL must start with https://meet.google.com/');
+  }
+
+  const docId = sanitizeDocId(meeting.id || `meet-${Date.now().toString(36)}`, 'meet');
+  const ref = doc(db, 'liveMeetings', docId);
+  const payload: Record<string, unknown> = {
+    title: clampStr(meeting.title, 'استشارة إنتاجية مباشرة', 160),
+    scheduledAt: clampStr(meeting.scheduledAt, '2026-12-12 18:00', 64),
+    meetUrl: normalizedUrl.slice(0, 300),
+    targetUid: clampStr(meeting.targetUid, 'all', 128),
+    isActive: meeting.isActive !== false,
+    updatedAt: serverTimestamp(),
+  };
+  if (meeting.targetRole) {
+    payload.targetRole = meeting.targetRole.slice(0, 40);
+  }
+  if (meeting.notes?.trim()) {
+    payload.notes = meeting.notes.trim().slice(0, 400);
+  }
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        createdBy: user.uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `liveMeetings/${docId}`);
+  }
+}
+
+export async function deleteLiveMeetingFromFirestore(meetingId: string): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const safeId = sanitizeDocId(meetingId, 'meet');
+  try {
+    await deleteDoc(doc(db, 'liveMeetings', safeId));
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `liveMeetings/${safeId}`);
+  }
+}
+
+export async function loadFabricSupplyOffersFromFirestore(): Promise<FabricSupplyOffer[]> {
+  const path = 'fabricSupplyOffers';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(50)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts = data.createdAt as Timestamp | undefined;
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          merchantUid: typeof data.merchantUid === 'string' ? data.merchantUid : '',
+          merchantName: typeof data.merchantName === 'string' ? data.merchantName : 'Fabric Merchant',
+          governorate: typeof data.governorate === 'string' ? data.governorate : 'latakia',
+          fabricType: typeof data.fabricType === 'string' ? data.fabricType : '',
+          colorSummary: typeof data.colorSummary === 'string' ? data.colorSummary : undefined,
+          availableMeters: typeof data.availableMeters === 'number' ? data.availableMeters : 0,
+          rollsCount: typeof data.rollsCount === 'number' ? data.rollsCount : 0,
+          pricePerMeterUsd: typeof data.pricePerMeterUsd === 'number' ? data.pricePerMeterUsd : 0,
+          status:
+            typeof data.status === 'string'
+              ? (data.status as FabricOfferStatus)
+              : 'available',
+          notes: typeof data.notes === 'string' ? data.notes : undefined,
+          createdAtMs: ts?.toMillis ? ts.toMillis() : 0,
+        };
+      })
+      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveFabricSupplyOfferToFirestore(
+  offer: FabricSupplyOffer
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const docId = sanitizeDocId(offer.id || `offer-${Date.now().toString(36)}`, 'offer');
+  const ref = doc(db, 'fabricSupplyOffers', docId);
+  const basePayload: Record<string, unknown> = {
+    merchantName: clampStr(offer.merchantName, user.displayName || 'تاجر أقمشة', 160),
+    governorate: clampStr(offer.governorate, 'latakia', 64),
+    fabricType: clampStr(offer.fabricType, 'جوخ / قماش', 120),
+    availableMeters: Math.max(0, Math.min(1000000, Number(offer.availableMeters) || 0)),
+    rollsCount: Math.max(0, Math.min(50000, Math.round(Number(offer.rollsCount) || 0))),
+    pricePerMeterUsd: Math.max(0, Math.min(1000, Math.round((Number(offer.pricePerMeterUsd) || 0) * 100) / 100)),
+    status: offer.status || 'available',
+    updatedAt: serverTimestamp(),
+  };
+  if (offer.colorSummary?.trim()) {
+    basePayload.colorSummary = offer.colorSummary.trim().slice(0, 160);
+  }
+  if (offer.notes?.trim()) {
+    basePayload.notes = offer.notes.trim().slice(0, 400);
+  }
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, basePayload);
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        merchantUid: user.uid,
+        ...basePayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `fabricSupplyOffers/${docId}`);
+  }
+}
+
+export async function updateFabricOfferStatusInFirestore(
+  offerId: string,
+  status: FabricOfferStatus
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const safeId = sanitizeDocId(offerId, 'offer');
+  try {
+    await updateDoc(doc(db, 'fabricSupplyOffers', safeId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `fabricSupplyOffers/${safeId}`);
+  }
+}
+
+export function subscribeSupplyChatMessages(
+  onUpdate: (messages: SupplyChatMessage[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'supplyChatMessages'),
+    orderBy('createdAt', 'desc'),
+    limit(SUPPLY_CHAT_MAX_MESSAGES)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: SupplyChatMessage[] = snap.docs.map((d) => {
+        const data = d.data();
+        const ts = data.createdAt as Timestamp | undefined;
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          channelId: typeof data.channelId === 'string' ? data.channelId : 'supply-general',
+          senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+          senderName: typeof data.senderName === 'string' ? data.senderName : 'Partner',
+          senderRole: typeof data.senderRole === 'string' ? data.senderRole : 'workshop_manager',
+          messageText: typeof data.messageText === 'string' ? data.messageText : '',
+          createdAtMs: ts?.toMillis ? ts.toMillis() : Date.now(),
+        };
+      });
+      onUpdate(capChatMessagesTo50(items));
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+
+export async function sendSupplyChatMessageToFirestore(input: {
+  senderName: string;
+  senderRole: string;
+  messageText: string;
+  channelId?: string;
+}): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+
+  const cleanMsg = input.messageText.trim().slice(0, 500);
+  if (!cleanMsg) return false;
+
+  const msgId = `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const ref = doc(db, 'supplyChatMessages', msgId);
+
+  try {
+    await setDoc(ref, {
+      id: msgId,
+      channelId: clampStr(input.channelId, 'supply-general', 64),
+      senderUid: user.uid,
+      senderName: clampStr(input.senderName, user.displayName || 'Lavender Partner', 160),
+      senderRole: clampStr(input.senderRole, 'workshop_manager', 40),
+      messageText: cleanMsg,
+      createdAt: serverTimestamp(),
+    });
+
+    // Hard database cap: physically prune any messages beyond the latest 50
+    const allSnap = await getDocs(
+      query(collection(db, 'supplyChatMessages'), orderBy('createdAt', 'desc'), limit(80))
+    );
+    if (allSnap.docs.length > SUPPLY_CHAT_MAX_MESSAGES) {
+      const overflowDocs = allSnap.docs.slice(SUPPLY_CHAT_MAX_MESSAGES);
+      const batch = writeBatch(db);
+      for (const oldDoc of overflowDocs) {
+        batch.delete(oldDoc.ref);
+      }
+      await batch.commit();
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `supplyChatMessages/${msgId}`);
+  }
+}
+

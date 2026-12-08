@@ -1,0 +1,2184 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { GoogleAuthProvider, signInWithPopup, User } from 'firebase/auth';
+import L from 'leaflet';
+import { Language } from '../data/capsule';
+import {
+  buildPinSvgHtml,
+  CommunityUserProfile,
+  getGovernorateLabel,
+  GOVERNORATE_BY_ID,
+  GovernorateShippingRate,
+  OrderFulfillmentRecord,
+  PUBLIC_PARTNER_ROLES,
+  PublicPartnerRole,
+  ROLE_METADATA,
+  SHIPMENT_STATUS_LABELS,
+  SYRIAN_GOVERNORATES,
+  TeamStaffMember,
+  UserRole,
+} from '../data/communitySupplyChain';
+import {
+  FabricOfferStatus,
+  FabricSupplyOffer,
+  isValidGoogleMeetUrl,
+  LiveMeetingSession,
+  normalizeGoogleMeetUrl,
+  SUPPLY_CHAT_MAX_MESSAGES,
+  SupplyChatMessage,
+} from '../data/collaborationEcosystem';
+import { ADMIN_EMAIL, auth, subscribeFirebaseAuth } from '../firebase/client';
+import {
+  deletePartnerStaffMemberFromFirestore,
+  loadAllCommunityUsersForAdmin,
+  loadOrdersForFulfillment,
+  loadPartnerStaffFromFirestore,
+  registerCommunityPartnerInFirestore,
+  savePartnerStaffMemberToFirestore,
+  saveShippingRateToFirestore,
+  updateMyPartnerWorkspaceInFirestore,
+  updateOrderFulfillmentStatus,
+  verifyOrRejectPartnerInFirestore,
+} from '../firebase/firestoreStore';
+import { logout } from '../firebase/googleWorkspace';
+
+export type PortalModalTab = 'join' | 'workspace';
+
+interface CommunityAuthPortalModalProps {
+  open: boolean;
+  initialTab?: PortalModalTab;
+  lang: Language;
+  shippingRates: GovernorateShippingRate[];
+  myProfile: CommunityUserProfile | null;
+  localUsers: CommunityUserProfile[];
+  onClose: () => void;
+  onProfileSaved: (profile: CommunityUserProfile) => void;
+  onAdminApproveOrReject: (
+    partner: CommunityUserProfile,
+    nextStatus: 'verified' | 'rejected',
+    overrideRole?: UserRole
+  ) => Promise<void>;
+  onUpdateShippingRate: (rate: GovernorateShippingRate) => Promise<void>;
+  onOpenAdminErpHub: () => void;
+  liveMeetings: LiveMeetingSession[];
+  fabricOffers: FabricSupplyOffer[];
+  chatMessages: SupplyChatMessage[];
+  onSaveMeeting: (meeting: LiveMeetingSession) => Promise<boolean>;
+  onDeleteMeeting: (meetingId: string) => Promise<boolean>;
+  onSaveFabricOffer: (offer: FabricSupplyOffer) => Promise<boolean>;
+  onUpdateFabricOfferStatus: (offerId: string, status: FabricOfferStatus) => Promise<boolean>;
+  onSendChatMessage: (text: string, senderName: string, senderRole: string) => Promise<boolean>;
+}
+
+export function CommunityAuthPortalModal({
+  open,
+  initialTab = 'join',
+  lang,
+  shippingRates,
+  myProfile,
+  localUsers,
+  onClose,
+  onProfileSaved,
+  onAdminApproveOrReject,
+  onUpdateShippingRate,
+  onOpenAdminErpHub,
+  liveMeetings,
+  fabricOffers,
+  chatMessages,
+  onSaveMeeting,
+  onDeleteMeeting,
+  onSaveFabricOffer,
+  onUpdateFabricOfferStatus,
+  onSendChatMessage,
+}: CommunityAuthPortalModalProps) {
+  const isAr = lang === 'ar';
+  const [activeTab, setActiveTab] = useState<PortalModalTab>(initialTab);
+  const [fbUser, setFbUser] = useState<User | null>(auth.currentUser);
+  const [isBusy, setIsBusy] = useState<boolean>(false);
+  const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(
+    null
+  );
+
+  // Registration Form State
+  const [fullName, setFullName] = useState<string>('');
+  const [facilityName, setFacilityName] = useState<string>('');
+  const [birthDate, setBirthDate] = useState<string>('');
+  const [phone, setPhone] = useState<string>('');
+  const [governorate, setGovernorate] = useState<string>('latakia');
+  const [district, setDistrict] = useState<string>('');
+  const [role, setRole] = useState<PublicPartnerRole>('designer');
+  const [specialty, setSpecialty] = useState<string>('');
+  const [fabricFocus, setFabricFocus] = useState<string>('');
+  const [portfolioUrl, setPortfolioUrl] = useState<string>('');
+  const [pinLat, setPinLat] = useState<number>(35.5317);
+  const [pinLng, setPinLng] = useState<number>(35.7915);
+
+  // Mini Leaflet Location Picker Refs
+  const pickerMapRef = useRef<HTMLDivElement | null>(null);
+  const pickerLeafletRef = useRef<L.Map | null>(null);
+  const pickerMarkerRef = useRef<L.Marker | null>(null);
+
+  // Admin & Partner Workspace State
+  const [adminUsersList, setAdminUsersList] = useState<CommunityUserProfile[]>([]);
+  const [staffList, setStaffList] = useState<TeamStaffMember[]>([]);
+  const [ordersList, setOrdersList] = useState<OrderFulfillmentRecord[]>([]);
+  const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
+
+  // Partner Inventory / Capacity Form
+  const [wsCapacity, setWsCapacity] = useState<string>('250');
+  const [wsStock, setWsStock] = useState<string>('90');
+  const [wsNotes, setWsNotes] = useState<string>('');
+  const [wsPortfolio, setWsPortfolio] = useState<string>('');
+
+  // Sub-Team Add Member Form
+  const [staffName, setStaffName] = useState<string>('');
+  const [staffBirthDate, setStaffBirthDate] = useState<string>('');
+  const [staffSpecialty, setStaffSpecialty] = useState<string>('');
+  const [staffPhone, setStaffPhone] = useState<string>('');
+
+  // Local Shipping Rate Edits
+  const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
+
+  // Google Meet Scheduler Form State
+  const [showMeetForm, setShowMeetForm] = useState<boolean>(false);
+  const [meetTitle, setMeetTitle] = useState<string>('');
+  const [meetScheduledAt, setMeetScheduledAt] = useState<string>('2026-12-12 18:00');
+  const [meetUrl, setMeetUrl] = useState<string>('https://meet.google.com/');
+  const [meetTarget, setMeetTarget] = useState<string>('all');
+  const [meetNotes, setMeetNotes] = useState<string>('');
+
+  // Instant Fabric Supply Offer Form State
+  const [showOfferForm, setShowOfferForm] = useState<boolean>(false);
+  const [offerFabricType, setOfferFabricType] = useState<string>('');
+  const [offerColors, setOfferColors] = useState<string>('');
+  const [offerRolls, setOfferRolls] = useState<string>('12');
+  const [offerMeters, setOfferMeters] = useState<string>('360');
+  const [offerPriceUsd, setOfferPriceUsd] = useState<string>('8.5');
+  const [offerNotes, setOfferNotes] = useState<string>('');
+
+  // Lightweight 50-msg Chat Input
+  const [chatInput, setChatInput] = useState<string>('');
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeFirebaseAuth(({ user }) => {
+      setFbUser(user);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab(initialTab);
+    setNotice(null);
+    if (myProfile) {
+      setFullName(myProfile.fullName || '');
+      setFacilityName(myProfile.facilityName || '');
+      setBirthDate(myProfile.birthDate || '');
+      setPhone(myProfile.phone || '');
+      setGovernorate(myProfile.governorate || 'latakia');
+      setDistrict(myProfile.district || '');
+      if (myProfile.role !== 'super_admin') {
+        setRole(myProfile.role);
+      }
+      setSpecialty(myProfile.specialty || '');
+      setFabricFocus(myProfile.fabricFocus || '');
+      setPortfolioUrl(myProfile.portfolioUrl || '');
+      setPinLat(myProfile.lat);
+      setPinLng(myProfile.lng);
+      setWsCapacity(String(myProfile.capacityUnitsPerMonth ?? 250));
+      setWsStock(String(myProfile.availableStockUnits ?? 90));
+      setWsNotes(myProfile.capacityNotes ?? '');
+      setWsPortfolio(myProfile.portfolioUrl ?? '');
+    } else if (fbUser?.displayName && !fullName) {
+      setFullName(fbUser.displayName);
+    }
+  }, [open, initialTab, myProfile, fbUser?.displayName]);
+
+  // Populate shipping rate drafts
+  useEffect(() => {
+    const drafts: Record<string, string> = {};
+    shippingRates.forEach((r) => {
+      drafts[r.id] = String(r.feeUsd);
+    });
+    setRateDrafts(drafts);
+  }, [shippingRates]);
+
+  const isBootstrapSuperAdmin = useMemo(() => {
+    return (
+      Boolean(fbUser?.emailVerified) &&
+      fbUser?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+    );
+  }, [fbUser]);
+
+  const effectiveRole: UserRole | null = useMemo(() => {
+    if (previewRole && isBootstrapSuperAdmin) return previewRole;
+    if (isBootstrapSuperAdmin) return 'super_admin';
+    if (myProfile?.role) return myProfile.role;
+    return null;
+  }, [isBootstrapSuperAdmin, myProfile?.role, previewRole]);
+
+  // Initialize Mini Leaflet Map Picker when Join tab is visible
+  useEffect(() => {
+    if (!open || activeTab !== 'join') {
+      if (pickerLeafletRef.current) {
+        pickerLeafletRef.current.remove();
+        pickerLeafletRef.current = null;
+        pickerMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const container = pickerMapRef.current;
+    if (!container || pickerLeafletRef.current) return;
+
+    const map = L.map(container, {
+      center: [pinLat, pinLng],
+      zoom: 11,
+      scrollWheelZoom: false,
+    });
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap',
+      maxZoom: 18,
+    }).addTo(map);
+
+    const meta = ROLE_METADATA[role];
+    const icon = L.divIcon({
+      className: 'lf-leaflet-pin-wrap',
+      html: buildPinSvgHtml(meta.markerColor, true),
+      iconSize: [38, 38],
+      iconAnchor: [19, 36],
+    });
+
+    const marker = L.marker([pinLat, pinLng], { icon, draggable: true }).addTo(map);
+
+    marker.on('dragend', () => {
+      const pos = marker.getLatLng();
+      setPinLat(Number(pos.lat.toFixed(5)));
+      setPinLng(Number(pos.lng.toFixed(5)));
+    });
+
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      setPinLat(Number(e.latlng.lat.toFixed(5)));
+      setPinLng(Number(e.latlng.lng.toFixed(5)));
+    });
+
+    pickerLeafletRef.current = map;
+    pickerMarkerRef.current = marker;
+
+    setTimeout(() => {
+      map.invalidateSize();
+    }, 120);
+
+    return () => {
+      map.remove();
+      pickerLeafletRef.current = null;
+      pickerMarkerRef.current = null;
+    };
+  }, [open, activeTab]);
+
+  // Sync pin icon & coordinates on mini-map
+  useEffect(() => {
+    const marker = pickerMarkerRef.current;
+    const map = pickerLeafletRef.current;
+    if (!marker || !map) return;
+
+    marker.setLatLng([pinLat, pinLng]);
+    const meta = ROLE_METADATA[role];
+    marker.setIcon(
+      L.divIcon({
+        className: 'lf-leaflet-pin-wrap',
+        html: buildPinSvgHtml(meta.markerColor, true),
+        iconSize: [38, 38],
+        iconAnchor: [19, 36],
+      })
+    );
+  }, [pinLat, pinLng, role]);
+
+  // Load workspace-specific data (admin pending users, partner staff, or shipping orders)
+  useEffect(() => {
+    if (!open || activeTab !== 'workspace') return;
+
+    if (effectiveRole === 'super_admin') {
+      if (fbUser?.emailVerified) {
+        loadAllCommunityUsersForAdmin()
+          .then((list) => {
+            const merged = new Map<string, CommunityUserProfile>();
+            localUsers.forEach((u) => merged.set(u.uid, u));
+            list.forEach((u) => merged.set(u.uid, u));
+            setAdminUsersList(Array.from(merged.values()));
+          })
+          .catch(() => setAdminUsersList(localUsers));
+      } else {
+        setAdminUsersList(localUsers);
+      }
+    }
+
+    if (
+      (effectiveRole === 'workshop_manager' || effectiveRole === 'fabric_merchant') &&
+      (fbUser?.uid || myProfile?.uid)
+    ) {
+      const targetUid = fbUser?.uid ?? myProfile?.uid ?? 'local-partner';
+      if (fbUser?.emailVerified) {
+        loadPartnerStaffFromFirestore(targetUid)
+          .then(setStaffList)
+          .catch(() => {});
+      }
+    }
+
+    if (effectiveRole === 'shipping_partner' && fbUser?.emailVerified) {
+      loadOrdersForFulfillment()
+        .then(setOrdersList)
+        .catch(() => {});
+    }
+  }, [open, activeTab, effectiveRole, fbUser, myProfile?.uid, localUsers]);
+
+  if (!open) return null;
+
+  const handleGoogleSignIn = async () => {
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(auth, provider);
+      setNotice({
+        text: isAr
+          ? 'تم تسجيل الدخول بنجاح عبر Google.'
+          : 'Signed in successfully with Google.',
+      });
+    } catch (err) {
+      setNotice({
+        text:
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? 'تعذر تسجيل الدخول عبر Google.'
+              : 'Google sign-in failed.',
+        isError: true,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleGovernorateSelect = (govId: string) => {
+    setGovernorate(govId);
+    const gov = GOVERNORATE_BY_ID[govId];
+    if (gov) {
+      setPinLat(gov.lat);
+      setPinLng(gov.lng);
+      pickerLeafletRef.current?.flyTo([gov.lat, gov.lng], 11, { duration: 0.45 });
+    }
+  };
+
+  const handleSubmitRegistration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fullName.trim() || !phone.trim() || !specialty.trim()) {
+      setNotice({
+        text: isAr
+          ? 'يرجى تعبئة الاسم الكامل ورقم الهاتف والتخصص.'
+          : 'Please complete Full Name, Phone, and Specialty.',
+        isError: true,
+      });
+      return;
+    }
+
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      let savedProfile: CommunityUserProfile;
+      if (fbUser?.emailVerified && fbUser.email) {
+        savedProfile = await registerCommunityPartnerInFirestore({
+          fullName: fullName.trim(),
+          facilityName: facilityName.trim() || undefined,
+          birthDate: birthDate.trim() || undefined,
+          phone: phone.trim(),
+          role,
+          governorate,
+          district: district.trim() || undefined,
+          lat: pinLat,
+          lng: pinLng,
+          specialty: specialty.trim(),
+          fabricFocus: fabricFocus.trim() || undefined,
+          portfolioUrl: portfolioUrl.trim() || undefined,
+        });
+      } else {
+        // Local preview fallback for guest submissions (pending verification by Admin)
+        const fallbackUid = `pending-${Date.now().toString(36)}`;
+        savedProfile = {
+          uid: fallbackUid,
+          email: 'partner@lavenderfields.local',
+          fullName: fullName.trim(),
+          facilityName: facilityName.trim() || undefined,
+          birthDate: birthDate.trim() || undefined,
+          phone: phone.trim(),
+          role,
+          verificationStatus: 'pending',
+          governorate,
+          district: district.trim() || undefined,
+          lat: pinLat,
+          lng: pinLng,
+          specialty: specialty.trim(),
+          fabricFocus: fabricFocus.trim() || undefined,
+          portfolioUrl: portfolioUrl.trim() || undefined,
+          createdAtMs: Date.now(),
+        };
+      }
+
+      onProfileSaved(savedProfile);
+      setNotice({
+        text: isAr
+          ? 'تم إرسال طلب الانضمام بنجاح! حالة الحساب الآن: قيد المراجعة بانتظار توثيق الإدارة العليا (Super Admin).'
+          : 'Registration submitted! Your status is now PENDING verification & approval by Super Admin.',
+      });
+      setActiveTab('workspace');
+    } catch (err) {
+      setNotice({
+        text:
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? 'تعذر حفظ طلب التسجيل.'
+              : 'Failed to submit registration.',
+        isError: true,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleSavePartnerWorkspace = async () => {
+    if (!myProfile) return;
+    setIsBusy(true);
+    setNotice(null);
+    const updatedProfile: CommunityUserProfile = {
+      ...myProfile,
+      capacityUnitsPerMonth: Math.max(0, Math.round(Number(wsCapacity) || 0)),
+      availableStockUnits: Math.max(0, Math.round(Number(wsStock) || 0)),
+      capacityNotes: wsNotes.trim(),
+      portfolioUrl: wsPortfolio.trim() || myProfile.portfolioUrl,
+    };
+
+    try {
+      if (fbUser?.emailVerified) {
+        await updateMyPartnerWorkspaceInFirestore({
+          capacityUnitsPerMonth: updatedProfile.capacityUnitsPerMonth,
+          availableStockUnits: updatedProfile.availableStockUnits,
+          capacityNotes: updatedProfile.capacityNotes,
+          portfolioUrl: updatedProfile.portfolioUrl,
+        });
+      }
+      onProfileSaved(updatedProfile);
+      setNotice({
+        text: isAr
+          ? 'تم تحديث الطاقة الإنتاجية ومخزون المنشأة بنجاح.'
+          : 'Facility capacity & inventory updated successfully.',
+      });
+    } catch {
+      setNotice({
+        text: isAr ? 'تعذر حفظ التحديثات.' : 'Could not update workspace.',
+        isError: true,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleAddStaffMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!staffName.trim() || !staffSpecialty.trim() || !staffPhone.trim()) return;
+    const ownerUid = fbUser?.uid ?? myProfile?.uid ?? 'local-partner';
+    const member: TeamStaffMember = {
+      id: `staff-${Date.now().toString(36)}`,
+      ownerUid,
+      fullName: staffName.trim(),
+      birthDate: staffBirthDate.trim() || undefined,
+      specialty: staffSpecialty.trim(),
+      phone: staffPhone.trim(),
+      createdAtMs: Date.now(),
+    };
+
+    setIsBusy(true);
+    try {
+      if (fbUser?.emailVerified) {
+        await savePartnerStaffMemberToFirestore(ownerUid, member);
+      }
+      setStaffList((prev) => [member, ...prev]);
+      setStaffName('');
+      setStaffBirthDate('');
+      setStaffSpecialty('');
+      setStaffPhone('');
+      setNotice({
+        text: isAr
+          ? `تمت إضافة "${member.fullName}" إلى فريق العمل.`
+          : `Added "${member.fullName}" to your team.`,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleDeleteStaff = async (memberId: string) => {
+    const ownerUid = fbUser?.uid ?? myProfile?.uid ?? 'local-partner';
+    if (fbUser?.emailVerified) {
+      await deletePartnerStaffMemberFromFirestore(ownerUid, memberId).catch(() => {});
+    }
+    setStaffList((prev) => prev.filter((m) => m.id !== memberId));
+  };
+
+  const handleSaveGovRate = async (rate: GovernorateShippingRate) => {
+    const parsedFee = Math.max(
+      0,
+      Math.round((Number(rateDrafts[rate.id] ?? rate.feeUsd) || 0) * 100) / 100
+    );
+    const updatedRate: GovernorateShippingRate = {
+      ...rate,
+      feeUsd: parsedFee,
+    };
+
+    setIsBusy(true);
+    try {
+      if (fbUser?.emailVerified) {
+        await saveShippingRateToFirestore(updatedRate);
+      }
+      await onUpdateShippingRate(updatedRate);
+      setNotice({
+        text: isAr
+          ? `تم تحديث أجرة التوصيل لمحافظة ${rate.governorateNameAr} إلى $${parsedFee}.`
+          : `Updated ${rate.governorateNameEn} delivery rate to $${parsedFee}.`,
+      });
+    } catch {
+      setNotice({
+        text: isAr
+          ? 'تحديث الأسعار في Firebase يتطلب حساب شحن موثق أو الإدارة العليا.'
+          : 'Updating Firebase rates requires a verified shipping partner or super admin.',
+        isError: true,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    status: 'preparing' | 'in_transit' | 'delivered'
+  ) => {
+    setIsBusy(true);
+    try {
+      if (fbUser?.emailVerified) {
+        await updateOrderFulfillmentStatus(orderId, status);
+      }
+      setOrdersList((prev) =>
+        prev.map((o) => (o.id === orderId ? { ...o, status } : o))
+      );
+      setNotice({
+        text: isAr
+          ? `تم تحديث حالة الشحنة إلى "${SHIPMENT_STATUS_LABELS[status].ar}".`
+          : `Shipment updated to "${SHIPMENT_STATUS_LABELS[status].en}".`,
+      });
+    } catch {
+      setNotice({
+        text: isAr
+          ? 'تحديث حالة الطلبات متاح للشريك الموثق أو الإدارة العليا.'
+          : 'Order status update requires verified shipping partner or admin access.',
+        isError: true,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleVerifyAction = async (
+    partner: CommunityUserProfile,
+    nextStatus: 'verified' | 'rejected'
+  ) => {
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      if (fbUser?.emailVerified && isBootstrapSuperAdmin && !partner.uid.startsWith('pending-')) {
+        await verifyOrRejectPartnerInFirestore(partner, nextStatus);
+      }
+      await onAdminApproveOrReject(partner, nextStatus);
+      setAdminUsersList((prev) =>
+        prev.map((u) =>
+          u.uid === partner.uid ? { ...u, verificationStatus: nextStatus } : u
+        )
+      );
+      setNotice({
+        text:
+          nextStatus === 'verified'
+            ? isAr
+              ? `تم توثيق "${partner.facilityName || partner.fullName}" وإدراجه على الخريطة العامة ✓`
+              : `Verified "${partner.facilityName || partner.fullName}" and published to live map ✓`
+            : isAr
+              ? `تم رفض طلب "${partner.fullName}".`
+              : `Marked "${partner.fullName}" as rejected.`,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const combinedAdminQueue =
+    adminUsersList.length > 0 ? adminUsersList : localUsers;
+
+  const visibleMeetings = useMemo(() => {
+    if (isBootstrapSuperAdmin && effectiveRole === 'super_admin') {
+      return liveMeetings;
+    }
+    const myUid = myProfile?.uid ?? fbUser?.uid ?? '';
+    return liveMeetings.filter(
+      (m) =>
+        m.isActive &&
+        (m.targetUid === 'all' ||
+          m.targetUid === myUid ||
+          m.targetRole === effectiveRole ||
+          m.createdBy === myUid)
+    );
+  }, [liveMeetings, isBootstrapSuperAdmin, effectiveRole, myProfile?.uid, fbUser?.uid]);
+
+  useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [chatMessages.length, open, activeTab]);
+
+  const handleScheduleMeetingSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeGoogleMeetUrl(meetUrl);
+    if (!meetTitle.trim() || !isValidGoogleMeetUrl(normalized)) {
+      setNotice({
+        text: isAr
+          ? 'يرجى إدخال عنوان الاجتماع ورابط Google Meet صحيح يبدأ بـ https://meet.google.com/'
+          : 'Please enter a meeting title and valid https://meet.google.com/ link.',
+        isError: true,
+      });
+      return;
+    }
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      const targetIsRole = meetTarget.startsWith('role:');
+      const targetRoleValue = targetIsRole
+        ? (meetTarget.replace('role:', '') as UserRole)
+        : meetTarget === 'all'
+          ? 'all'
+          : undefined;
+      const targetUidValue =
+        meetTarget === 'all' || targetIsRole ? 'all' : meetTarget;
+
+      await onSaveMeeting({
+        id: `meet-${Date.now().toString(36)}`,
+        title: meetTitle.trim(),
+        scheduledAt: meetScheduledAt.trim() || '2026-12-12 18:00',
+        meetUrl: normalized,
+        targetUid: targetUidValue,
+        targetRole: targetRoleValue,
+        notes: meetNotes.trim() || undefined,
+        isActive: true,
+        createdBy: fbUser?.uid ?? myProfile?.uid ?? 'admin',
+        createdAtMs: Date.now(),
+      });
+      setMeetTitle('');
+      setMeetNotes('');
+      setMeetUrl('https://meet.google.com/');
+      setShowMeetForm(false);
+      setNotice({
+        text: isAr
+          ? 'تمت جدولة غرفة Google Meet وإتاحتها للشريك المعني ✓'
+          : 'Google Meet session scheduled and published to partner dashboard ✓',
+      });
+    } catch (err) {
+      setNotice({
+        text:
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? 'تعذر جدولة الاجتماع.'
+              : 'Could not schedule meeting.',
+        isError: true,
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePublishFabricOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!offerFabricType.trim()) return;
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      const merchantName =
+        myProfile?.facilityName ||
+        myProfile?.fullName ||
+        fbUser?.displayName ||
+        (isAr ? 'مورّد أقمشة معتمد' : 'Verified Fabric Merchant');
+      await onSaveFabricOffer({
+        id: `offer-${Date.now().toString(36)}`,
+        merchantUid: fbUser?.uid ?? myProfile?.uid ?? 'local-merchant',
+        merchantName,
+        governorate: myProfile?.governorate ?? 'latakia',
+        fabricType: offerFabricType.trim(),
+        colorSummary: offerColors.trim() || undefined,
+        rollsCount: Math.max(0, Math.round(Number(offerRolls) || 0)),
+        availableMeters: Math.max(0, Math.round(Number(offerMeters) || 0)),
+        pricePerMeterUsd: Math.max(0, Math.round((Number(offerPriceUsd) || 0) * 100) / 100),
+        status: 'available',
+        notes: offerNotes.trim() || undefined,
+        createdAtMs: Date.now(),
+      });
+      setOfferFabricType('');
+      setOfferColors('');
+      setOfferNotes('');
+      setShowOfferForm(false);
+      setNotice({
+        text: isAr
+          ? 'تم إرسال طلب التزويد الفوري وعرضه على الإدارة والمشاغل ✓'
+          : 'Instant fabric supply offer broadcast to Admin & Workshops ✓',
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = chatInput.trim();
+    if (!clean) return;
+    const senderName =
+      effectiveRole === 'super_admin'
+        ? isAr
+          ? 'إدارة لافندر العليا (Admin)'
+          : 'Lavender Super Admin'
+        : myProfile?.facilityName ||
+          myProfile?.fullName ||
+          fbUser?.displayName ||
+          (isAr ? 'شريك لافندر' : 'Lavender Partner');
+    setChatInput('');
+    await onSendChatMessage(clean, senderName, effectiveRole ?? 'workshop_manager');
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="rbac-portal-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="sheets-modal is-rbac-portal"
+        dir={isAr ? 'rtl' : 'ltr'}
+      >
+        <div className="sheets-modal-header">
+          <div>
+            <span className="modal-kicker">
+              {isAr
+                ? 'منظومة الصلاحيات والمجتمع · RBAC'
+                : 'LAVENDER COMMUNITY & RBAC PORTAL'}
+            </span>
+            <h2 id="rbac-portal-modal-title" className="modal-title">
+              {isAr
+                ? 'الانضمام للمجتمع وبوابات الشركاء الذكية'
+                : 'Join Community & Smart Role Workspaces'}
+            </h2>
+          </div>
+
+          <div className="admin-header-cta-group">
+            {fbUser ? (
+              <div className="rbac-user-pill">
+                <span>{fbUser.email}</span>
+                <button
+                  type="button"
+                  className="btn-inline-link"
+                  onClick={() => logout()}
+                >
+                  {isAr ? 'خروج' : 'Sign out'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-gold-outline"
+                disabled={isBusy}
+                onClick={handleGoogleSignIn}
+              >
+                {isAr ? 'تسجيل الدخول بـ Google' : 'Sign in with Google'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="drawer-close-btn"
+              onClick={onClose}
+              aria-label={isAr ? 'إغلاق النافذة' : 'Close dialog'}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Tabs inside Portal */}
+        <div className="admin-modal-tabs">
+          <button
+            type="button"
+            className={`admin-tab-btn${activeTab === 'join' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('join')}
+          >
+            {isAr
+              ? 'شارك معنا / تسجيل شريك جديد'
+              : 'Join Community Registration'}
+          </button>
+          <button
+            type="button"
+            className={`admin-tab-btn${activeTab === 'workspace' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('workspace')}
+          >
+            {isAr ? 'بوابتي الذكية (حسب الصلاحية)' : 'Smart Role Workspace'}
+            {myProfile && myProfile.verificationStatus === 'pending' && (
+              <span className="admin-tab-count">!</span>
+            )}
+          </button>
+        </div>
+
+        {notice && (
+          <div
+            className={`sheets-notice${notice.isError ? ' is-error' : ''}`}
+            role="status"
+          >
+            {notice.text}
+          </div>
+        )}
+
+        <div className="sheets-modal-body">
+          {/* TAB 1: PUBLIC REGISTRATION + INTERACTIVE LEAFLET MAP PIN PICKER */}
+          {activeTab === 'join' && (
+            <form className="rbac-join-form" onSubmit={handleSubmitRegistration}>
+              {!fbUser && (
+                <div className="rbac-auth-hint">
+                  <div>
+                    <strong>
+                      {isAr
+                        ? 'للحفظ المباشر في Firebase وربط حسابكِ بالخريطة:'
+                        : 'Sign in with Google for instant Firebase profile sync:'}
+                    </strong>
+                    <span>
+                      {isAr
+                        ? 'يمكنكِ تسجيل الدخول بحساب Google الآن، أو تجربة تعبئة النموذج محلياً للمعاينة.'
+                        : 'Sign in with Google above, or submit locally for immediate preview.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleGoogleSignIn}
+                  >
+                    {isAr ? 'دخول Google' : 'Google Sign-In'}
+                  </button>
+                </div>
+              )}
+
+              <div className="rbac-form-grid">
+                <div className="rbac-field">
+                  <label htmlFor="rbac-fullname">
+                    {isAr ? 'الاسم الكامل *' : 'Full Name *'}
+                  </label>
+                  <input
+                    id="rbac-fullname"
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder={isAr ? 'مثال: لينا الشهابي' : 'e.g. Lina Al-Shihabi'}
+                  />
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-facility">
+                    {isAr ? 'اسم الورشة / المتجر / الاستوديو' : 'Workshop / Store / Studio Name'}
+                  </label>
+                  <input
+                    id="rbac-facility"
+                    type="text"
+                    value={facilityName}
+                    onChange={(e) => setFacilityName(e.target.value)}
+                    placeholder={
+                      isAr ? 'اختياري (مثال: مشغل الياسمين)' : 'Optional facility name'
+                    }
+                  />
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-birthdate">
+                    {isAr ? 'تاريخ التولد' : 'Date of Birth'}
+                  </label>
+                  <input
+                    id="rbac-birthdate"
+                    type="date"
+                    value={birthDate}
+                    onChange={(e) => setBirthDate(e.target.value)}
+                  />
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-phone">
+                    {isAr ? 'رقم الهاتف / واتساب *' : 'Phone / WhatsApp *'}
+                  </label>
+                  <input
+                    id="rbac-phone"
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="09XXXXXXXX"
+                    dir="ltr"
+                  />
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-role">
+                    {isAr ? 'نوع الحساب / الدور المطلوب *' : 'Account Role *'}
+                  </label>
+                  <select
+                    id="rbac-role"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as PublicPartnerRole)}
+                  >
+                    {PUBLIC_PARTNER_ROLES.map((rKey) => (
+                      <option key={rKey} value={rKey}>
+                        {isAr
+                          ? ROLE_METADATA[rKey].labelAr
+                          : ROLE_METADATA[rKey].labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-gov">
+                    {isAr ? 'المحافظة السورية *' : 'Syrian Governorate *'}
+                  </label>
+                  <select
+                    id="rbac-gov"
+                    value={governorate}
+                    onChange={(e) => handleGovernorateSelect(e.target.value)}
+                  >
+                    {SYRIAN_GOVERNORATES.map((gov) => (
+                      <option key={gov.id} value={gov.id}>
+                        {isAr ? gov.nameAr : gov.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-district">
+                    {isAr ? 'الحي / المنطقة التفصيلية' : 'District / Neighborhood'}
+                  </label>
+                  <input
+                    id="rbac-district"
+                    type="text"
+                    value={district}
+                    onChange={(e) => setDistrict(e.target.value)}
+                    placeholder={
+                      isAr
+                        ? (GOVERNORATE_BY_ID[governorate]?.sampleDistrictsAr.join('، ') ?? '')
+                        : (GOVERNORATE_BY_ID[governorate]?.sampleDistrictsEn.join(', ') ?? '')
+                    }
+                  />
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-specialty">
+                    {isAr ? 'التخصص الرئيسي *' : 'Primary Specialty *'}
+                  </label>
+                  <input
+                    id="rbac-specialty"
+                    type="text"
+                    required
+                    value={specialty}
+                    onChange={(e) => setSpecialty(e.target.value)}
+                    placeholder={
+                      isAr
+                        ? 'مثال: تفصيل المعاطف الشتوية أو توريد أقمشة الجوخ'
+                        : 'e.g. Winter wool coats or indigo denim supply'
+                    }
+                  />
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-fabric-focus">
+                    {isAr ? 'الأقمشة والتركيز المهني' : 'Fabric / Craft Focus'}
+                  </label>
+                  <input
+                    id="rbac-fabric-focus"
+                    type="text"
+                    value={fabricFocus}
+                    onChange={(e) => setFabricFocus(e.target.value)}
+                    placeholder={isAr ? 'جوخ · مخمل · جينز · حرير' : 'Wool · Velvet · Denim'}
+                  />
+                </div>
+
+                <div className="rbac-field">
+                  <label htmlFor="rbac-portfolio">
+                    {isAr ? 'رابط الأعمال أو الشهادة (اختياري)' : 'Portfolio / Certificate URL (Optional)'}
+                  </label>
+                  <input
+                    id="rbac-portfolio"
+                    type="url"
+                    value={portfolioUrl}
+                    onChange={(e) => setPortfolioUrl(e.target.value)}
+                    placeholder="https://..."
+                    dir="ltr"
+                  />
+                </div>
+              </div>
+
+              {/* Interactive Map Pin Location Picker */}
+              <div className="rbac-map-picker-box">
+                <div className="rbac-map-picker-head">
+                  <div>
+                    <strong>
+                      {isAr
+                        ? 'تحديد الموقع الجغرافي الدقيق على الخريطة (انقري أو اسحبي الدبوس)'
+                        : 'Pin Exact Facility Location on Map (Click or Drag Pin)'}
+                    </strong>
+                    <span className="tabular-nums" dir="ltr">
+                      Lat: {pinLat.toFixed(5)} · Lng: {pinLng.toFixed(5)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => handleGovernorateSelect(governorate)}
+                  >
+                    {isAr ? 'توسيط على المحافظة' : 'Center Governorate'}
+                  </button>
+                </div>
+                <div ref={pickerMapRef} className="rbac-mini-leaflet-map" />
+              </div>
+
+              <div className="rbac-submit-row">
+                <span className="rbac-pending-note">
+                  {isAr
+                    ? 'ملاحظة أمنية: كافة الحسابات الجديدة تدخل بحالة "قيد المراجعة (Pending)" ولا تظهر على الخريطة العامة إلا بعد موافقة وتوثيق الإدارة العليا.'
+                    : 'Security notice: All registrations enter as Pending and appear publicly ONLY after Super-Admin verification.'}
+                </span>
+                <button type="submit" className="btn btn-primary" disabled={isBusy}>
+                  {isAr
+                    ? 'إرسال طلب الانضمام للمراجعة ✓'
+                    : 'Submit Application for Verification ✓'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* TAB 2: SMART ROLE-BASED WORKSPACE */}
+          {activeTab === 'workspace' && (
+            <div className="rbac-workspace-root">
+              {!effectiveRole ? (
+                <div className="rbac-empty-state">
+                  <h3>
+                    {isAr
+                      ? 'مرحباً بكِ في منظومة لافندر للشركاء'
+                      : 'Welcome to Lavender Partner Workspaces'}
+                  </h3>
+                  <p>
+                    {isAr
+                      ? 'قومي بتسجيل الدخول عبر Google أو تعبئة نموذج "شارك معنا" لتفعيل بوابتكِ المخصصة (مدير ورشة، تاجر أقمشة، مصمم، حرفي، أو شركة شحن).'
+                      : 'Sign in with Google or submit the Join Community form to unlock your dedicated role portal.'}
+                  </p>
+                  <div className="rbac-empty-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => setActiveTab('join')}
+                    >
+                      {isAr ? 'الانتقال لنموذج الانضمام' : 'Go to Registration'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-gold-outline"
+                      onClick={handleGoogleSignIn}
+                    >
+                      {isAr ? 'تسجيل الدخول بـ Google' : 'Sign in with Google'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Role & Verification Status Banner */}
+                  <div className="rbac-status-banner">
+                    <div>
+                      <span
+                        className="community-role-tag"
+                        style={{
+                          color: ROLE_METADATA[effectiveRole].markerColor,
+                          background: ROLE_METADATA[effectiveRole].badgeBg,
+                        }}
+                      >
+                        {isAr
+                          ? ROLE_METADATA[effectiveRole].labelAr
+                          : ROLE_METADATA[effectiveRole].labelEn}
+                      </span>
+                      <p className="rbac-status-desc">
+                        {isAr
+                          ? ROLE_METADATA[effectiveRole].descAr
+                          : ROLE_METADATA[effectiveRole].descEn}
+                      </p>
+                    </div>
+
+                    <div className="rbac-status-right">
+                      {isBootstrapSuperAdmin ? (
+                        <span className="community-verified-badge">
+                          {isAr ? '✓ صلاحية الإدارة العليا الكاملة' : '✓ Super Admin Verified'}
+                        </span>
+                      ) : myProfile?.verificationStatus === 'verified' ? (
+                        <span className="community-verified-badge">
+                          {isAr ? '✓ حساب موثق (Verified)' : '✓ Verified Partner'}
+                        </span>
+                      ) : myProfile?.verificationStatus === 'rejected' ? (
+                        <span className="rbac-badge-rejected">
+                          {isAr ? 'تم رفض الطلب' : 'Rejected'}
+                        </span>
+                      ) : (
+                        <span className="rbac-badge-pending">
+                          {isAr
+                            ? '⏳ قيد المراجعة — بانتظار التوثيق'
+                            : '⏳ Pending Super Admin Verification'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Super Admin Role Preview Switcher (Allows Admin to inspect all 5 portals cleanly) */}
+                  {isBootstrapSuperAdmin && (
+                    <div className="rbac-admin-switcher">
+                      <span>
+                        {isAr
+                          ? 'تبديل بيئة العرض السريع للمدير:'
+                          : 'Super Admin Environment Switcher:'}
+                      </span>
+                      <div className="rbac-switcher-pills">
+                        <button
+                          type="button"
+                          className={`nav-cut-btn${effectiveRole === 'super_admin' ? ' is-selected' : ''}`}
+                          onClick={() => setPreviewRole(null)}
+                        >
+                          {isAr ? 'طابور التوثيق (Super Admin)' : 'Verification Queue'}
+                        </button>
+                        {PUBLIC_PARTNER_ROLES.map((rKey) => (
+                          <button
+                            key={rKey}
+                            type="button"
+                            className={`nav-cut-btn${effectiveRole === rKey ? ' is-selected' : ''}`}
+                            onClick={() => setPreviewRole(rKey)}
+                          >
+                            {isAr
+                              ? ROLE_METADATA[rKey].shortAr
+                              : ROLE_METADATA[rKey].shortEn}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ENVIRONMENT 1: SUPER ADMIN VERIFICATION QUEUE + ERP SHORTCUT */}
+                  {effectiveRole === 'super_admin' && (
+                    <div className="rbac-panel-stack">
+                      <div className="rbac-panel-card">
+                        <div className="rbac-panel-head">
+                          <div>
+                            <h3>
+                              {isAr
+                                ? 'الإدارة العليا — بوابة توثيق واعتماد الشركاء الجدد'
+                                : 'Super Admin — Partner Verification & Approval Queue'}
+                            </h3>
+                            <p>
+                              {isAr
+                                ? 'الطلبات المعلقة لا تظهر للعامة على خريطة OpenStreetMap حتى تضغط على زر "توثيق واعتماد ✓".'
+                                : 'Pending partners remain hidden from the public Leaflet map until approved.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => {
+                              onClose();
+                              onOpenAdminErpHub();
+                            }}
+                          >
+                            {isAr
+                              ? 'فتح لوحة الـ ERP وذكاء الأعمال'
+                              : 'Open Executive BI & ERP'}
+                          </button>
+                        </div>
+
+                        {combinedAdminQueue.length === 0 ? (
+                          <p className="section-sub" style={{ marginTop: 10 }}>
+                            {isAr
+                              ? 'لا توجد طلبات شركاء جديدة حالياً. يمكنكِ تجربة تقديم طلب من تبويب "شارك معنا" لاختبار دورة التوثيق الفورية.'
+                              : 'No partner registrations yet. Submit a partner test registration in the Join tab to test instant approval.'}
+                          </p>
+                        ) : (
+                          <div className="rbac-queue-list">
+                            {combinedAdminQueue.map((partner) => {
+                              const roleInfo = ROLE_METADATA[partner.role];
+                              return (
+                                <div key={partner.uid} className="rbac-queue-row">
+                                  <div className="rbac-queue-info">
+                                    <div className="rbac-queue-top">
+                                      <strong>
+                                        {partner.facilityName
+                                          ? `${partner.facilityName} (${partner.fullName})`
+                                          : partner.fullName}
+                                      </strong>
+                                      <span
+                                        className="community-role-tag"
+                                        style={{
+                                          color: roleInfo.markerColor,
+                                          background: roleInfo.badgeBg,
+                                        }}
+                                      >
+                                        {isAr ? roleInfo.shortAr : roleInfo.shortEn}
+                                      </span>
+                                      {partner.verificationStatus === 'verified' ? (
+                                        <span className="community-verified-badge">
+                                          ✓ {isAr ? 'موثق' : 'Verified'}
+                                        </span>
+                                      ) : partner.verificationStatus === 'rejected' ? (
+                                        <span className="rbac-badge-rejected">
+                                          {isAr ? 'مرفوض' : 'Rejected'}
+                                        </span>
+                                      ) : (
+                                        <span className="rbac-badge-pending">
+                                          {isAr ? 'قيد الانتظار' : 'Pending'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="rbac-queue-meta">
+                                      <span>
+                                        {getGovernorateLabel(partner.governorate, lang)}
+                                        {partner.district ? ` · ${partner.district}` : ''}
+                                      </span>
+                                      <span>· {partner.phone}</span>
+                                      {partner.birthDate && (
+                                        <span>
+                                          · {isAr ? 'التولد:' : 'DOB:'} {partner.birthDate}
+                                        </span>
+                                      )}
+                                      <span>· {partner.specialty}</span>
+                                    </div>
+                                  </div>
+
+                                  <div className="rbac-queue-actions">
+                                    {partner.verificationStatus !== 'verified' && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-primary"
+                                        disabled={isBusy}
+                                        onClick={() =>
+                                          handleVerifyAction(partner, 'verified')
+                                        }
+                                      >
+                                        {isAr ? 'توثيق واعتماد ✓' : 'Verify & Approve ✓'}
+                                      </button>
+                                    )}
+                                    {partner.verificationStatus !== 'rejected' && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary"
+                                        disabled={isBusy}
+                                        onClick={() =>
+                                          handleVerifyAction(partner, 'rejected')
+                                        }
+                                      >
+                                        {isAr ? 'رفض' : 'Reject'}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ENVIRONMENT 2: WORKSHOP MANAGER / FABRIC MERCHANT */}
+                  {(effectiveRole === 'workshop_manager' ||
+                    effectiveRole === 'fabric_merchant') && (
+                    <div className="rbac-panel-stack">
+                      <div className="rbac-panel-card">
+                        <h3>
+                          {effectiveRole === 'workshop_manager'
+                            ? isAr
+                              ? 'لوحة مدير الورشة — الطاقة الإنتاجية والمخزون'
+                              : 'Workshop Manager — Production Capacity & Live Output'
+                            : isAr
+                              ? 'لوحة تاجر الأقمشة — مخزون الرولات والأمتار'
+                              : 'Fabric Merchant — Rolls & Stock Availability'}
+                        </h3>
+                        <div className="rbac-form-grid" style={{ marginTop: 12 }}>
+                          <div className="rbac-field">
+                            <label htmlFor="ws-capacity-input">
+                              {effectiveRole === 'workshop_manager'
+                                ? isAr
+                                  ? 'الطاقة الإنتاجية الشهرية (قطعة)'
+                                  : 'Monthly Production Capacity (Units)'
+                                : isAr
+                                  ? 'الأمتار المتوفرة للتوريد الفوري'
+                                  : 'Available Meters Ready to Ship'}
+                            </label>
+                            <input
+                              id="ws-capacity-input"
+                              type="number"
+                              min={0}
+                              value={wsCapacity}
+                              onChange={(e) => setWsCapacity(e.target.value)}
+                            />
+                          </div>
+                          <div className="rbac-field">
+                            <label htmlFor="ws-stock-input">
+                              {effectiveRole === 'workshop_manager'
+                                ? isAr
+                                  ? 'القطع الجاهزة بالمخزن حالياً'
+                                  : 'Finished Stock Ready (Units)'
+                                : isAr
+                                  ? 'عدد الرولات المتاحة (Rolls)'
+                                  : 'Available Fabric Rolls'}
+                            </label>
+                            <input
+                              id="ws-stock-input"
+                              type="number"
+                              min={0}
+                              value={wsStock}
+                              onChange={(e) => setWsStock(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="rbac-field" style={{ marginTop: 10 }}>
+                          <label htmlFor="ws-notes-input">
+                            {isAr
+                              ? 'ملاحظات خط الإنتاج / توفر الألوان والخامات'
+                              : 'Production Line / Fabric Notes'}
+                          </label>
+                          <input
+                            id="ws-notes-input"
+                            type="text"
+                            value={wsNotes}
+                            onChange={(e) => setWsNotes(e.target.value)}
+                            placeholder={
+                              isAr
+                                ? 'مثال: يتوفر جوخ خمري وأسود وبني شتوي جاهز للتفصيل'
+                                : 'e.g. Burgundy wool & stretch denim rolls in stock'
+                            }
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ marginTop: 12 }}
+                          disabled={isBusy}
+                          onClick={handleSavePartnerWorkspace}
+                        >
+                          {isAr
+                            ? 'حفظ تحديثات المخزون والطاقة'
+                            : 'Save Capacity & Inventory Update'}
+                        </button>
+                      </div>
+
+                      {/* Sub-Team Staff Management */}
+                      <div className="rbac-panel-card">
+                        <h3>
+                          {isAr
+                            ? 'إدارة فريق العمل الفرعي للمنشأة (الاسم، التولد، التخصص، الهاتف)'
+                            : 'Sub-Team Staff Roster (Name, Birth Date, Specialty, Phone)'}
+                        </h3>
+                        <form className="rbac-staff-form" onSubmit={handleAddStaffMember}>
+                          <input
+                            type="text"
+                            required
+                            placeholder={isAr ? 'اسم الموظف / الخياط' : 'Staff Full Name'}
+                            value={staffName}
+                            onChange={(e) => setStaffName(e.target.value)}
+                          />
+                          <input
+                            type="date"
+                            title={isAr ? 'تاريخ التولد' : 'Birth Date'}
+                            value={staffBirthDate}
+                            onChange={(e) => setStaffBirthDate(e.target.value)}
+                          />
+                          <input
+                            type="text"
+                            required
+                            placeholder={isAr ? 'التخصص (قص، درزة، كوي...)' : 'Specialty'}
+                            value={staffSpecialty}
+                            onChange={(e) => setStaffSpecialty(e.target.value)}
+                          />
+                          <input
+                            type="tel"
+                            required
+                            placeholder={isAr ? 'الهاتف' : 'Phone'}
+                            value={staffPhone}
+                            onChange={(e) => setStaffPhone(e.target.value)}
+                            dir="ltr"
+                          />
+                          <button type="submit" className="btn btn-gold-outline" disabled={isBusy}>
+                            {isAr ? '+ إضافة للفريق' : '+ Add Staff'}
+                          </button>
+                        </form>
+
+                        {staffList.length === 0 ? (
+                          <p className="section-sub" style={{ marginTop: 10 }}>
+                            {isAr
+                              ? 'لم يتم تسجيل أفراد طاقم بعد لهذه المنشأة.'
+                              : 'No team staff added yet.'}
+                          </p>
+                        ) : (
+                          <div className="rbac-staff-table-wrap">
+                            <table className="erp-table">
+                              <thead>
+                                <tr>
+                                  <th>{isAr ? 'الاسم' : 'Name'}</th>
+                                  <th>{isAr ? 'تاريخ التولد' : 'Birth Date'}</th>
+                                  <th>{isAr ? 'التخصص' : 'Specialty'}</th>
+                                  <th>{isAr ? 'الهاتف' : 'Phone'}</th>
+                                  <th></th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {staffList.map((member) => (
+                                  <tr key={member.id}>
+                                    <td>{member.fullName}</td>
+                                    <td dir="ltr">{member.birthDate || '—'}</td>
+                                    <td>{member.specialty}</td>
+                                    <td dir="ltr">{member.phone}</td>
+                                    <td>
+                                      <button
+                                        type="button"
+                                        className="remove-item-btn"
+                                        onClick={() => handleDeleteStaff(member.id)}
+                                      >
+                                        {isAr ? 'حذف' : 'Remove'}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ENVIRONMENT 3: DESIGNER / ARTISAN */}
+                  {(effectiveRole === 'designer' || effectiveRole === 'artisan') && (
+                    <div className="rbac-panel-stack">
+                      <div className="rbac-panel-card">
+                        <div className="rbac-panel-head">
+                          <div>
+                            <h3>
+                              {effectiveRole === 'designer'
+                                ? isAr
+                                  ? 'ملف المصمم الإبداعي المعتمد'
+                                  : 'Atelier Designer Verified Portfolio'
+                                : isAr
+                                  ? 'ملف الحرفي والخبير المعتمد'
+                                  : 'Master Artisan Verified Profile'}
+                            </h3>
+                            <p>
+                              {myProfile?.verificationStatus === 'verified'
+                                ? isAr
+                                  ? 'حسابكِ موثق ويظهر بشارة التوثيق (Verified ✓) في منظومة لافندر.'
+                                  : 'Your profile carries the Verified ✓ seal on Lavender Fields.'
+                                : isAr
+                                  ? 'ملفكِ قيد المراجعة ليحصل على شارة التوثيق الرسمية.'
+                                  : 'Your portfolio is awaiting official Super-Admin verification.'}
+                            </p>
+                          </div>
+                          <span
+                            className={
+                              myProfile?.verificationStatus === 'verified'
+                                ? 'community-verified-badge'
+                                : 'rbac-badge-pending'
+                            }
+                          >
+                            {myProfile?.verificationStatus === 'verified'
+                              ? 'Verified ✓'
+                              : isAr
+                                ? 'قيد المراجعة'
+                                : 'Pending'}
+                          </span>
+                        </div>
+
+                        <div className="rbac-form-grid" style={{ marginTop: 14 }}>
+                          <div className="rbac-field">
+                            <label htmlFor="designer-portfolio-url">
+                              {isAr
+                                ? 'رابط الشهادة المهنية أو معرض الأعمال (Portfolio / Certificate URL)'
+                                : 'Certificate / Portfolio Link'}
+                            </label>
+                            <input
+                              id="designer-portfolio-url"
+                              type="url"
+                              value={wsPortfolio}
+                              onChange={(e) => setWsPortfolio(e.target.value)}
+                              placeholder="https://behance.net/..."
+                              dir="ltr"
+                            />
+                          </div>
+                          <div className="rbac-field">
+                            <label htmlFor="designer-craft-note">
+                              {isAr ? 'ملاحظات الأسلوب والباترون' : 'Signature Craft Notes'}
+                            </label>
+                            <input
+                              id="designer-craft-note"
+                              type="text"
+                              value={wsNotes}
+                              onChange={(e) => setWsNotes(e.target.value)}
+                              placeholder={
+                                isAr
+                                  ? 'مثال: تصميم معاطف الكشمير والجوخ والفساتين الكلاسيكية'
+                                  : 'e.g. Tailored wool coats and couture embroidery'
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div className="rbac-empty-actions" style={{ marginTop: 14 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={isBusy}
+                            onClick={handleSavePartnerWorkspace}
+                          >
+                            {isAr ? 'تحديث الملف والشهادة' : 'Save Portfolio & Notes'}
+                          </button>
+                          <a
+                            href="#designers-atelier"
+                            className="btn btn-gold-outline"
+                            onClick={onClose}
+                          >
+                            {isAr
+                              ? 'معرض المصممين في الدار'
+                              : 'View Lavender Atelier Showcase'}
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ENVIRONMENT 4: SHIPPING PARTNER (GOVERNORATE RATES + SHIPMENT TRACKING) */}
+                  {effectiveRole === 'shipping_partner' && (
+                    <div className="rbac-panel-stack">
+                      <div className="rbac-panel-card">
+                        <h3>
+                          {isAr
+                            ? 'تعرفة التوصيل الديناميكية لكل محافظة سورية (تُطبق فوراً في سلة التسوق)'
+                            : 'Dynamic Delivery Pricing per Syrian Governorate (Live Cart Sync)'}
+                        </h3>
+                        <p>
+                          {isAr
+                            ? 'أي تعديل على سعر التوصيل لأي محافظة يُحفظ في قاعدة البيانات وينعكس مباشرة عند اختيار الزبونة للمحافظة في حقيبة التسوق.'
+                            : 'Saving any governorate fee immediately updates shipping calculation inside the shopping bag.'}
+                        </p>
+
+                        <div className="rbac-rates-grid">
+                          {shippingRates.map((rate) => (
+                            <div key={rate.id} className="rbac-rate-row">
+                              <div className="rbac-rate-gov">
+                                <strong>
+                                  {isAr
+                                    ? rate.governorateNameAr
+                                    : rate.governorateNameEn}
+                                </strong>
+                                <span>{rate.estimatedDays || '1 - 3 Days'}</span>
+                              </div>
+                              <div className="rbac-rate-input-group">
+                                <span className="tabular-nums">$</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={0.5}
+                                  value={rateDrafts[rate.id] ?? String(rate.feeUsd)}
+                                  onChange={(e) =>
+                                    setRateDrafts((prev) => ({
+                                      ...prev,
+                                      [rate.id]: e.target.value,
+                                    }))
+                                  }
+                                  aria-label={rate.governorateNameEn}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-gold-outline"
+                                  disabled={isBusy}
+                                  onClick={() => handleSaveGovRate(rate)}
+                                >
+                                  {isAr ? 'حفظ' : 'Save'}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="rbac-panel-card">
+                        <h3>
+                          {isAr
+                            ? 'تتبع وتحديث حالة الشحنات (قيد التحضير ← في الطريق ← تم التسليم)'
+                            : 'Shipment Fulfillment Pipeline (Preparing → In Transit → Delivered)'}
+                        </h3>
+                        {ordersList.length === 0 ? (
+                          <p className="section-sub" style={{ marginTop: 10 }}>
+                            {isAr
+                              ? 'لا توجد شحنات متاحة للتتبع حالياً أو بانتظار المزامنة.'
+                              : 'No active customer orders found in the fulfillment queue.'}
+                          </p>
+                        ) : (
+                          <div className="rbac-queue-list" style={{ marginTop: 10 }}>
+                            {ordersList.map((ord) => {
+                              const stInfo =
+                                SHIPMENT_STATUS_LABELS[ord.status] ??
+                                SHIPMENT_STATUS_LABELS.submitted;
+                              return (
+                                <div key={ord.id} className="rbac-queue-row">
+                                  <div className="rbac-queue-info">
+                                    <div className="rbac-queue-top">
+                                      <strong dir="ltr">{ord.orderNumber}</strong>
+                                      <span className="community-verified-badge">
+                                        {isAr ? stInfo.ar : stInfo.en}
+                                      </span>
+                                    </div>
+                                    <div className="rbac-queue-meta">
+                                      <span>
+                                        {ord.governorateName ||
+                                          getGovernorateLabel(
+                                            ord.governorateId || 'latakia',
+                                            lang
+                                          )}
+                                      </span>
+                                      <span>
+                                        · {ord.itemCount}{' '}
+                                        {isAr ? 'قطع' : 'pcs'}
+                                      </span>
+                                      <span>· ${ord.finalTotal.toFixed(2)}</span>
+                                    </div>
+                                  </div>
+                                  <div className="rbac-queue-actions">
+                                    <button
+                                      type="button"
+                                      className={`nav-cut-btn${ord.status === 'preparing' ? ' is-selected' : ''}`}
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleUpdateOrderStatus(ord.id, 'preparing')
+                                      }
+                                    >
+                                      {isAr ? 'قيد التحضير' : 'Preparing'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={`nav-cut-btn${ord.status === 'in_transit' ? ' is-selected' : ''}`}
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleUpdateOrderStatus(ord.id, 'in_transit')
+                                      }
+                                    >
+                                      {isAr ? 'في الطريق' : 'In Transit'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={`nav-cut-btn${ord.status === 'delivered' ? ' is-selected' : ''}`}
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleUpdateOrderStatus(ord.id, 'delivered')
+                                      }
+                                    >
+                                      {isAr ? 'تم التسليم' : 'Delivered'}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SHARED COLLABORATION: GOOGLE MEET ROOMS (ADMIN & ALL PARTNERS) */}
+                  <div className="rbac-panel-stack" style={{ marginTop: 18 }}>
+                    <div className="rbac-panel-card meet-room-card">
+                      <div className="rbac-panel-head">
+                        <div>
+                          <h3>
+                            {isAr
+                              ? 'غرف الاجتماعات المباشرة (Google Meet Integration)'
+                              : 'Live Consultation & Google Meet Rooms'}
+                          </h3>
+                          <p>
+                            {isAr
+                              ? 'جدولة اجتماعات مباشرة مع المشاغل والمصممين والانضمام بنقرة واحدة.'
+                              : 'Schedule live video consultations and join directly from your partner desk.'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-gold-outline"
+                          onClick={() => setShowMeetForm((prev) => !prev)}
+                        >
+                          {showMeetForm
+                            ? isAr
+                              ? 'إغلاق النموذج'
+                              : 'Close Form'
+                            : isAr
+                              ? '+ جدولة اجتماع / استشارة مباشرة'
+                              : '+ Schedule Live Meeting'}
+                        </button>
+                      </div>
+
+                      {showMeetForm && (
+                        <form className="meet-schedule-form" onSubmit={handleScheduleMeetingSubmit}>
+                          <div className="rbac-form-grid">
+                            <div className="rbac-field">
+                              <label htmlFor="meet-title-input">
+                                {isAr ? 'عنوان الاجتماع / الاستشارة *' : 'Meeting Title *'}
+                              </label>
+                              <input
+                                id="meet-title-input"
+                                type="text"
+                                required
+                                value={meetTitle}
+                                onChange={(e) => setMeetTitle(e.target.value)}
+                                placeholder={
+                                  isAr
+                                    ? 'مثال: مراجعة باترون المعطف الشتوي'
+                                    : 'e.g. Winter Coat Pattern Review'
+                                }
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="meet-time-input">
+                                {isAr ? 'الوقت والتاريخ *' : 'Scheduled Date & Time *'}
+                              </label>
+                              <input
+                                id="meet-time-input"
+                                type="text"
+                                required
+                                value={meetScheduledAt}
+                                onChange={(e) => setMeetScheduledAt(e.target.value)}
+                                placeholder="2026-12-12 18:00"
+                                dir="ltr"
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="meet-url-input">
+                                {isAr ? 'رابط Google Meet *' : 'Google Meet Link *'}
+                              </label>
+                              <div className="meet-url-row">
+                                <input
+                                  id="meet-url-input"
+                                  type="text"
+                                  required
+                                  value={meetUrl}
+                                  onChange={(e) => setMeetUrl(e.target.value)}
+                                  placeholder="https://meet.google.com/xxx-yyyy-zzz"
+                                  dir="ltr"
+                                />
+                                <a
+                                  href="https://meet.google.com/new"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="btn btn-secondary meet-create-link"
+                                >
+                                  {isAr ? 'إنشاء رابط Meet' : 'New Meet'}
+                                </a>
+                              </div>
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="meet-target-select">
+                                {isAr ? 'الشريك / القسم المستهدف' : 'Target Partner / Role'}
+                              </label>
+                              <select
+                                id="meet-target-select"
+                                value={meetTarget}
+                                onChange={(e) => setMeetTarget(e.target.value)}
+                              >
+                                <option value="all">
+                                  {isAr ? 'جميع الشركاء والإدارة' : 'All Partners & Admin'}
+                                </option>
+                                {PUBLIC_PARTNER_ROLES.map((rKey) => (
+                                  <option key={rKey} value={`role:${rKey}`}>
+                                    {isAr
+                                      ? ROLE_METADATA[rKey].labelAr
+                                      : ROLE_METADATA[rKey].labelEn}
+                                  </option>
+                                ))}
+                                {combinedAdminQueue
+                                  .filter((u) => u.verificationStatus === 'verified')
+                                  .map((u) => (
+                                    <option key={u.uid} value={u.uid}>
+                                      {u.facilityName ? `${u.facilityName} (${u.fullName})` : u.fullName}
+                                    </option>
+                                  ))}
+                              </select>
+                            </div>
+                          </div>
+                          <div className="rbac-field" style={{ marginTop: 10 }}>
+                            <label htmlFor="meet-notes-input">
+                              {isAr ? 'جدول الأعمال (اختياري)' : 'Agenda Notes (Optional)'}
+                            </label>
+                            <input
+                              id="meet-notes-input"
+                              type="text"
+                              value={meetNotes}
+                              onChange={(e) => setMeetNotes(e.target.value)}
+                              placeholder={
+                                isAr
+                                  ? 'نقاط النقاش أو أرقام الموديلات'
+                                  : 'Discussion items or SKU codes'
+                              }
+                            />
+                          </div>
+                          <div style={{ marginTop: 12 }}>
+                            <button type="submit" className="btn btn-primary" disabled={isBusy}>
+                              {isAr ? 'حفظ وإرسال الدعوة ✓' : 'Save & Publish Meeting ✓'}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {visibleMeetings.length === 0 ? (
+                        <p className="section-sub" style={{ marginTop: 10 }}>
+                          {isAr
+                            ? 'لا توجد اجتماعات مجدولة حالياً لقسمك.'
+                            : 'No upcoming Google Meet sessions scheduled right now.'}
+                        </p>
+                      ) : (
+                        <div className="meet-sessions-list">
+                          {visibleMeetings.map((meet) => (
+                            <div key={meet.id} className="meet-session-row">
+                              <div className="meet-session-info">
+                                <strong>{meet.title}</strong>
+                                <div className="meet-session-meta tabular-nums">
+                                  <span>{meet.scheduledAt}</span>
+                                  {meet.targetRole && meet.targetRole !== 'all' && (
+                                    <span>
+                                      ·{' '}
+                                      {isAr
+                                        ? ROLE_METADATA[meet.targetRole]?.shortAr
+                                        : ROLE_METADATA[meet.targetRole]?.shortEn}
+                                    </span>
+                                  )}
+                                  {meet.notes && <span>· {meet.notes}</span>}
+                                </div>
+                              </div>
+                              <div className="meet-session-actions">
+                                <a
+                                  href={meet.meetUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="btn btn-primary meet-join-btn"
+                                >
+                                  {isAr ? 'انضم للاجتماع الآن ↗' : 'Join Meeting Now ↗'}
+                                </a>
+                                {(isBootstrapSuperAdmin ||
+                                  meet.createdBy === (fbUser?.uid ?? myProfile?.uid)) && (
+                                  <button
+                                    type="button"
+                                    className="remove-item-btn"
+                                    onClick={() => onDeleteMeeting(meet.id)}
+                                  >
+                                    {isAr ? 'حذف' : 'Delete'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* INSTANT FABRIC SUPPLY REQUESTS & BOARD (FABRIC MERCHANT, WORKSHOP, ADMIN) */}
+                    {(effectiveRole === 'fabric_merchant' ||
+                      effectiveRole === 'workshop_manager' ||
+                      effectiveRole === 'super_admin') && (
+                      <div className="rbac-panel-card fabric-supply-board-card">
+                        <div className="rbac-panel-head">
+                          <div>
+                            <h3>
+                              {isAr
+                                ? 'منصة التوريد الفوري للأقمشة والرولات'
+                                : 'Instant Fabric Supply Requests & Live Inventory Board'}
+                            </h3>
+                            <p>
+                              {isAr
+                                ? 'يعرض تجار الأقمشة الرولات والأسعار المتوفرة فوراً لتتمكن المشاغل والإدارة من حجزها للقص.'
+                                : 'Fabric merchants broadcast real-time rolls, yardage, and USD prices for instant workshop booking.'}
+                            </p>
+                          </div>
+                          {(effectiveRole === 'fabric_merchant' ||
+                            effectiveRole === 'super_admin') && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() => setShowOfferForm((prev) => !prev)}
+                            >
+                              {showOfferForm
+                                ? isAr
+                                  ? 'إغلاق'
+                                  : 'Close'
+                                : isAr
+                                  ? 'طلب تزويد فوري +'
+                                  : 'Instant Supply Offer +'}
+                            </button>
+                          )}
+                        </div>
+
+                        {showOfferForm && (
+                          <form className="meet-schedule-form" onSubmit={handlePublishFabricOffer}>
+                            <div className="rbac-form-grid">
+                              <div className="rbac-field">
+                                <label htmlFor="offer-fabric-type">
+                                  {isAr ? 'نوع القماش والمواصفة *' : 'Fabric Type & Spec *'}
+                                </label>
+                                <input
+                                  id="offer-fabric-type"
+                                  type="text"
+                                  required
+                                  value={offerFabricType}
+                                  onChange={(e) => setOfferFabricType(e.target.value)}
+                                  placeholder={
+                                    isAr
+                                      ? 'جوخ كشميري / مخمل حريري / دنيم 12.5 أونصة'
+                                      : 'Cashmere Wool / Silk Velvet / Denim'
+                                  }
+                                />
+                              </div>
+                              <div className="rbac-field">
+                                <label htmlFor="offer-colors">
+                                  {isAr ? 'الألوان المتوفرة' : 'Available Colors'}
+                                </label>
+                                <input
+                                  id="offer-colors"
+                                  type="text"
+                                  value={offerColors}
+                                  onChange={(e) => setOfferColors(e.target.value)}
+                                  placeholder={isAr ? 'كحلي، خمري، بيج، لافندر' : 'Navy, Burgundy, Beige'}
+                                />
+                              </div>
+                              <div className="rbac-field">
+                                <label htmlFor="offer-rolls">
+                                  {isAr ? 'عدد الرولات' : 'Rolls Count'}
+                                </label>
+                                <input
+                                  id="offer-rolls"
+                                  type="number"
+                                  min={0}
+                                  value={offerRolls}
+                                  onChange={(e) => setOfferRolls(e.target.value)}
+                                />
+                              </div>
+                              <div className="rbac-field">
+                                <label htmlFor="offer-meters">
+                                  {isAr ? 'إجمالي الأمتار المتوفرة' : 'Available Meters'}
+                                </label>
+                                <input
+                                  id="offer-meters"
+                                  type="number"
+                                  min={0}
+                                  value={offerMeters}
+                                  onChange={(e) => setOfferMeters(e.target.value)}
+                                />
+                              </div>
+                              <div className="rbac-field">
+                                <label htmlFor="offer-price">
+                                  {isAr ? 'سعر المتر ($ USD)' : 'Price per Meter ($ USD)'}
+                                </label>
+                                <input
+                                  id="offer-price"
+                                  type="number"
+                                  step={0.1}
+                                  min={0}
+                                  value={offerPriceUsd}
+                                  onChange={(e) => setOfferPriceUsd(e.target.value)}
+                                />
+                              </div>
+                              <div className="rbac-field">
+                                <label htmlFor="offer-notes">
+                                  {isAr ? 'ملاحظات الشحن والتسليم' : 'Delivery / Lead-Time Notes'}
+                                </label>
+                                <input
+                                  id="offer-notes"
+                                  type="text"
+                                  value={offerNotes}
+                                  onChange={(e) => setOfferNotes(e.target.value)}
+                                  placeholder={isAr ? 'تسليم فوري خلال 24 ساعة' : 'Ready in 24 hours'}
+                                />
+                              </div>
+                            </div>
+                            <div style={{ marginTop: 12 }}>
+                              <button type="submit" className="btn btn-primary" disabled={isBusy}>
+                                {isAr ? 'نشر عرض التزويد الفوري ✓' : 'Publish Supply Offer ✓'}
+                              </button>
+                            </div>
+                          </form>
+                        )}
+
+                        <div className="fabric-offers-grid">
+                          {fabricOffers.map((offer) => (
+                            <div key={offer.id} className="fabric-offer-item">
+                              <div className="fabric-offer-top">
+                                <strong>{offer.fabricType}</strong>
+                                <span
+                                  className={`offer-status-label status-${offer.status}`}
+                                >
+                                  {offer.status === 'available'
+                                    ? isAr
+                                      ? 'متاح للتوريد'
+                                      : 'Available'
+                                    : offer.status === 'reserved'
+                                      ? isAr
+                                        ? 'محجوز للمشغل'
+                                        : 'Reserved'
+                                      : isAr
+                                        ? 'تم التسليم ✓'
+                                        : 'Fulfilled ✓'}
+                                </span>
+                              </div>
+                              <div className="fabric-offer-merchant">
+                                <span>{offer.merchantName}</span>
+                                <span>· {getGovernorateLabel(offer.governorate, lang)}</span>
+                              </div>
+                              {offer.colorSummary && (
+                                <p className="fabric-offer-colors">{offer.colorSummary}</p>
+                              )}
+                              <div className="fabric-offer-metrics tabular-nums">
+                                <span>
+                                  {offer.rollsCount} {isAr ? 'رول' : 'rolls'}
+                                </span>
+                                <span>·</span>
+                                <span>
+                                  {offer.availableMeters} {isAr ? 'متر' : 'm'}
+                                </span>
+                                <span>·</span>
+                                <strong>${offer.pricePerMeterUsd.toFixed(2)} / m</strong>
+                              </div>
+                              {offer.notes && <p className="fabric-offer-notes">{offer.notes}</p>}
+
+                              <div className="fabric-offer-actions">
+                                {offer.status === 'available' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-gold-outline"
+                                    disabled={isBusy}
+                                    onClick={() => onUpdateFabricOfferStatus(offer.id, 'reserved')}
+                                  >
+                                    {isAr ? 'حجز الكمية للمشغل' : 'Reserve Lot'}
+                                  </button>
+                                )}
+                                {offer.status === 'reserved' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    disabled={isBusy}
+                                    onClick={() => onUpdateFabricOfferStatus(offer.id, 'fulfilled')}
+                                  >
+                                    {isAr ? 'تأكيد الاستلام ✓' : 'Mark Fulfilled ✓'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* LIGHTWEIGHT 50-MESSAGE CAPPED CHAT (ADMIN & WORKSHOPS / ARTISANS / PARTNERS) */}
+                    <div className="rbac-panel-card lightweight-chat-card">
+                      <div className="rbac-panel-head">
+                        <div>
+                          <h3>
+                            {isAr
+                              ? 'الشات الخفيف لتنسيق الإنتاج والورشة'
+                              : 'Lightweight Production & Supply Chat'}
+                          </h3>
+                          <p>
+                            {isAr
+                              ? 'قناة محادثة سريعة ومباشرة بين الإدارة والمشاغل والحرفيين — تحفظ آخر 50 رسالة تلقائياً لتخفيف استهلاك القاعدة.'
+                              : 'Fast direct thread between Admin, Workshops & Artisans — auto-capped at the latest 50 messages.'}
+                          </p>
+                        </div>
+                        <span className="chat-cap-counter tabular-nums">
+                          {chatMessages.length} / {SUPPLY_CHAT_MAX_MESSAGES}
+                        </span>
+                      </div>
+
+                      <div className="lightweight-chat-feed" ref={chatScrollRef}>
+                        {chatMessages.length === 0 ? (
+                          <p className="section-sub">
+                            {isAr ? 'ابدأ المحادثة الآن...' : 'Start the coordination thread...'}
+                          </p>
+                        ) : (
+                          chatMessages.map((msg) => {
+                            const isSelf =
+                              msg.senderRole === effectiveRole ||
+                              (fbUser?.uid && msg.senderUid === fbUser.uid);
+                            const roleMeta =
+                              ROLE_METADATA[msg.senderRole as UserRole] ??
+                              ROLE_METADATA.workshop_manager;
+                            return (
+                              <div
+                                key={msg.id}
+                                className={`chat-bubble-row${isSelf ? ' is-self' : ''}`}
+                              >
+                                <div className="chat-bubble-meta">
+                                  <strong>{msg.senderName}</strong>
+                                  <span>{isAr ? roleMeta.shortAr : roleMeta.shortEn}</span>
+                                  <span className="tabular-nums">
+                                    {new Date(msg.createdAtMs || Date.now()).toLocaleTimeString(
+                                      isAr ? 'ar-SY' : 'en-US',
+                                      { hour: '2-digit', minute: '2-digit' }
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="chat-bubble-text">{msg.messageText}</div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      <form className="lightweight-chat-composer" onSubmit={handleSendChat}>
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={chatInput}
+                          onChange={(e) => setChatInput(e.target.value)}
+                          placeholder={
+                            isAr
+                              ? 'اكتب رسالة سريعة للمشغل أو الإدارة (بحد أقصى 500 حرف)...'
+                              : 'Type a quick coordination update (max 500 chars)...'
+                          }
+                        />
+                        <button type="submit" className="btn btn-primary">
+                          {isAr ? 'إرسال' : 'Send'}
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

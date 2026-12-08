@@ -36,8 +36,33 @@ service cloud.firestore {
           request.auth.token.email is string &&
           request.auth.token.email.lower() == 'a.r.r.orroro@gmail.com' &&
           request.auth.token.email_verified == true
+        ) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin' &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified'
         )
       );
+    }
+
+    function isVerifiedShippingPartner() {
+      return isSignedIn() && isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'shipping_partner' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified';
+    }
+
+    function isVerifiedPartner() {
+      return isSignedIn() && isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified';
+    }
+
+    function isVerifiedRole(allowedRoles) {
+      return isSignedIn() && isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in allowedRoles;
     }
 
     function isValidSpecsMap(m) {
@@ -152,14 +177,16 @@ service cloud.firestore {
           'whatsappSummary', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'orderNumber', 'userId', 'customerEmail', 'status', 'itemCount',
-          'subtotal', 'discountAmount', 'shippingCost', 'finalTotal',
+          'orderNumber', 'userId', 'customerEmail', 'status', 'governorateId', 'governorateName',
+          'itemCount', 'subtotal', 'discountAmount', 'shippingCost', 'finalTotal',
           'whatsappSummary', 'createdAt', 'updatedAt'
         ]) &&
         data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40 && data.orderNumber.matches('^[a-zA-Z0-9_\\-]+$') &&
         isValidId(data.userId) &&
         data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 160 &&
-        data.status in ['submitted', 'confirmed', 'fulfilled', 'cancelled'] &&
+        data.status in ['submitted', 'confirmed', 'preparing', 'in_transit', 'delivered', 'fulfilled', 'cancelled'] &&
+        (!('governorateId' in data) || (data.governorateId is string && data.governorateId.size() <= 48)) &&
+        (!('governorateName' in data) || (data.governorateName is string && data.governorateName.size() <= 80)) &&
         data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 100 &&
         data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000 &&
         data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 500000 &&
@@ -252,6 +279,222 @@ service cloud.firestore {
         isValidId(data.updatedBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityUser(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'fullName', 'phone', 'role', 'verificationStatus',
+          'governorate', 'lat', 'lng', 'specialty', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'fullName', 'facilityName', 'birthDate', 'phone',
+          'role', 'verificationStatus', 'governorate', 'district', 'lat', 'lng',
+          'specialty', 'fabricFocus', 'portfolioUrl', 'capacityUnitsPerMonth',
+          'availableStockUnits', 'capacityNotes', 'verifiedBy', 'verifiedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 160 &&
+        (!('facilityName' in data) || (data.facilityName is string && data.facilityName.size() <= 160)) &&
+        (!('birthDate' in data) || (data.birthDate is string && data.birthDate.size() <= 32)) &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 40 &&
+        data.role in ['super_admin', 'workshop_manager', 'fabric_merchant', 'designer', 'artisan', 'shipping_partner'] &&
+        data.verificationStatus in ['pending', 'verified', 'rejected'] &&
+        data.governorate is string && data.governorate.size() >= 2 && data.governorate.size() <= 64 &&
+        (!('district' in data) || (data.district is string && data.district.size() <= 120)) &&
+        data.lat is number && data.lat >= 31 && data.lat <= 38 &&
+        data.lng is number && data.lng >= 35 && data.lng <= 43 &&
+        data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 160 &&
+        (!('fabricFocus' in data) || (data.fabricFocus is string && data.fabricFocus.size() <= 160)) &&
+        (!('portfolioUrl' in data) || (data.portfolioUrl is string && data.portfolioUrl.size() <= 500)) &&
+        (!('capacityUnitsPerMonth' in data) || (data.capacityUnitsPerMonth is number && data.capacityUnitsPerMonth >= 0 && data.capacityUnitsPerMonth <= 1000000)) &&
+        (!('availableStockUnits' in data) || (data.availableStockUnits is number && data.availableStockUnits >= 0 && data.availableStockUnits <= 1000000)) &&
+        (!('capacityNotes' in data) || (data.capacityNotes is string && data.capacityNotes.size() <= 400)) &&
+        (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 128)) &&
+        (!('verifiedAt' in data) || data.verifiedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'fullName', 'specialty', 'phone', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'fullName', 'birthDate', 'specialty', 'phone', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 160 &&
+        (!('birthDate' in data) || (data.birthDate is string && data.birthDate.size() <= 32)) &&
+        data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 160 &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicDirectoryEntry(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'displayName', 'role', 'isVerified', 'governorate',
+          'lat', 'lng', 'specialty', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'displayName', 'arabicDisplayName', 'role', 'isVerified',
+          'governorate', 'district', 'lat', 'lng', 'specialty', 'fabricFocus',
+          'portfolioUrl', 'capacityUnitsPerMonth', 'availableStockUnits',
+          'capacityNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 160 &&
+        (!('arabicDisplayName' in data) || (data.arabicDisplayName is string && data.arabicDisplayName.size() <= 160)) &&
+        data.role in ['workshop_manager', 'fabric_merchant', 'designer', 'artisan', 'shipping_partner'] &&
+        data.isVerified is bool &&
+        data.governorate is string && data.governorate.size() >= 2 && data.governorate.size() <= 64 &&
+        (!('district' in data) || (data.district is string && data.district.size() <= 120)) &&
+        data.lat is number && data.lat >= 31 && data.lat <= 38 &&
+        data.lng is number && data.lng >= 35 && data.lng <= 43 &&
+        data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 160 &&
+        (!('fabricFocus' in data) || (data.fabricFocus is string && data.fabricFocus.size() <= 160)) &&
+        (!('portfolioUrl' in data) || (data.portfolioUrl is string && data.portfolioUrl.size() <= 500)) &&
+        (!('capacityUnitsPerMonth' in data) || (data.capacityUnitsPerMonth is number && data.capacityUnitsPerMonth >= 0 && data.capacityUnitsPerMonth <= 1000000)) &&
+        (!('availableStockUnits' in data) || (data.availableStockUnits is number && data.availableStockUnits >= 0 && data.availableStockUnits <= 1000000)) &&
+        (!('capacityNotes' in data) || (data.capacityNotes is string && data.capacityNotes.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShippingRate(data) {
+      return data.keys().hasAll(['id', 'governorateNameAr', 'governorateNameEn', 'feeUsd', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'governorateNameAr', 'governorateNameEn', 'feeUsd', 'estimatedDays', 'carrierName', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.governorateNameAr is string && data.governorateNameAr.size() >= 2 && data.governorateNameAr.size() <= 64 &&
+        data.governorateNameEn is string && data.governorateNameEn.size() >= 2 && data.governorateNameEn.size() <= 64 &&
+        data.feeUsd is number && data.feeUsd >= 0 && data.feeUsd <= 500 &&
+        (!('estimatedDays' in data) || (data.estimatedDays is string && data.estimatedDays.size() <= 40)) &&
+        (!('carrierName' in data) || (data.carrierName is string && data.carrierName.size() <= 120)) &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChallengeSubmission(data) {
+      return data.keys().hasAll([
+          'id', 'cycleMonth', 'designerUid', 'designerName', 'titleAr', 'titleEn',
+          'conceptAr', 'conceptEn', 'fabricSpec', 'votesCount', 'isApproved',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'cycleMonth', 'designerUid', 'designerName', 'titleAr', 'titleEn',
+          'conceptAr', 'conceptEn', 'fabricSpec', 'sketchUrl', 'votesCount', 'isApproved',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.cycleMonth is string && data.cycleMonth.size() >= 4 && data.cycleMonth.size() <= 32 &&
+        isValidId(data.designerUid) &&
+        data.designerName is string && data.designerName.size() >= 2 && data.designerName.size() <= 160 &&
+        data.titleAr is string && data.titleAr.size() >= 2 && data.titleAr.size() <= 160 &&
+        data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 160 &&
+        data.conceptAr is string && data.conceptAr.size() >= 2 && data.conceptAr.size() <= 600 &&
+        data.conceptEn is string && data.conceptEn.size() >= 2 && data.conceptEn.size() <= 600 &&
+        data.fabricSpec is string && data.fabricSpec.size() >= 2 && data.fabricSpec.size() <= 160 &&
+        (!('sketchUrl' in data) || (data.sketchUrl is string && data.sketchUrl.size() <= 500)) &&
+        data.votesCount is number && data.votesCount >= 0 && data.votesCount <= 1000000 &&
+        data.isApproved is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChallengeVote(data) {
+      return data.keys().hasAll(['voterUid', 'submissionId', 'createdAt']) &&
+        data.keys().hasOnly(['voterUid', 'submissionId', 'createdAt']) &&
+        isValidId(data.voterUid) &&
+        isValidId(data.submissionId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWorkshopRating(data) {
+      return data.keys().hasAll([
+          'id', 'workshopNameAr', 'workshopNameEn', 'governorate',
+          'avgCompletionDays', 'onTimeRatePct', 'completedBatches', 'speedScore',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workshopNameAr', 'workshopNameEn', 'governorate',
+          'avgCompletionDays', 'onTimeRatePct', 'completedBatches', 'speedScore',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.workshopNameAr is string && data.workshopNameAr.size() >= 2 && data.workshopNameAr.size() <= 160 &&
+        data.workshopNameEn is string && data.workshopNameEn.size() >= 2 && data.workshopNameEn.size() <= 160 &&
+        data.governorate is string && data.governorate.size() >= 2 && data.governorate.size() <= 64 &&
+        data.avgCompletionDays is number && data.avgCompletionDays >= 1 && data.avgCompletionDays <= 60 &&
+        data.onTimeRatePct is number && data.onTimeRatePct >= 0 && data.onTimeRatePct <= 100 &&
+        data.completedBatches is number && data.completedBatches >= 0 && data.completedBatches <= 10000 &&
+        data.speedScore is number && data.speedScore >= 0 && data.speedScore <= 100 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveMeeting(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'scheduledAt', 'meetUrl', 'targetUid',
+          'isActive', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'scheduledAt', 'meetUrl', 'targetUid', 'targetRole',
+          'notes', 'isActive', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.scheduledAt is string && data.scheduledAt.size() >= 4 && data.scheduledAt.size() <= 64 &&
+        data.meetUrl is string && data.meetUrl.size() >= 8 && data.meetUrl.size() <= 300 &&
+        data.meetUrl.matches('^https://meet\\.google\\.com/.*$') &&
+        data.targetUid is string && data.targetUid.size() >= 1 && data.targetUid.size() <= 128 &&
+        (!('targetRole' in data) || (data.targetRole is string && data.targetRole.size() <= 40)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFabricOffer(data) {
+      return data.keys().hasAll([
+          'id', 'merchantUid', 'merchantName', 'governorate', 'fabricType',
+          'availableMeters', 'rollsCount', 'pricePerMeterUsd', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'merchantUid', 'merchantName', 'governorate', 'fabricType',
+          'colorSummary', 'availableMeters', 'rollsCount', 'pricePerMeterUsd',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.merchantUid) &&
+        data.merchantName is string && data.merchantName.size() >= 2 && data.merchantName.size() <= 160 &&
+        data.governorate is string && data.governorate.size() >= 2 && data.governorate.size() <= 64 &&
+        data.fabricType is string && data.fabricType.size() >= 2 && data.fabricType.size() <= 120 &&
+        (!('colorSummary' in data) || (data.colorSummary is string && data.colorSummary.size() <= 160)) &&
+        data.availableMeters is number && data.availableMeters >= 0 && data.availableMeters <= 1000000 &&
+        data.rollsCount is number && data.rollsCount >= 0 && data.rollsCount <= 50000 &&
+        data.pricePerMeterUsd is number && data.pricePerMeterUsd >= 0 && data.pricePerMeterUsd <= 1000 &&
+        data.status in ['available', 'reserved', 'fulfilled'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'senderUid', 'senderName', 'senderRole', 'messageText', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'channelId', 'senderUid', 'senderName', 'senderRole', 'messageText', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.channelId is string && data.channelId.size() >= 2 && data.channelId.size() <= 64 &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 160 &&
+        data.senderRole is string && data.senderRole.size() >= 2 && data.senderRole.size() <= 40 &&
+        data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 500 &&
+        data.createdAt is timestamp;
     }
 
     // =====================================================================
@@ -385,33 +628,163 @@ service cloud.firestore {
         ]);
     }
 
-    // Owner-isolated user wishlists
-    match /users/{userId}/wishlists/{wishlistId} {
-      allow get: if isSignedIn() && isValidId(userId) && isValidId(wishlistId) && request.auth.uid == userId;
-      allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(wishlistId) &&
+    // RBAC Users & Partner Profiles (Strict PII Isolation + Zero Self-Escalation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
         request.auth.uid == userId &&
-        isValidWishlist(incoming()) &&
-        incoming().userId == request.auth.uid &&
+        isValidCommunityUser(incoming()) &&
+        incoming().uid == userId &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(wishlistId) &&
-        request.auth.uid == userId &&
-        isValidWishlist(incoming()) &&
-        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().role in ['workshop_manager', 'fabric_merchant', 'designer', 'artisan', 'shipping_partner'] &&
+            incoming().verificationStatus == 'pending' &&
+            !('verifiedBy' in incoming()) &&
+            !('verifiedAt' in incoming())
+          )
+        );
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
+        isValidCommunityUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['pieceIds', 'updatedAt']);
-      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(wishlistId) &&
-        request.auth.uid == userId;
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'facilityName', 'birthDate', 'phone', 'role',
+              'verificationStatus', 'governorate', 'district', 'lat', 'lng',
+              'specialty', 'fabricFocus', 'portfolioUrl', 'capacityUnitsPerMonth',
+              'availableStockUnits', 'capacityNotes', 'verifiedBy', 'verifiedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().verificationStatus == existing().verificationStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'facilityName', 'birthDate', 'phone', 'governorate', 'district',
+              'lat', 'lng', 'specialty', 'fabricFocus', 'portfolioUrl',
+              'capacityUnitsPerMonth', 'availableStockUnits', 'capacityNotes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(userId);
+
+      // Sub-Team Staff Members managed by Partner Workshops & Fabric Merchants
+      match /staff/{memberId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(memberId) &&
+          (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) &&
+          (request.auth.uid == userId || isAdmin());
+        allow create: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(memberId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          isValidStaffMember(incoming()) &&
+          incoming().id == memberId &&
+          incoming().ownerUid == userId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(memberId) &&
+          (request.auth.uid == userId || isAdmin()) &&
+          isValidStaffMember(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'birthDate', 'specialty', 'phone', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(memberId) &&
+          (request.auth.uid == userId || isAdmin());
+      }
+
+      // Owner-isolated user wishlists
+      match /wishlists/{wishlistId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(wishlistId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && existing().userId == request.auth.uid;
+        allow create: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(wishlistId) &&
+          request.auth.uid == userId &&
+          isValidWishlist(incoming()) &&
+          incoming().userId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(wishlistId) &&
+          request.auth.uid == userId &&
+          isValidWishlist(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['pieceIds', 'updatedAt']);
+        allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(wishlistId) &&
+          request.auth.uid == userId;
+      }
     }
 
-    // Customer Orders (PII isolated to owner & verified admins)
+    // Verified-Only Public Supply Chain & Community Map Directory (Zero PII)
+    match /communityDirectory/{partnerId} {
+      allow get: if isValidId(partnerId) &&
+        (existing().isVerified == true || isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if existing().isVerified == true || isAdmin();
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(partnerId) &&
+        isValidPublicDirectoryEntry(incoming()) &&
+        incoming().id == partnerId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(partnerId) &&
+        isValidPublicDirectoryEntry(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().uid == request.auth.uid &&
+            existing().isVerified == true &&
+            incoming().isVerified == true &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'arabicDisplayName', 'governorate', 'district',
+              'lat', 'lng', 'specialty', 'fabricFocus', 'portfolioUrl',
+              'capacityUnitsPerMonth', 'availableStockUnits', 'capacityNotes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(partnerId);
+    }
+
+    // Dynamic Governorate Shipping Rates (Public Read for Shopping Bag; Written by Verified Shipping Partner or Admin)
+    match /shippingRates/{governorateId} {
+      allow get: if isValidId(governorateId);
+      allow list: if true;
+      allow create: if (isAdmin() || isVerifiedShippingPartner()) && isVerifiedEmail() && isValidId(governorateId) &&
+        isValidShippingRate(incoming()) &&
+        incoming().id == governorateId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isVerifiedShippingPartner()) && isVerifiedEmail() && isValidId(governorateId) &&
+        isValidShippingRate(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'governorateNameAr', 'governorateNameEn', 'feeUsd',
+          'estimatedDays', 'carrierName', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(governorateId);
+    }
+
+    // Customer Orders (PII isolated to owner, verified admins & verified shipping partners for fulfillment updates)
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) &&
-        (existing().userId == request.auth.uid || isAdmin());
+        (existing().userId == request.auth.uid || isAdmin() || isVerifiedShippingPartner());
       allow list: if isSignedIn() &&
-        (existing().userId == request.auth.uid || isAdmin());
+        (existing().userId == request.auth.uid || isAdmin() || isVerifiedShippingPartner());
       allow create: if isSignedIn() && isVerifiedEmail() && isValidId(orderId) &&
         isValidOrder(incoming()) &&
         incoming().userId == request.auth.uid &&
@@ -427,6 +800,11 @@ service cloud.firestore {
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
           (
+            isVerifiedShippingPartner() &&
+            incoming().status in ['preparing', 'in_transit', 'delivered'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
             existing().status == 'submitted' &&
             existing().userId == request.auth.uid &&
             incoming().status == 'cancelled' &&
@@ -438,9 +816,9 @@ service cloud.firestore {
       // Order Line Items Subcollection (Master Gate + Atomicity Guarantee)
       match /items/{itemId} {
         allow get: if isSignedIn() && isValidId(orderId) && isValidId(itemId) &&
-          (get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid || isAdmin());
+          (get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid || isAdmin() || isVerifiedShippingPartner());
         allow list: if isSignedIn() && isValidId(orderId) &&
-          (get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid || isAdmin());
+          (get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid || isAdmin() || isVerifiedShippingPartner());
         allow create: if isSignedIn() && isVerifiedEmail() && isValidId(orderId) && isValidId(itemId) &&
           isValidOrderItem(incoming()) &&
           existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
@@ -448,6 +826,134 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'submitted';
         allow update, delete: if false;
       }
+    }
+
+    // Monthly Capsule Design Challenge & Public Voting
+    match /challengeSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) &&
+        (existing().isApproved == true || isAdmin() || (isSignedIn() && existing().designerUid == request.auth.uid));
+      allow list: if existing().isApproved == true || isAdmin() || (isSignedIn() && existing().designerUid == request.auth.uid);
+      allow create: if (isAdmin() || isVerifiedRole(['designer', 'artisan'])) && isVerifiedEmail() && isValidId(submissionId) &&
+        isValidChallengeSubmission(incoming()) &&
+        incoming().id == submissionId &&
+        incoming().votesCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (incoming().designerUid == request.auth.uid && incoming().isApproved == true));
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(submissionId) &&
+        isValidChallengeSubmission(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().designerUid == existing().designerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'titleAr', 'titleEn', 'conceptAr', 'conceptEn', 'fabricSpec',
+              'sketchUrl', 'isApproved', 'votesCount', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().isApproved == true &&
+            incoming().votesCount == existing().votesCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['votesCount', 'updatedAt']) &&
+            !exists(/databases/$(database)/documents/challengeSubmissions/$(submissionId)/votes/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/challengeSubmissions/$(submissionId)/votes/$(request.auth.uid))
+          )
+        );
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(submissionId);
+
+      // Atomic per-user vote lock preventing duplicate voting
+      match /votes/{voterId} {
+        allow get: if isSignedIn() && isValidId(submissionId) && isValidId(voterId) &&
+          (request.auth.uid == voterId || isAdmin());
+        allow list: if false;
+        allow create: if isSignedIn() && isVerifiedEmail() && isValidId(submissionId) && isValidId(voterId) &&
+          request.auth.uid == voterId &&
+          isValidChallengeVote(incoming()) &&
+          incoming().voterUid == request.auth.uid &&
+          incoming().submissionId == submissionId &&
+          incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // Workshop Turnaround Speed & Quality Leaderboard (Public Read; Admin Mutations)
+    match /workshopRatings/{workshopId} {
+      allow get: if isValidId(workshopId);
+      allow list: if true;
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(workshopId) &&
+        isValidWorkshopRating(incoming()) &&
+        incoming().id == workshopId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(workshopId) &&
+        isValidWorkshopRating(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(workshopId);
+    }
+
+    // Scheduled Google Meet Live Consultations (Strictly Admin & Targeted Partners)
+    match /liveMeetings/{meetingId} {
+      allow get: if isValidId(meetingId) &&
+        (isAdmin() || (isVerifiedPartner() && (existing().targetUid == request.auth.uid || existing().targetUid == 'all' || existing().createdBy == request.auth.uid)));
+      allow list: if isAdmin() || (isVerifiedPartner() && (existing().targetUid == request.auth.uid || existing().targetUid == 'all' || existing().createdBy == request.auth.uid));
+      allow create: if (isAdmin() || isVerifiedPartner()) && isVerifiedEmail() && isValidId(meetingId) &&
+        isValidLiveMeeting(incoming()) &&
+        incoming().id == meetingId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || (isVerifiedPartner() && existing().createdBy == request.auth.uid)) && isVerifiedEmail() && isValidId(meetingId) &&
+        isValidLiveMeeting(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'scheduledAt', 'meetUrl', 'targetUid', 'targetRole', 'notes', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if (isAdmin() || (isVerifiedPartner() && existing().createdBy == request.auth.uid)) && isVerifiedEmail() && isValidId(meetingId);
+    }
+
+    // Instant Fabric Supply Offers (Verified Fabric Merchants, Workshops & Admin)
+    match /fabricSupplyOffers/{offerId} {
+      allow get: if isValidId(offerId) && (isAdmin() || isVerifiedPartner());
+      allow list: if isAdmin() || isVerifiedPartner();
+      allow create: if (isAdmin() || isVerifiedRole(['fabric_merchant', 'workshop_manager'])) && isVerifiedEmail() && isValidId(offerId) &&
+        isValidFabricOffer(incoming()) &&
+        incoming().id == offerId &&
+        incoming().merchantUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isVerifiedPartner()) && isVerifiedEmail() && isValidId(offerId) &&
+        isValidFabricOffer(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().merchantUid == existing().merchantUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          existing().merchantUid == request.auth.uid ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if (isAdmin() || (isSignedIn() && existing().merchantUid == request.auth.uid)) && isVerifiedEmail() && isValidId(offerId);
+    }
+
+    // Lightweight 50-Message Capped Supply Chat (Admin & Verified Workshops/Artisans/Partners)
+    match /supplyChatMessages/{msgId} {
+      allow get: if isValidId(msgId) && (isAdmin() || isVerifiedPartner());
+      allow list: if isAdmin() || isVerifiedPartner();
+      allow create: if (isAdmin() || isVerifiedPartner()) && isVerifiedEmail() && isValidId(msgId) &&
+        isValidChatMessage(incoming()) &&
+        incoming().id == msgId &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if (isAdmin() || isVerifiedPartner()) && isVerifiedEmail() && isValidId(msgId);
     }
   }
 }

@@ -620,6 +620,477 @@
         }
       },
       "required": ["id", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "CommunityUser": {
+      "title": "CommunityUser",
+      "description": "Private RBAC partner/community profile storing role, verification status, personal PII, facility details, and geographic coordinates.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "facilityName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "birthDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "super_admin",
+            "workshop_manager",
+            "fabric_merchant",
+            "designer",
+            "artisan",
+            "shipping_partner"
+          ]
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["pending", "verified", "rejected"]
+        },
+        "governorate": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "district": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "specialty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "fabricFocus": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "portfolioUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "capacityUnitsPerMonth": {
+          "type": "number"
+        },
+        "availableStockUnits": {
+          "type": "number"
+        },
+        "capacityNotes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "verifiedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "fullName",
+        "phone",
+        "role",
+        "verificationStatus",
+        "governorate",
+        "lat",
+        "lng",
+        "specialty",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeamStaffMember": {
+      "title": "TeamStaffMember",
+      "description": "Sub-team technician, tailor, or merchant assistant managed under a partner workshop or fabric merchant profile.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "birthDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "specialty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "fullName", "specialty", "phone", "createdAt", "updatedAt"]
+    },
+    "PublicDirectoryEntry": {
+      "title": "PublicDirectoryEntry",
+      "description": "Publicly readable map pin entry strictly limited to verified community and supply-chain partners with zero private PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "arabicDisplayName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "workshop_manager",
+            "fabric_merchant",
+            "designer",
+            "artisan",
+            "shipping_partner"
+          ]
+        },
+        "isVerified": {
+          "type": "boolean"
+        },
+        "governorate": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "district": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "specialty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "fabricFocus": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "portfolioUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "capacityUnitsPerMonth": {
+          "type": "number"
+        },
+        "availableStockUnits": {
+          "type": "number"
+        },
+        "capacityNotes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "displayName",
+        "role",
+        "isVerified",
+        "governorate",
+        "lat",
+        "lng",
+        "specialty",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShippingRate": {
+      "title": "ShippingRate",
+      "description": "Dynamic per-governorate delivery pricing configured by verified shipping partners or super admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "governorateNameAr": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "governorateNameEn": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "feeUsd": {
+          "type": "number"
+        },
+        "estimatedDays": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "carrierName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "governorateNameAr",
+        "governorateNameEn",
+        "feeUsd",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "ChallengeSubmission": {
+      "title": "ChallengeSubmission",
+      "description": "Monthly capsule design proposal submitted by verified designers for public storefront voting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cycleMonth": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "designerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "designerName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleAr": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "conceptAr": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "conceptEn": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "fabricSpec": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "sketchUrl": { "type": "string", "maxLength": 500 },
+        "votesCount": { "type": "number" },
+        "isApproved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "cycleMonth",
+        "designerUid",
+        "designerName",
+        "titleAr",
+        "titleEn",
+        "conceptAr",
+        "conceptEn",
+        "fabricSpec",
+        "votesCount",
+        "isApproved",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChallengeVote": {
+      "title": "ChallengeVote",
+      "description": "Per-voter de-duplication vote record for a ChallengeSubmission.",
+      "type": "object",
+      "properties": {
+        "voterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submissionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["voterUid", "submissionId", "createdAt"]
+    },
+    "WorkshopRating": {
+      "title": "WorkshopRating",
+      "description": "Verified workshop completion speed and delivery quality rating displayed on the leaderboard.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workshopNameAr": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "workshopNameEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "governorate": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "avgCompletionDays": { "type": "number" },
+        "onTimeRatePct": { "type": "number" },
+        "completedBatches": { "type": "number" },
+        "speedScore": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "workshopNameAr",
+        "workshopNameEn",
+        "governorate",
+        "avgCompletionDays",
+        "onTimeRatePct",
+        "completedBatches",
+        "speedScore",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "LiveMeeting": {
+      "title": "LiveMeeting",
+      "description": "Scheduled Google Meet live consultation room linking Super Admin with designated RBAC partners.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "scheduledAt": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "meetUrl": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetRole": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "scheduledAt",
+        "meetUrl",
+        "targetUid",
+        "isActive",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FabricSupplyOffer": {
+      "title": "FabricSupplyOffer",
+      "description": "Instant fabric supply & quote listing posted by verified fabric merchants for workshops & administration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "merchantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "merchantName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "governorate": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "fabricType": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "colorSummary": { "type": "string", "maxLength": 160 },
+        "availableMeters": { "type": "number" },
+        "rollsCount": { "type": "number" },
+        "pricePerMeterUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["available", "reserved", "fulfilled"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "merchantUid",
+        "merchantName",
+        "governorate",
+        "fabricType",
+        "availableMeters",
+        "rollsCount",
+        "pricePerMeterUsd",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupplyChatMessage": {
+      "title": "SupplyChatMessage",
+      "description": "Lightweight text message between administration and workshops/artisans, strictly capped at latest 50 messages.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "senderRole": { "type": "string", "maxLength": 40 },
+        "messageText": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "channelId", "senderUid", "senderName", "senderRole", "messageText", "createdAt"]
     }
   },
   "firestore": {
@@ -631,9 +1102,49 @@
       "schema": { "$ref": "#/entities/StoreMeta" },
       "description": "Non-PII metadata tracking the active Google Sheets sync source."
     },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/CommunityUser" },
+      "description": "Private RBAC user profile storing role, verification status, facility info, and PII."
+    },
+    "/users/{userId}/staff/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamStaffMember" },
+      "description": "Partner sub-team employees managed by workshop managers or fabric merchants."
+    },
     "/users/{userId}/wishlists/{wishlistId}": {
       "schema": { "$ref": "#/entities/UserWishlist" },
       "description": "Private per-user saved wishlist items."
+    },
+    "/communityDirectory/{partnerId}": {
+      "schema": { "$ref": "#/entities/PublicDirectoryEntry" },
+      "description": "Verified-only public supply-chain & community map markers."
+    },
+    "/shippingRates/{governorateId}": {
+      "schema": { "$ref": "#/entities/ShippingRate" },
+      "description": "Dynamic delivery fees across all 14 Syrian governorates."
+    },
+    "/challengeSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/ChallengeSubmission" },
+      "description": "Monthly capsule design challenge proposals and public vote totals."
+    },
+    "/challengeSubmissions/{submissionId}/votes/{voterId}": {
+      "schema": { "$ref": "#/entities/ChallengeVote" },
+      "description": "Atomic voter lock preventing duplicate votes per user on a design submission."
+    },
+    "/workshopRatings/{workshopId}": {
+      "schema": { "$ref": "#/entities/WorkshopRating" },
+      "description": "Verified workshop turnaround speed & quality leaderboard records."
+    },
+    "/liveMeetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/LiveMeeting" },
+      "description": "Google Meet consultation schedules scoped to Admin and designated partners."
+    },
+    "/fabricSupplyOffers/{offerId}": {
+      "schema": { "$ref": "#/entities/FabricSupplyOffer" },
+      "description": "Instant fabric supply & quote requests shared by fabric merchants."
+    },
+    "/supplyChatMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/SupplyChatMessage" },
+      "description": "Lightweight 50-message capped chat between administration and workshops/artisans."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
