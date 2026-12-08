@@ -497,6 +497,58 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidCommunityMember(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'fullName', 'birthDate', 'phone', 'role', 'status',
+          'verified', 'governorate', 'district', 'lat', 'lng', 'specialty',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'email', 'fullName', 'facilityName', 'birthDate', 'phone',
+          'role', 'status', 'verified', 'governorate', 'district', 'lat', 'lng',
+          'specialty', 'fabricFocus', 'portfolioUrl', 'weeklyCapacityUnits',
+          'workerCount', 'availableFabricTypes', 'minOrderQuantity',
+          'yearsOfExperience', 'coveredGovernorates', 'avgDeliveryFeeUsd',
+          'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 160 &&
+        (!('facilityName' in data) || (data.facilityName is string && data.facilityName.size() <= 160)) &&
+        data.birthDate is string && data.birthDate.size() >= 4 && data.birthDate.size() <= 32 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 40 &&
+        data.role in ['workshop_manager', 'fabric_merchant', 'designer', 'artisan', 'shipping_partner'] &&
+        data.status in ['pending', 'verified', 'rejected'] &&
+        data.verified is bool &&
+        data.governorate is string && data.governorate.size() >= 2 && data.governorate.size() <= 64 &&
+        data.district is string && data.district.size() >= 1 && data.district.size() <= 120 &&
+        data.lat is number && data.lat >= 31 && data.lat <= 38 &&
+        data.lng is number && data.lng >= 35 && data.lng <= 43 &&
+        data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 160 &&
+        (!('fabricFocus' in data) || (data.fabricFocus is string && data.fabricFocus.size() <= 160)) &&
+        (!('portfolioUrl' in data) || (data.portfolioUrl is string && data.portfolioUrl.size() <= 500)) &&
+        (!('weeklyCapacityUnits' in data) || (data.weeklyCapacityUnits is number && data.weeklyCapacityUnits >= 0 && data.weeklyCapacityUnits <= 100000)) &&
+        (!('workerCount' in data) || (data.workerCount is number && data.workerCount >= 0 && data.workerCount <= 5000)) &&
+        (!('availableFabricTypes' in data) || (
+          data.availableFabricTypes is list &&
+          data.availableFabricTypes.size() <= 12 &&
+          (data.availableFabricTypes.size() == 0 || (data.availableFabricTypes[0] is string && data.availableFabricTypes[0].size() >= 1 && data.availableFabricTypes[0].size() <= 80))
+        )) &&
+        (!('minOrderQuantity' in data) || (data.minOrderQuantity is string && data.minOrderQuantity.size() <= 80)) &&
+        (!('yearsOfExperience' in data) || (data.yearsOfExperience is number && data.yearsOfExperience >= 0 && data.yearsOfExperience <= 80)) &&
+        (!('coveredGovernorates' in data) || (
+          data.coveredGovernorates is list &&
+          data.coveredGovernorates.size() <= 14 &&
+          (data.coveredGovernorates.size() == 0 || (data.coveredGovernorates[0] is string && data.coveredGovernorates[0].size() >= 1 && data.coveredGovernorates[0].size() <= 64))
+        )) &&
+        (!('avgDeliveryFeeUsd' in data) || (data.avgDeliveryFeeUsd is number && data.avgDeliveryFeeUsd >= 0 && data.avgDeliveryFeeUsd <= 500)) &&
+        (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 128)) &&
+        (!('verifiedAt' in data) || data.verifiedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =====================================================================
     // Collection Rules
     // =====================================================================
@@ -723,6 +775,55 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(userId) && isValidId(wishlistId) &&
           request.auth.uid == userId;
       }
+    }
+
+    // Multi-Step Community Partner Applications (PII isolated to applicant UID & Super Admin)
+    match /community_members/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId) &&
+        (isAdmin() || existing().uid == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(memberId) &&
+        isValidCommunityMember(incoming()) &&
+        incoming().id == memberId &&
+        incoming().status == 'pending' &&
+        incoming().verified == false &&
+        !('verifiedBy' in incoming()) &&
+        !('verifiedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isSignedIn() && incoming().uid == request.auth.uid) ||
+          (!isSignedIn() && incoming().role == 'artisan' && incoming().uid == memberId)
+        );
+      allow update: if isSignedIn() && isValidId(memberId) &&
+        isValidCommunityMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            isVerifiedEmail() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'verified', 'role', 'verifiedBy', 'verifiedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().uid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().verified == existing().verified &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'fullName', 'facilityName', 'birthDate', 'phone',
+              'governorate', 'district', 'lat', 'lng', 'specialty', 'fabricFocus',
+              'portfolioUrl', 'weeklyCapacityUnits', 'workerCount',
+              'availableFabricTypes', 'minOrderQuantity', 'yearsOfExperience',
+              'coveredGovernorates', 'avgDeliveryFeeUsd', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(memberId);
     }
 
     // Verified-Only Public Supply Chain & Community Map Directory (Zero PII)

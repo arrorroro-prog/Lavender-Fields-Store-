@@ -308,8 +308,36 @@ export const SPECIALTY_PRESETS = [
   { id: 'شحن', ar: 'الشحن والتوصيل اللوجستي', en: 'Logistics & Governorate Delivery' },
 ] as const;
 
+export const WORKSHOP_SPECIALTY_OPTIONS = [
+  { id: 'denim', ar: 'جينز (Denim)', en: 'Denim' },
+  { id: 'fabrics', ar: 'أقمشة شتوية وجوخ', en: 'Winter Fabrics & Wool' },
+  { id: 'knitwear', ar: 'تريكو', en: 'Knitwear' },
+  { id: 'embroidery', ar: 'تطريز وتشطيب', en: 'Embroidery' },
+] as const;
+
+export const FABRIC_TYPE_OPTIONS = [
+  { id: 'wool', ar: 'جوخ', en: 'Wool / Melton' },
+  { id: 'velvet', ar: 'مخمل', en: 'Velvet' },
+  { id: 'denim', ar: 'جينز', en: 'Denim' },
+  { id: 'silk', ar: 'حرير', en: 'Silk' },
+  { id: 'cashmere', ar: 'كشمير', en: 'Cashmere' },
+  { id: 'crepe', ar: 'كريب', en: 'Heavy Crepe' },
+  { id: 'knit', ar: 'تريكو', en: 'Knitwear' },
+  { id: 'cotton', ar: 'قطن وكتان', en: 'Cotton & Linen' },
+] as const;
+
+export function isValidSyrianOrIntlPhone(raw: string): boolean {
+  const cleaned = raw.replace(/[\s\-().]/g, '');
+  if (!/^\+?\d{8,15}$/.test(cleaned)) return false;
+  const digits = cleaned.startsWith('+') ? cleaned.slice(1) : cleaned;
+  // Accept Syrian local 09XXXXXXXX (10 digits), 963XXXXXXXXX (11-12 digits), or standard 8-15 digit international phone
+  if (digits.startsWith('09') && digits.length !== 10) return false;
+  return digits.length >= 8 && digits.length <= 15;
+}
+
 export interface CommunityUserProfile {
   uid: string;
+  memberId?: string;
   email: string;
   fullName: string;
   facilityName?: string;
@@ -317,6 +345,7 @@ export interface CommunityUserProfile {
   phone: string;
   role: UserRole;
   verificationStatus: VerificationStatus;
+  verified?: boolean;
   governorate: string;
   district?: string;
   lat: number;
@@ -324,6 +353,13 @@ export interface CommunityUserProfile {
   specialty: string;
   fabricFocus?: string;
   portfolioUrl?: string;
+  weeklyCapacityUnits?: number;
+  workerCount?: number;
+  availableFabricTypes?: string[];
+  minOrderQuantity?: string;
+  yearsOfExperience?: number;
+  coveredGovernorates?: string[];
+  avgDeliveryFeeUsd?: number;
   capacityUnitsPerMonth?: number;
   availableStockUnits?: number;
   capacityNotes?: string;

@@ -1,13 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { GoogleAuthProvider, signInWithPopup, User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile,
+  User,
+} from 'firebase/auth';
 import L from 'leaflet';
 import { Language } from '../data/capsule';
 import {
   buildPinSvgHtml,
   CommunityUserProfile,
+  FABRIC_TYPE_OPTIONS,
   getGovernorateLabel,
   GOVERNORATE_BY_ID,
   GovernorateShippingRate,
+  isValidSyrianOrIntlPhone,
   OrderFulfillmentRecord,
   PUBLIC_PARTNER_ROLES,
   PublicPartnerRole,
@@ -16,6 +26,7 @@ import {
   SYRIAN_GOVERNORATES,
   TeamStaffMember,
   UserRole,
+  WORKSHOP_SPECIALTY_OPTIONS,
 } from '../data/communitySupplyChain';
 import {
   FabricOfferStatus,
@@ -32,7 +43,7 @@ import {
   loadAllCommunityUsersForAdmin,
   loadOrdersForFulfillment,
   loadPartnerStaffFromFirestore,
-  registerCommunityPartnerInFirestore,
+  registerCommunityMemberInFirestore,
   savePartnerStaffMemberToFirestore,
   saveShippingRateToFirestore,
   updateMyPartnerWorkspaceInFirestore,
@@ -98,17 +109,38 @@ export function CommunityAuthPortalModal({
     null
   );
 
-  // Registration Form State
+  // Multi-Step Join Form State
+  const [joinStep, setJoinStep] = useState<1 | 2 | 3>(1);
+  const [submittedMember, setSubmittedMember] = useState<CommunityUserProfile | null>(null);
+  const [role, setRole] = useState<PublicPartnerRole>('workshop_manager');
+
+  // Smart Auth State (Email/Password + Google)
+  const [authMode, setAuthMode] = useState<'signup' | 'signin'>('signup');
+  const [authEmail, setAuthEmail] = useState<string>('');
+  const [authPassword, setAuthPassword] = useState<string>('');
+  const [authHelpError, setAuthHelpError] = useState<string | null>(null);
+
+  // Common Basic Fields
   const [fullName, setFullName] = useState<string>('');
-  const [facilityName, setFacilityName] = useState<string>('');
   const [birthDate, setBirthDate] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
+  const [optionalEmail, setOptionalEmail] = useState<string>('');
   const [governorate, setGovernorate] = useState<string>('latakia');
   const [district, setDistrict] = useState<string>('');
-  const [role, setRole] = useState<PublicPartnerRole>('designer');
+
+  // Role-Specific Professional Fields + Map Coordinates
+  const [facilityName, setFacilityName] = useState<string>('');
   const [specialty, setSpecialty] = useState<string>('');
-  const [fabricFocus, setFabricFocus] = useState<string>('');
+  const [workshopSpecialties, setWorkshopSpecialties] = useState<string[]>(['fabrics']);
+  const [weeklyCapacityUnits, setWeeklyCapacityUnits] = useState<string>('80');
+  const [workerCount, setWorkerCount] = useState<string>('6');
+  const [availableFabricTypes, setAvailableFabricTypes] = useState<string[]>(['wool', 'velvet']);
+  const [minOrderQuantity, setMinOrderQuantity] = useState<string>('');
+  const [yearsOfExperience, setYearsOfExperience] = useState<string>('4');
   const [portfolioUrl, setPortfolioUrl] = useState<string>('');
+  const [coveredGovernorates, setCoveredGovernorates] = useState<string[]>(['latakia', 'damascus', 'tartous']);
+  const [avgDeliveryFeeUsd, setAvgDeliveryFeeUsd] = useState<string>('6');
+  const [fabricFocus, setFabricFocus] = useState<string>('');
   const [pinLat, setPinLat] = useState<number>(35.5317);
   const [pinLng, setPinLng] = useState<number>(35.7915);
 
@@ -167,14 +199,22 @@ export function CommunityAuthPortalModal({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setJoinStep(1);
+      setSubmittedMember(null);
+      setAuthHelpError(null);
+      setNotice(null);
+      return;
+    }
     setActiveTab(initialTab);
     setNotice(null);
+    setAuthHelpError(null);
     if (myProfile) {
       setFullName(myProfile.fullName || '');
       setFacilityName(myProfile.facilityName || '');
       setBirthDate(myProfile.birthDate || '');
       setPhone(myProfile.phone || '');
+      setOptionalEmail(myProfile.email || '');
       setGovernorate(myProfile.governorate || 'latakia');
       setDistrict(myProfile.district || '');
       if (myProfile.role !== 'super_admin') {
@@ -183,6 +223,27 @@ export function CommunityAuthPortalModal({
       setSpecialty(myProfile.specialty || '');
       setFabricFocus(myProfile.fabricFocus || '');
       setPortfolioUrl(myProfile.portfolioUrl || '');
+      if (typeof myProfile.weeklyCapacityUnits === 'number') {
+        setWeeklyCapacityUnits(String(myProfile.weeklyCapacityUnits));
+      }
+      if (typeof myProfile.workerCount === 'number') {
+        setWorkerCount(String(myProfile.workerCount));
+      }
+      if (myProfile.availableFabricTypes?.length) {
+        setAvailableFabricTypes(myProfile.availableFabricTypes);
+      }
+      if (myProfile.minOrderQuantity) {
+        setMinOrderQuantity(myProfile.minOrderQuantity);
+      }
+      if (typeof myProfile.yearsOfExperience === 'number') {
+        setYearsOfExperience(String(myProfile.yearsOfExperience));
+      }
+      if (myProfile.coveredGovernorates?.length) {
+        setCoveredGovernorates(myProfile.coveredGovernorates);
+      }
+      if (typeof myProfile.avgDeliveryFeeUsd === 'number') {
+        setAvgDeliveryFeeUsd(String(myProfile.avgDeliveryFeeUsd));
+      }
       setPinLat(myProfile.lat);
       setPinLng(myProfile.lng);
       setWsCapacity(String(myProfile.capacityUnitsPerMonth ?? 250));
@@ -192,7 +253,10 @@ export function CommunityAuthPortalModal({
     } else if (fbUser?.displayName && !fullName) {
       setFullName(fbUser.displayName);
     }
-  }, [open, initialTab, myProfile, fbUser?.displayName]);
+    if (fbUser?.email && !optionalEmail) {
+      setOptionalEmail(fbUser.email);
+    }
+  }, [open, initialTab, myProfile, fbUser?.displayName, fbUser?.email]);
 
   // Populate shipping rate drafts
   useEffect(() => {
@@ -217,9 +281,10 @@ export function CommunityAuthPortalModal({
     return null;
   }, [isBootstrapSuperAdmin, myProfile?.role, previewRole]);
 
-  // Initialize Mini Leaflet Map Picker when Join tab is visible
+  // Initialize Mini Leaflet Map Picker only when Step 3 is active and form is not in confirmation view
   useEffect(() => {
-    if (!open || activeTab !== 'join') {
+    const shouldMountMap = open && activeTab === 'join' && joinStep === 3 && !submittedMember;
+    if (!shouldMountMap) {
       if (pickerLeafletRef.current) {
         pickerLeafletRef.current.remove();
         pickerLeafletRef.current = null;
@@ -268,14 +333,14 @@ export function CommunityAuthPortalModal({
 
     setTimeout(() => {
       map.invalidateSize();
-    }, 120);
+    }, 150);
 
     return () => {
       map.remove();
       pickerLeafletRef.current = null;
       pickerMarkerRef.current = null;
     };
-  }, [open, activeTab]);
+  }, [open, activeTab, joinStep, submittedMember]);
 
   // Sync pin icon & coordinates on mini-map
   useEffect(() => {
@@ -335,16 +400,26 @@ export function CommunityAuthPortalModal({
 
   if (!open) return null;
 
+  const requiresWorkspaceAuth = role !== 'artisan';
+  const phoneLooksValid = phone.trim().length > 0 ? isValidSyrianOrIntlPhone(phone) : null;
+
   const handleGoogleSignIn = async () => {
     setIsBusy(true);
     setNotice(null);
+    setAuthHelpError(null);
     try {
       const provider = new GoogleAuthProvider();
-      await signInWithPopup(auth, provider);
+      const res = await signInWithPopup(auth, provider);
+      if (res.user.displayName && !fullName.trim()) {
+        setFullName(res.user.displayName);
+      }
+      if (res.user.email) {
+        setOptionalEmail(res.user.email);
+      }
       setNotice({
         text: isAr
-          ? 'تم تسجيل الدخول بنجاح عبر Google.'
-          : 'Signed in successfully with Google.',
+          ? 'تم ربط حساب Google بنجاح. يمكنك متابعة تعبئة بياناتك.'
+          : 'Google account connected successfully. Continue filling your details.',
       });
     } catch (err) {
       setNotice({
@@ -361,6 +436,87 @@ export function CommunityAuthPortalModal({
     }
   };
 
+  const handleEmailPasswordAuth = async () => {
+    const cleanEmail = authEmail.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setAuthHelpError(
+        isAr
+          ? 'يرجى إدخال بريد إلكتروني صحيح.'
+          : 'Please enter a valid email address.'
+      );
+      return;
+    }
+    if (authPassword.length < 6) {
+      setAuthHelpError(
+        isAr
+          ? 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.'
+          : 'Password must be at least 6 characters.'
+      );
+      return;
+    }
+
+    setIsBusy(true);
+    setAuthHelpError(null);
+    setNotice(null);
+    try {
+      if (authMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, authPassword);
+        if (fullName.trim()) {
+          await updateProfile(cred.user, { displayName: fullName.trim() }).catch(() => {});
+        }
+        await sendEmailVerification(cred.user).catch(() => {});
+        setOptionalEmail(cleanEmail);
+        setNotice({
+          text: isAr
+            ? 'تم إنشاء حساب الشريك وربطه بنجاح (Firebase Auth UID).'
+            : 'Partner account created and linked successfully.',
+        });
+      } else {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, authPassword);
+        setOptionalEmail(cred.user.email || cleanEmail);
+        if (cred.user.displayName && !fullName.trim()) {
+          setFullName(cred.user.displayName);
+        }
+        setNotice({
+          text: isAr
+            ? 'تم تسجيل الدخول بالبريد الإلكتروني بنجاح.'
+            : 'Signed in with email and password successfully.',
+        });
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/operation-not-allowed') {
+        setAuthHelpError(
+          isAr
+            ? 'ميزة البريد وكلمة المرور غير مفعّلة بعد في وحدة تحكم Firebase (Authentication → Sign-in method → Email/Password). يمكنك تفعيلها من Firebase Console أو استخدام "الدخول السريع عبر Google" فوراً.'
+            : 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password). Enable it there or use Continue with Google immediately.'
+        );
+      } else if (code === 'auth/email-already-in-use') {
+        setAuthHelpError(
+          isAr
+            ? 'هذا البريد مسجل مسبقاً — يرجى التبديل إلى "تسجيل الدخول" أدناه أو استخدام Google.'
+            : 'This email is already registered — switch to Sign In or use Google.'
+        );
+      } else if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+        setAuthHelpError(
+          isAr
+            ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
+            : 'Incorrect email or password.'
+        );
+      } else {
+        setAuthHelpError(
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? 'تعذر إتمام المصادقة بالبريد الإلكتروني.'
+              : 'Email authentication failed.'
+        );
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const handleGovernorateSelect = (govId: string) => {
     setGovernorate(govId);
     const gov = GOVERNORATE_BY_ID[govId];
@@ -371,75 +527,259 @@ export function CommunityAuthPortalModal({
     }
   };
 
-  const handleSubmitRegistration = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!fullName.trim() || !phone.trim() || !specialty.trim()) {
+  const toggleWorkshopSpecialty = (specId: string) => {
+    setWorkshopSpecialties((prev) =>
+      prev.includes(specId) ? prev.filter((x) => x !== specId) : [...prev, specId]
+    );
+  };
+
+  const toggleFabricType = (fabricId: string) => {
+    setAvailableFabricTypes((prev) =>
+      prev.includes(fabricId) ? prev.filter((x) => x !== fabricId) : [...prev, fabricId]
+    );
+  };
+
+  const toggleCoveredGov = (govId: string) => {
+    setCoveredGovernorates((prev) =>
+      prev.includes(govId) ? prev.filter((x) => x !== govId) : [...prev, govId]
+    );
+  };
+
+  const handleStep2Next = () => {
+    setNotice(null);
+    if (requiresWorkspaceAuth && !fbUser) {
       setNotice({
         text: isAr
-          ? 'يرجى تعبئة الاسم الكامل ورقم الهاتف والتخصص.'
-          : 'Please complete Full Name, Phone, and Specialty.',
+          ? 'هذا الدور يتطلب ربط حسابك عبر Google أو البريد الإلكتروني وكلمة المرور أولاً لتفعيل لوحة الشركاء.'
+          : 'This role requires signing in via Google or Email & Password first to link your workspace.',
+        isError: true,
+      });
+      return;
+    }
+    if (fullName.trim().length < 2) {
+      setNotice({
+        text: isAr ? 'يرجى إدخال الاسم الكامل (حرفان على الأقل).' : 'Please enter your full name.',
+        isError: true,
+      });
+      return;
+    }
+    if (!birthDate.trim()) {
+      setNotice({
+        text: isAr ? 'يرجى تحديد تاريخ التولد.' : 'Please select your date of birth.',
+        isError: true,
+      });
+      return;
+    }
+    if (!isValidSyrianOrIntlPhone(phone)) {
+      setNotice({
+        text: isAr
+          ? 'يرجى إدخال رقم هاتف / واتساب صحيح (مثال: 09XXXXXXXX أو +9639XXXXXXXX).'
+          : 'Please enter a valid phone / WhatsApp number (e.g. 09XXXXXXXX or +9639XXXXXXXX).',
+        isError: true,
+      });
+      return;
+    }
+    if (!district.trim()) {
+      setNotice({
+        text: isAr ? 'يرجى كتابة اسم الحي أو المنطقة.' : 'Please enter your neighborhood / district.',
+        isError: true,
+      });
+      return;
+    }
+    setJoinStep(3);
+  };
+
+  const handleSubmitRegistration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+
+    if (requiresWorkspaceAuth && !fbUser) {
+      setJoinStep(2);
+      setNotice({
+        text: isAr
+          ? 'يرجى إتمام تسجيل الدخول عبر Google أو البريد الإلكتروني في الخطوة الثانية.'
+          : 'Please complete Google or Email authentication in Step 2.',
         isError: true,
       });
       return;
     }
 
-    setIsBusy(true);
-    setNotice(null);
-    try {
-      let savedProfile: CommunityUserProfile;
-      if (fbUser?.emailVerified && fbUser.email) {
-        savedProfile = await registerCommunityPartnerInFirestore({
-          fullName: fullName.trim(),
-          facilityName: facilityName.trim() || undefined,
-          birthDate: birthDate.trim() || undefined,
-          phone: phone.trim(),
-          role,
-          governorate,
-          district: district.trim() || undefined,
-          lat: pinLat,
-          lng: pinLng,
-          specialty: specialty.trim(),
-          fabricFocus: fabricFocus.trim() || undefined,
-          portfolioUrl: portfolioUrl.trim() || undefined,
+    // Build validated role-specific payload
+    let computedSpecialty = specialty.trim();
+    let computedFabricFocus = fabricFocus.trim();
+    let computedFacility = facilityName.trim();
+
+    if (role === 'workshop_manager') {
+      if (!computedFacility) {
+        setNotice({
+          text: isAr ? 'يرجى إدخال اسم المشغل.' : 'Please enter your workshop name.',
+          isError: true,
         });
-      } else {
-        // Local preview fallback for guest submissions (pending verification by Admin)
-        const fallbackUid = `pending-${Date.now().toString(36)}`;
-        savedProfile = {
-          uid: fallbackUid,
-          email: 'partner@lavenderfields.local',
-          fullName: fullName.trim(),
-          facilityName: facilityName.trim() || undefined,
-          birthDate: birthDate.trim() || undefined,
-          phone: phone.trim(),
-          role,
-          verificationStatus: 'pending',
-          governorate,
-          district: district.trim() || undefined,
-          lat: pinLat,
-          lng: pinLng,
-          specialty: specialty.trim(),
-          fabricFocus: fabricFocus.trim() || undefined,
-          portfolioUrl: portfolioUrl.trim() || undefined,
-          createdAtMs: Date.now(),
-        };
+        return;
       }
+      const selectedLabels = WORKSHOP_SPECIALTY_OPTIONS.filter((opt) =>
+        workshopSpecialties.includes(opt.id)
+      ).map((opt) => (isAr ? opt.ar : opt.en));
+      if (!computedSpecialty && selectedLabels.length === 0) {
+        setNotice({
+          text: isAr
+            ? 'يرجى اختيار تخصص المشغل (جينز، أقمشة، تريكو، تطريز).'
+            : 'Please select at least one workshop specialty.',
+          isError: true,
+        });
+        return;
+      }
+      if (!computedSpecialty) {
+        computedSpecialty = selectedLabels.join(' · ');
+      } else if (selectedLabels.length > 0) {
+        computedSpecialty = `${selectedLabels.join(' · ')} — ${computedSpecialty}`;
+      }
+      if (!(Number(weeklyCapacityUnits) > 0) || !(Number(workerCount) > 0)) {
+        setNotice({
+          text: isAr
+            ? 'يرجى إدخال الطاقة الإنتاجية الأسبوعية وعدد العمال.'
+            : 'Please enter weekly production capacity and worker count.',
+          isError: true,
+        });
+        return;
+      }
+    } else if (role === 'fabric_merchant') {
+      if (!computedFacility) {
+        setNotice({
+          text: isAr ? 'يرجى إدخال اسم المحل أو المستودع.' : 'Please enter store or warehouse name.',
+          isError: true,
+        });
+        return;
+      }
+      if (availableFabricTypes.length === 0) {
+        setNotice({
+          text: isAr
+            ? 'يرجى اختيار نوع واحد على الأقل من الأقمشة المتوفرة.'
+            : 'Please select at least one available fabric type.',
+          isError: true,
+        });
+        return;
+      }
+      if (!minOrderQuantity.trim()) {
+        setNotice({
+          text: isAr ? 'يرجى تحديد الحد الأدنى للطلب.' : 'Please enter the minimum order quantity.',
+          isError: true,
+        });
+        return;
+      }
+      const fabricLabels = FABRIC_TYPE_OPTIONS.filter((f) =>
+        availableFabricTypes.includes(f.id)
+      ).map((f) => (isAr ? f.ar : f.en));
+      computedFabricFocus = fabricLabels.join(' · ');
+      if (!computedSpecialty) {
+        computedSpecialty = `${isAr ? 'توريد أقمشة:' : 'Fabric Supply:'} ${computedFabricFocus}`;
+      }
+    } else if (role === 'designer') {
+      if (!computedSpecialty) {
+        setNotice({
+          text: isAr ? 'يرجى كتابة التخصص التصميمي.' : 'Please enter your design specialty.',
+          isError: true,
+        });
+        return;
+      }
+      if (yearsOfExperience.trim() === '' || Number(yearsOfExperience) < 0) {
+        setNotice({
+          text: isAr ? 'يرجى إدخال عدد سنوات الخبرة.' : 'Please enter years of experience.',
+          isError: true,
+        });
+        return;
+      }
+      if (!portfolioUrl.trim()) {
+        setNotice({
+          text: isAr
+            ? 'يرجى إرفاق رابط الشهادات أو ملف الأعمال (Google Drive / Behance).'
+            : 'Please provide your portfolio or certificates URL (Google Drive / Behance).',
+          isError: true,
+        });
+        return;
+      }
+    } else if (role === 'artisan') {
+      if (!computedSpecialty) {
+        setNotice({
+          text: isAr ? 'يرجى كتابة التخصص الحرفي.' : 'Please enter your craft specialty.',
+          isError: true,
+        });
+        return;
+      }
+    } else if (role === 'shipping_partner') {
+      if (!computedFacility) {
+        setNotice({
+          text: isAr ? 'يرجى إدخال اسم شركة الشحن أو مكتب التوصيل.' : 'Please enter shipping company name.',
+          isError: true,
+        });
+        return;
+      }
+      if (coveredGovernorates.length === 0) {
+        setNotice({
+          text: isAr
+            ? 'يرجى اختيار محافظة واحدة على الأقل ضمن نطاق التغطية.'
+            : 'Please select at least one covered governorate.',
+          isError: true,
+        });
+        return;
+      }
+      if (!(Number(avgDeliveryFeeUsd) >= 0) || avgDeliveryFeeUsd.trim() === '') {
+        setNotice({
+          text: isAr ? 'يرجى إدخال متوسط تسعيرة التوصيل.' : 'Please enter average delivery fee.',
+          isError: true,
+        });
+        return;
+      }
+      if (!computedSpecialty) {
+        computedSpecialty = isAr
+          ? `شحن وتوصيل (${coveredGovernorates.length} محافظة)`
+          : `Logistics Delivery (${coveredGovernorates.length} governorates)`;
+      }
+    }
+
+    setIsBusy(true);
+    try {
+      const savedProfile = await registerCommunityMemberInFirestore({
+        fullName: fullName.trim(),
+        email: (fbUser?.email || optionalEmail.trim()) || undefined,
+        facilityName: computedFacility || undefined,
+        birthDate: birthDate.trim(),
+        phone: phone.trim(),
+        role,
+        governorate,
+        district: district.trim(),
+        lat: pinLat,
+        lng: pinLng,
+        specialty: computedSpecialty.slice(0, 160),
+        fabricFocus: computedFabricFocus ? computedFabricFocus.slice(0, 160) : undefined,
+        portfolioUrl: portfolioUrl.trim() || undefined,
+        weeklyCapacityUnits:
+          role === 'workshop_manager' ? Number(weeklyCapacityUnits) : undefined,
+        workerCount: role === 'workshop_manager' ? Number(workerCount) : undefined,
+        availableFabricTypes:
+          role === 'fabric_merchant' ? availableFabricTypes : undefined,
+        minOrderQuantity:
+          role === 'fabric_merchant' ? minOrderQuantity.trim() : undefined,
+        yearsOfExperience:
+          role === 'designer' || role === 'artisan'
+            ? Math.max(0, Math.round(Number(yearsOfExperience) || 0))
+            : undefined,
+        coveredGovernorates:
+          role === 'shipping_partner' ? coveredGovernorates : undefined,
+        avgDeliveryFeeUsd:
+          role === 'shipping_partner' ? Number(avgDeliveryFeeUsd) : undefined,
+      });
 
       onProfileSaved(savedProfile);
-      setNotice({
-        text: isAr
-          ? 'تم إرسال طلب الانضمام بنجاح! حالة الحساب الآن: قيد المراجعة بانتظار توثيق الإدارة العليا (Super Admin).'
-          : 'Registration submitted! Your status is now PENDING verification & approval by Super Admin.',
-      });
-      setActiveTab('workspace');
+      setSubmittedMember(savedProfile);
     } catch (err) {
       setNotice({
         text:
           err instanceof Error
             ? err.message
             : isAr
-              ? 'تعذر حفظ طلب التسجيل.'
-              : 'Failed to submit registration.',
+              ? 'تعذر حفظ طلب التسجيل في Firebase Firestore.'
+              : 'Failed to submit registration to Firebase Firestore.',
         isError: true,
       });
     } finally {
@@ -854,226 +1194,1022 @@ export function CommunityAuthPortalModal({
         )}
 
         <div className="sheets-modal-body">
-          {/* TAB 1: PUBLIC REGISTRATION + INTERACTIVE LEAFLET MAP PIN PICKER */}
+          {/* TAB 1: SMART MULTI-STEP JOIN COMMUNITY WIZARD */}
           {activeTab === 'join' && (
-            <form className="rbac-join-form" onSubmit={handleSubmitRegistration}>
-              {!fbUser && (
-                <div className="rbac-auth-hint">
-                  <div>
-                    <strong>
+            <div className="join-wizard-root">
+              {submittedMember ? (
+                <div className="join-confirmation-card" role="status">
+                  <div className="join-confirm-icon" aria-hidden="true">
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M20 6L9 17L4 12"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+
+                  <div className="join-confirm-status-row">
+                    <span className="rbac-badge-pending">
                       {isAr
-                        ? 'للحفظ المباشر في Firebase وربط حسابكِ بالخريطة:'
-                        : 'Sign in with Google for instant Firebase profile sync:'}
-                    </strong>
-                    <span>
-                      {isAr
-                        ? 'يمكنكِ تسجيل الدخول بحساب Google الآن، أو تجربة تعبئة النموذج محلياً للمعاينة.'
-                        : 'Sign in with Google above, or submit locally for immediate preview.'}
+                        ? 'الحالة: قيد المراجعة والتوثيق (Pending · Verified: False)'
+                        : 'Status: Pending Verification (verified: false)'}
+                    </span>
+                    <span className="join-confirm-ref tabular-nums" dir="ltr">
+                      REF: {submittedMember.memberId || submittedMember.uid}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={handleGoogleSignIn}
-                  >
-                    {isAr ? 'دخول Google' : 'Google Sign-In'}
-                  </button>
-                </div>
-              )}
 
-              <div className="rbac-form-grid">
-                <div className="rbac-field">
-                  <label htmlFor="rbac-fullname">
-                    {isAr ? 'الاسم الكامل *' : 'Full Name *'}
-                  </label>
-                  <input
-                    id="rbac-fullname"
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder={isAr ? 'مثال: لينا الشهابي' : 'e.g. Lina Al-Shihabi'}
-                  />
-                </div>
+                  <h3 className="join-confirm-title">
+                    {isAr
+                      ? 'تم استلام طلب الانضمام بنجاح'
+                      : 'Community Application Received Successfully'}
+                  </h3>
 
-                <div className="rbac-field">
-                  <label htmlFor="rbac-facility">
-                    {isAr ? 'اسم الورشة / المتجر / الاستوديو' : 'Workshop / Store / Studio Name'}
-                  </label>
-                  <input
-                    id="rbac-facility"
-                    type="text"
-                    value={facilityName}
-                    onChange={(e) => setFacilityName(e.target.value)}
-                    placeholder={
-                      isAr ? 'اختياري (مثال: مشغل الياسمين)' : 'Optional facility name'
-                    }
-                  />
-                </div>
+                  <div className="join-confirm-bilingual">
+                    <p className="join-confirm-ar" dir="rtl">
+                      تم استلام طلبك بنجاح وهو الآن قيد المراجعة والتوثيق من قِبل إدارة{' '}
+                      <strong>Lavender Fields</strong> لضمان المصداقية، وسيتم تفعيل ظهورك على الخريطة ولوحة شركائك فور الاعتماد.
+                    </p>
+                    <p className="join-confirm-en" dir="ltr">
+                      Your application has been received successfully and is now under review and verification by{' '}
+                      <strong>Lavender Fields</strong> administration to ensure authenticity. Your map pin and partner dashboard will be activated immediately upon approval.
+                    </p>
+                  </div>
 
-                <div className="rbac-field">
-                  <label htmlFor="rbac-birthdate">
-                    {isAr ? 'تاريخ التولد' : 'Date of Birth'}
-                  </label>
-                  <input
-                    id="rbac-birthdate"
-                    type="date"
-                    value={birthDate}
-                    onChange={(e) => setBirthDate(e.target.value)}
-                  />
-                </div>
-
-                <div className="rbac-field">
-                  <label htmlFor="rbac-phone">
-                    {isAr ? 'رقم الهاتف / واتساب *' : 'Phone / WhatsApp *'}
-                  </label>
-                  <input
-                    id="rbac-phone"
-                    type="tel"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="09XXXXXXXX"
-                    dir="ltr"
-                  />
-                </div>
-
-                <div className="rbac-field">
-                  <label htmlFor="rbac-role">
-                    {isAr ? 'نوع الحساب / الدور المطلوب *' : 'Account Role *'}
-                  </label>
-                  <select
-                    id="rbac-role"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value as PublicPartnerRole)}
-                  >
-                    {PUBLIC_PARTNER_ROLES.map((rKey) => (
-                      <option key={rKey} value={rKey}>
+                  <div className="join-confirm-summary">
+                    <div>
+                      <span>{isAr ? 'الاسم الكامل' : 'Full Name'}</span>
+                      <strong>{submittedMember.fullName}</strong>
+                    </div>
+                    <div>
+                      <span>{isAr ? 'الدور المطلوب' : 'Selected Role'}</span>
+                      <strong>
                         {isAr
-                          ? ROLE_METADATA[rKey].labelAr
-                          : ROLE_METADATA[rKey].labelEn}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="rbac-field">
-                  <label htmlFor="rbac-gov">
-                    {isAr ? 'المحافظة السورية *' : 'Syrian Governorate *'}
-                  </label>
-                  <select
-                    id="rbac-gov"
-                    value={governorate}
-                    onChange={(e) => handleGovernorateSelect(e.target.value)}
-                  >
-                    {SYRIAN_GOVERNORATES.map((gov) => (
-                      <option key={gov.id} value={gov.id}>
-                        {isAr ? gov.nameAr : gov.nameEn}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="rbac-field">
-                  <label htmlFor="rbac-district">
-                    {isAr ? 'الحي / المنطقة التفصيلية' : 'District / Neighborhood'}
-                  </label>
-                  <input
-                    id="rbac-district"
-                    type="text"
-                    value={district}
-                    onChange={(e) => setDistrict(e.target.value)}
-                    placeholder={
-                      isAr
-                        ? (GOVERNORATE_BY_ID[governorate]?.sampleDistrictsAr.join('، ') ?? '')
-                        : (GOVERNORATE_BY_ID[governorate]?.sampleDistrictsEn.join(', ') ?? '')
-                    }
-                  />
-                </div>
-
-                <div className="rbac-field">
-                  <label htmlFor="rbac-specialty">
-                    {isAr ? 'التخصص الرئيسي *' : 'Primary Specialty *'}
-                  </label>
-                  <input
-                    id="rbac-specialty"
-                    type="text"
-                    required
-                    value={specialty}
-                    onChange={(e) => setSpecialty(e.target.value)}
-                    placeholder={
-                      isAr
-                        ? 'مثال: تفصيل المعاطف الشتوية أو توريد أقمشة الجوخ'
-                        : 'e.g. Winter wool coats or indigo denim supply'
-                    }
-                  />
-                </div>
-
-                <div className="rbac-field">
-                  <label htmlFor="rbac-fabric-focus">
-                    {isAr ? 'الأقمشة والتركيز المهني' : 'Fabric / Craft Focus'}
-                  </label>
-                  <input
-                    id="rbac-fabric-focus"
-                    type="text"
-                    value={fabricFocus}
-                    onChange={(e) => setFabricFocus(e.target.value)}
-                    placeholder={isAr ? 'جوخ · مخمل · جينز · حرير' : 'Wool · Velvet · Denim'}
-                  />
-                </div>
-
-                <div className="rbac-field">
-                  <label htmlFor="rbac-portfolio">
-                    {isAr ? 'رابط الأعمال أو الشهادة (اختياري)' : 'Portfolio / Certificate URL (Optional)'}
-                  </label>
-                  <input
-                    id="rbac-portfolio"
-                    type="url"
-                    value={portfolioUrl}
-                    onChange={(e) => setPortfolioUrl(e.target.value)}
-                    placeholder="https://..."
-                    dir="ltr"
-                  />
-                </div>
-              </div>
-
-              {/* Interactive Map Pin Location Picker */}
-              <div className="rbac-map-picker-box">
-                <div className="rbac-map-picker-head">
-                  <div>
-                    <strong>
-                      {isAr
-                        ? 'تحديد الموقع الجغرافي الدقيق على الخريطة (انقري أو اسحبي الدبوس)'
-                        : 'Pin Exact Facility Location on Map (Click or Drag Pin)'}
-                    </strong>
-                    <span className="tabular-nums" dir="ltr">
-                      Lat: {pinLat.toFixed(5)} · Lng: {pinLng.toFixed(5)}
-                    </span>
+                          ? ROLE_METADATA[submittedMember.role].labelAr
+                          : ROLE_METADATA[submittedMember.role].labelEn}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>{isAr ? 'المحافظة والحي' : 'Location'}</span>
+                      <strong>
+                        {getGovernorateLabel(submittedMember.governorate, lang)}
+                        {submittedMember.district ? ` · ${submittedMember.district}` : ''}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>{isAr ? 'الإحداثيات الجغرافية' : 'Map Coordinates'}</span>
+                      <strong className="tabular-nums" dir="ltr">
+                        {submittedMember.lat.toFixed(4)}, {submittedMember.lng.toFixed(4)}
+                      </strong>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => handleGovernorateSelect(governorate)}
-                  >
-                    {isAr ? 'توسيط على المحافظة' : 'Center Governorate'}
-                  </button>
-                </div>
-                <div ref={pickerMapRef} className="rbac-mini-leaflet-map" />
-              </div>
 
-              <div className="rbac-submit-row">
-                <span className="rbac-pending-note">
-                  {isAr
-                    ? 'ملاحظة أمنية: كافة الحسابات الجديدة تدخل بحالة "قيد المراجعة (Pending)" ولا تظهر على الخريطة العامة إلا بعد موافقة وتوثيق الإدارة العليا.'
-                    : 'Security notice: All registrations enter as Pending and appear publicly ONLY after Super-Admin verification.'}
-                </span>
-                <button type="submit" className="btn btn-primary" disabled={isBusy}>
-                  {isAr
-                    ? 'إرسال طلب الانضمام للمراجعة ✓'
-                    : 'Submit Application for Verification ✓'}
-                </button>
-              </div>
-            </form>
+                  <div className="join-confirm-actions">
+                    {submittedMember.role !== 'artisan' && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => setActiveTab('workspace')}
+                      >
+                        {isAr ? 'عرض بوابتي الذكية' : 'Open My Smart Workspace'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-gold-outline"
+                      onClick={() => {
+                        setSubmittedMember(null);
+                        setJoinStep(1);
+                      }}
+                    >
+                      {isAr ? 'تعديل أو إرسال طلب آخر' : 'Edit or Submit Another'}
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={onClose}>
+                      {isAr ? 'إغلاق' : 'Close'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form className="rbac-join-form" onSubmit={handleSubmitRegistration}>
+                  {/* 3-Step Horizontal Progress Stepper */}
+                  <nav
+                    className="join-stepper"
+                    aria-label={isAr ? 'خطوات التسجيل' : 'Registration steps'}
+                  >
+                    {[
+                      {
+                        step: 1 as const,
+                        ar: 'اختيار الدور',
+                        en: 'Select Role',
+                      },
+                      {
+                        step: 2 as const,
+                        ar: 'المصادقة والبيانات الأساسية',
+                        en: 'Smart Auth & Basic Info',
+                      },
+                      {
+                        step: 3 as const,
+                        ar: 'البيانات المهنية والخريطة',
+                        en: 'Role Specs & Map Pin',
+                      },
+                    ].map((item) => {
+                      const isActive = joinStep === item.step;
+                      const isDone = joinStep > item.step;
+                      return (
+                        <button
+                          key={item.step}
+                          type="button"
+                          className={`join-step-item${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}`}
+                          onClick={() => {
+                            if (item.step < joinStep) {
+                              setNotice(null);
+                              setJoinStep(item.step);
+                            }
+                          }}
+                        >
+                          <span className="join-step-num tabular-nums">
+                            {isDone ? '✓' : item.step}
+                          </span>
+                          <span className="join-step-label">
+                            {isAr ? item.ar : item.en}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </nav>
+
+                  {/* STEP 1: SELECT ROLE CARDS */}
+                  {joinStep === 1 && (
+                    <div className="join-step-panel">
+                      <div className="join-step-intro">
+                        <h3>
+                          {isAr
+                            ? 'الخطوة الأولى — اختاري دورك في منظومة لافندر فيلدز'
+                            : 'Step 1 — Choose Your Role in Lavender Fields'}
+                        </h3>
+                        <p>
+                          {isAr
+                            ? 'يتم تخصيص حقول التسجيل وبوابة الصلاحيات تلقائياً بناءً على نوع دورك.'
+                            : 'Registration fields and partner workspace capabilities adapt dynamically to your chosen role.'}
+                        </p>
+                      </div>
+
+                      <div className="join-role-grid">
+                        {[
+                          {
+                            id: 'workshop_manager' as PublicPartnerRole,
+                            titleAr: 'صاحب مشغل',
+                            titleEn: 'Workshop Manager',
+                            subAr: 'إدارة ورشة الخياطة، العمال، والطاقة الإنتاجية الأسبوعية',
+                            subEn: 'Manage sewing floor, team roster & weekly production',
+                            badgeAr: 'لوحة إدارة ورشة + خريطة',
+                            badgeEn: 'Workshop Dashboard + Map',
+                            icon: (
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M4 17V7C4 5.9 4.9 5 6 5H13L20 12V17C20 18.1 19.1 19 18 19H6C4.9 19 4 18.1 4 17Z" stroke="currentColor" strokeWidth="1.7" />
+                                <path d="M8 14H16M8 10H12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                              </svg>
+                            ),
+                          },
+                          {
+                            id: 'fabric_merchant' as PublicPartnerRole,
+                            titleAr: 'تاجر أقمشة',
+                            titleEn: 'Fabric Merchant',
+                            subAr: 'عرض رولات الجوخ والمخمل والجينز والرد على طلبات التزويد',
+                            subEn: 'Supply wool, velvet, denim & silk rolls directly to ateliers',
+                            badgeAr: 'لوحة توريد ومخزون + خريطة',
+                            badgeEn: 'Supply & Stock Portal + Map',
+                            icon: (
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <ellipse cx="12" cy="7" rx="7" ry="3" stroke="currentColor" strokeWidth="1.7" />
+                                <path d="M5 7V17C5 18.66 8.13 20 12 20C15.87 20 19 18.66 19 17V7" stroke="currentColor" strokeWidth="1.7" />
+                                <path d="M5 12C5 13.66 8.13 15 12 15C15.87 15 19 13.66 19 12" stroke="currentColor" strokeWidth="1.7" />
+                              </svg>
+                            ),
+                          },
+                          {
+                            id: 'designer' as PublicPartnerRole,
+                            titleAr: 'موهبة تصميم',
+                            titleEn: 'Design Talent',
+                            subAr: 'عرض أعمالك، المشاركة في تحدي الكبسولة الشهري، والحصول على توثيق الدار',
+                            subEn: 'Showcase portfolio, join Monthly Capsule Challenge & get verified',
+                            badgeAr: 'ملف إبداعي وتحديات',
+                            badgeEn: 'Designer Portfolio & Challenges',
+                            icon: (
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M12 3L19 10L15 21H9L5 10L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+                                <circle cx="12" cy="11" r="1.5" fill="currentColor" />
+                                <path d="M12 3V9.5" stroke="currentColor" strokeWidth="1.7" />
+                              </svg>
+                            ),
+                          },
+                          {
+                            id: 'artisan' as PublicPartnerRole,
+                            titleAr: 'حرفي / خياط مستقل',
+                            titleEn: 'Independent Artisan / Tailor',
+                            subAr: 'انضمام ميسّر وسريع بالاسم ورقم الواتساب بدون تعقيدات أو بريد إجباري',
+                            subEn: 'Quick simplified join with name & WhatsApp — email optional',
+                            badgeAr: 'انضمام ميسّر بدون بريد إجباري',
+                            badgeEn: 'Simplified Join · Email Optional',
+                            icon: (
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <circle cx="7" cy="17" r="2.5" stroke="currentColor" strokeWidth="1.7" />
+                                <circle cx="17" cy="17" r="2.5" stroke="currentColor" strokeWidth="1.7" />
+                                <path d="M8.8 15.2L16 5M15.2 15.2L8 5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                              </svg>
+                            ),
+                          },
+                          {
+                            id: 'shipping_partner' as PublicPartnerRole,
+                            titleAr: 'شركة شحن / مكتب توصيل',
+                            titleEn: 'Shipping Partner',
+                            subAr: 'إدارة تسعيرة الشحن عبر المحافظات الـ 14 وتحديث حالة الطرود مباشرة',
+                            subEn: 'Set delivery pricing across Syrian governorates & update shipments',
+                            badgeAr: 'بوابة الشحن والتسعير',
+                            badgeEn: 'Logistics & Pricing Portal',
+                            icon: (
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M3 7H14V16H3V7Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+                                <path d="M14 10H18.5L21 12.8V16H14V10Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+                                <circle cx="7" cy="17.5" r="1.8" stroke="currentColor" strokeWidth="1.7" />
+                                <circle cx="17.5" cy="17.5" r="1.8" stroke="currentColor" strokeWidth="1.7" />
+                              </svg>
+                            ),
+                          },
+                        ].map((card) => {
+                          const isSelected = role === card.id;
+                          const roleColor = ROLE_METADATA[card.id].markerColor;
+                          return (
+                            <button
+                              key={card.id}
+                              type="button"
+                              className={`join-role-card${isSelected ? ' is-selected' : ''}`}
+                              onClick={() => {
+                                setRole(card.id);
+                                setNotice(null);
+                              }}
+                            >
+                              <div className="join-role-card-top">
+                                <span
+                                  className="join-role-icon"
+                                  style={{ color: roleColor }}
+                                >
+                                  {card.icon}
+                                </span>
+                                <span className="join-role-check" aria-hidden="true">
+                                  {isSelected ? '✓' : ''}
+                                </span>
+                              </div>
+                              <strong>{isAr ? card.titleAr : card.titleEn}</strong>
+                              <p>{isAr ? card.subAr : card.subEn}</p>
+                              <span className="join-role-path-note">
+                                {isAr ? card.badgeAr : card.badgeEn}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="join-step-nav">
+                        <span className="join-step-hint">
+                          {isAr
+                            ? `الدور المحدد: ${ROLE_METADATA[role].labelAr}`
+                            : `Selected role: ${ROLE_METADATA[role].labelEn}`}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => {
+                            setNotice(null);
+                            setJoinStep(2);
+                          }}
+                        >
+                          {isAr
+                            ? 'التالي: البيانات الأساسية والمصادقة ←'
+                            : 'Next: Smart Auth & Basic Info →'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 2: SMART AUTHENTICATION & COMMON BASIC INFO */}
+                  {joinStep === 2 && (
+                    <div className="join-step-panel">
+                      <div className="join-step-intro">
+                        <h3>
+                          {isAr
+                            ? 'الخطوة الثانية — المصادقة الذكية والبيانات الأساسية'
+                            : 'Step 2 — Smart Authentication & Basic Details'}
+                        </h3>
+                        <p>
+                          {requiresWorkspaceAuth
+                            ? isAr
+                              ? 'للمناصب الإدارية والتجارية، يجب ربط حسابك أولاً عبر Google أو البريد وكلمة المرور لتفعيل لوحتك المصغرة.'
+                              : 'Partner dashboard roles require Google Sign-In or Email & Password authentication to bind your Firebase Auth UID.'
+                            : isAr
+                              ? 'مسار الحرفيين الميسّر: يمكنك التسجيل بالاسم وتاريخ التولد والواتساب فقط دون الحاجة لبريد إلكتروني إجباري.'
+                              : 'Simplified Artisan path: complete your name, date of birth, and WhatsApp — email sign-in is completely optional.'}
+                        </p>
+                      </div>
+
+                      {/* Smart Auth Container */}
+                      {requiresWorkspaceAuth ? (
+                        <div className="join-smart-auth-box">
+                          {fbUser ? (
+                            <div className="join-auth-connected">
+                              <div>
+                                <span className="join-auth-status-label">
+                                  {isAr
+                                    ? '✓ الحساب مرتبط بنجاح بـ Firebase Auth'
+                                    : '✓ Authenticated with Firebase Auth'}
+                                </span>
+                                <strong>{fbUser.email || fbUser.displayName}</strong>
+                                <span className="join-auth-uid tabular-nums" dir="ltr">
+                                  UID: {fbUser.uid.slice(0, 14)}...
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => logout()}
+                              >
+                                {isAr ? 'تبديل الحساب' : 'Switch Account'}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="join-auth-methods">
+                              <div className="join-auth-google-col">
+                                <strong>
+                                  {isAr
+                                    ? 'الدخول السريع (الموصى به)'
+                                    : 'Instant Partner Sign-In'}
+                                </strong>
+                                <p>
+                                  {isAr
+                                    ? 'ربط فوري عبر حساب Google لحفظ لوحة الشركاء والوصول إليها من أي جهاز.'
+                                    : 'Link your Google account immediately to unlock your role dashboard across devices.'}
+                                </p>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary join-google-btn"
+                                  disabled={isBusy}
+                                  onClick={handleGoogleSignIn}
+                                >
+                                  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path
+                                      fill="currentColor"
+                                      d="M21.8 12.23c0-.72-.06-1.41-.18-2.08H12v3.94h5.5c-.24 1.28-.96 2.36-2.04 3.09v2.57h3.3c1.93-1.78 3.04-4.4 3.04-7.52Z"
+                                    />
+                                    <path
+                                      fill="currentColor"
+                                      d="M12 22c2.76 0 5.07-.91 6.76-2.47l-3.3-2.57c-.91.61-2.08.98-3.46.98-2.66 0-4.91-1.8-5.72-4.21H2.87v2.65C4.55 19.72 8 22 12 22Z"
+                                    />
+                                    <path
+                                      fill="currentColor"
+                                      d="M6.28 13.73A6.01 6.01 0 0 1 5.96 12c0-.6.11-1.18.32-1.73V7.62H2.87A9.97 9.97 0 0 0 2 12c0 1.61.39 3.13 1.07 4.38l3.21-2.65Z"
+                                    />
+                                    <path
+                                      fill="currentColor"
+                                      d="M12 6.06c1.5 0 2.85.52 3.91 1.53l2.93-2.93C17.06 3 14.75 2 12 2 8 2 4.55 4.28 2.87 7.62l3.41 2.65C7.09 7.86 9.34 6.06 12 6.06Z"
+                                    />
+                                  </svg>
+                                  <span>
+                                    {isAr
+                                      ? 'تسجيل الدخول السريع عبر Google'
+                                      : 'Continue with Google'}
+                                  </span>
+                                </button>
+                              </div>
+
+                              <div className="join-auth-divider" aria-hidden="true">
+                                <span>{isAr ? 'أو' : 'OR'}</span>
+                              </div>
+
+                              <div className="join-auth-email-col">
+                                <div className="join-auth-mode-tabs">
+                                  <button
+                                    type="button"
+                                    className={`join-mode-tab${authMode === 'signup' ? ' is-active' : ''}`}
+                                    onClick={() => {
+                                      setAuthMode('signup');
+                                      setAuthHelpError(null);
+                                    }}
+                                  >
+                                    {isAr ? 'حساب جديد بالبريد' : 'Create Email Account'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`join-mode-tab${authMode === 'signin' ? ' is-active' : ''}`}
+                                    onClick={() => {
+                                      setAuthMode('signin');
+                                      setAuthHelpError(null);
+                                    }}
+                                  >
+                                    {isAr ? 'لدي حساب مسبق' : 'Existing Sign In'}
+                                  </button>
+                                </div>
+
+                                <div className="join-auth-inputs">
+                                  <input
+                                    type="email"
+                                    dir="ltr"
+                                    value={authEmail}
+                                    onChange={(e) => setAuthEmail(e.target.value)}
+                                    placeholder="partner@domain.com"
+                                    aria-label={isAr ? 'البريد الإلكتروني' : 'Email'}
+                                  />
+                                  <input
+                                    type="password"
+                                    dir="ltr"
+                                    value={authPassword}
+                                    onChange={(e) => setAuthPassword(e.target.value)}
+                                    placeholder={
+                                      isAr ? 'كلمة المرور (6+ أحرف)' : 'Password (6+ chars)'
+                                    }
+                                    aria-label={isAr ? 'كلمة المرور' : 'Password'}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-gold-outline"
+                                    disabled={isBusy}
+                                    onClick={handleEmailPasswordAuth}
+                                  >
+                                    {authMode === 'signup'
+                                      ? isAr
+                                        ? 'إنشاء وربط الحساب'
+                                        : 'Create & Link Account'
+                                      : isAr
+                                        ? 'تسجيل الدخول بالبريد'
+                                        : 'Sign In with Email'}
+                                  </button>
+                                </div>
+                                {authHelpError && (
+                                  <p className="join-auth-error" role="alert">
+                                    {authHelpError}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="join-artisan-fast-banner">
+                          <div>
+                            <strong>
+                              {isAr
+                                ? 'مسار الحرفيين المستقلين الميسّر'
+                                : 'Simplified Artisan Registration Path'}
+                            </strong>
+                            <span>
+                              {isAr
+                                ? 'البريد الإلكتروني غير مطلوب. يكفي تعبئة الاسم الكامل وتاريخ التولد ورقم الواتساب أدناه.'
+                                : 'Email and password are not required—simply provide your name, birth date, and WhatsApp number below.'}
+                            </span>
+                          </div>
+                          {!fbUser && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              onClick={handleGoogleSignIn}
+                            >
+                              {isAr ? 'ربط Google (اختياري)' : 'Optional Google Link'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Common Fields Grid */}
+                      <div className="rbac-form-grid">
+                        <div className="rbac-field">
+                          <label htmlFor="rbac-fullname">
+                            {isAr ? 'الاسم الكامل *' : 'Full Name *'}
+                          </label>
+                          <input
+                            id="rbac-fullname"
+                            type="text"
+                            required
+                            value={fullName}
+                            onChange={(e) => setFullName(e.target.value)}
+                            placeholder={isAr ? 'مثال: لينا الشهابي' : 'e.g. Lina Al-Shihabi'}
+                          />
+                        </div>
+
+                        <div className="rbac-field">
+                          <label htmlFor="rbac-birthdate">
+                            {isAr ? 'تاريخ التولد *' : 'Date of Birth *'}
+                          </label>
+                          <input
+                            id="rbac-birthdate"
+                            type="date"
+                            required
+                            value={birthDate}
+                            onChange={(e) => setBirthDate(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="rbac-field">
+                          <label htmlFor="rbac-phone">
+                            {isAr ? 'رقم الهاتف / واتساب *' : 'Phone / WhatsApp *'}
+                          </label>
+                          <input
+                            id="rbac-phone"
+                            type="tel"
+                            required
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            placeholder="09XXXXXXXX / +9639XXXXXXXX"
+                            dir="ltr"
+                          />
+                          {phoneLooksValid !== null && (
+                            <span
+                              className={`join-field-hint${phoneLooksValid ? ' is-valid' : ' is-invalid'}`}
+                            >
+                              {phoneLooksValid
+                                ? isAr
+                                  ? '✓ رقم هاتف صالح'
+                                  : '✓ Valid phone number'
+                                : isAr
+                                  ? 'أدخلي رقماً صحيحاً من 8 إلى 15 خانة (مثال 09XXXXXXXX)'
+                                  : 'Enter a valid 8–15 digit phone number (e.g. 09XXXXXXXX)'}
+                            </span>
+                          )}
+                        </div>
+
+                        {role === 'artisan' && (
+                          <div className="rbac-field">
+                            <label htmlFor="rbac-opt-email">
+                              {isAr
+                                ? 'البريد الإلكتروني (اختياري تماماً)'
+                                : 'Email Address (Completely Optional)'}
+                            </label>
+                            <input
+                              id="rbac-opt-email"
+                              type="email"
+                              value={optionalEmail}
+                              onChange={(e) => setOptionalEmail(e.target.value)}
+                              placeholder="name@example.com"
+                              dir="ltr"
+                            />
+                          </div>
+                        )}
+
+                        <div className="rbac-field">
+                          <label htmlFor="rbac-gov">
+                            {isAr ? 'المحافظة السورية *' : 'Syrian Governorate *'}
+                          </label>
+                          <select
+                            id="rbac-gov"
+                            value={governorate}
+                            onChange={(e) => handleGovernorateSelect(e.target.value)}
+                          >
+                            {SYRIAN_GOVERNORATES.map((gov) => (
+                              <option key={gov.id} value={gov.id}>
+                                {isAr ? gov.nameAr : gov.nameEn}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="rbac-field">
+                          <label htmlFor="rbac-district">
+                            {isAr ? 'الحي / المنطقة التفصيلية *' : 'Neighborhood / District *'}
+                          </label>
+                          <input
+                            id="rbac-district"
+                            type="text"
+                            required
+                            value={district}
+                            onChange={(e) => setDistrict(e.target.value)}
+                            placeholder={
+                              isAr
+                                ? (GOVERNORATE_BY_ID[governorate]?.sampleDistrictsAr.join('، ') ?? '')
+                                : (GOVERNORATE_BY_ID[governorate]?.sampleDistrictsEn.join(', ') ?? '')
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="join-step-nav">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            setNotice(null);
+                            setJoinStep(1);
+                          }}
+                        >
+                          {isAr ? '→ السابق: اختيار الدور' : '← Back: Select Role'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={handleStep2Next}
+                        >
+                          {isAr
+                            ? 'التالي: البيانات المهنية والخريطة ←'
+                            : 'Next: Role Details & Map Pin →'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 3: ROLE-SPECIFIC DATA + INTERACTIVE LEAFLET LOCATION PICKER */}
+                  {joinStep === 3 && (
+                    <div className="join-step-panel">
+                      <div className="join-step-intro">
+                        <h3>
+                          {isAr
+                            ? `الخطوة الثالثة — البيانات المهنية (${ROLE_METADATA[role].shortAr}) والموقع الجغرافي`
+                            : `Step 3 — Professional Details (${ROLE_METADATA[role].shortEn}) & Map Pin`}
+                        </h3>
+                        <p>
+                          {isAr
+                            ? 'أدخلي تفاصيل نشاطك وحددي نقطة موقعك بدقة على الخريطة التفاعلية.'
+                            : 'Provide your role-specific credentials and tap the interactive map to place your exact marker.'}
+                        </p>
+                      </div>
+
+                      {/* Dynamic Role-Specific Fields */}
+                      {role === 'workshop_manager' && (
+                        <div className="join-role-specific-block">
+                          <div className="rbac-form-grid">
+                            <div className="rbac-field">
+                              <label htmlFor="ws-facility-name">
+                                {isAr ? 'اسم المشغل *' : 'Workshop Name *'}
+                              </label>
+                              <input
+                                id="ws-facility-name"
+                                type="text"
+                                required
+                                value={facilityName}
+                                onChange={(e) => setFacilityName(e.target.value)}
+                                placeholder={
+                                  isAr ? 'مثال: مشغل الياسمين للخياطة' : 'e.g. Al-Yasmin Atelier'
+                                }
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="ws-weekly-cap">
+                                {isAr
+                                  ? 'الطاقة الإنتاجية الأسبوعية (قطعة/أسبوع) *'
+                                  : 'Weekly Production Capacity (Units/Week) *'}
+                              </label>
+                              <input
+                                id="ws-weekly-cap"
+                                type="number"
+                                min={1}
+                                required
+                                value={weeklyCapacityUnits}
+                                onChange={(e) => setWeeklyCapacityUnits(e.target.value)}
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="ws-workers-count">
+                                {isAr ? 'عدد العمال في الورشة *' : 'Number of Workers *'}
+                              </label>
+                              <input
+                                id="ws-workers-count"
+                                type="number"
+                                min={1}
+                                required
+                                value={workerCount}
+                                onChange={(e) => setWorkerCount(e.target.value)}
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="ws-spec-extra">
+                                {isAr
+                                  ? 'تفاصيل التخصص الإضافية (اختياري)'
+                                  : 'Additional Specialty Notes (Optional)'}
+                              </label>
+                              <input
+                                id="ws-spec-extra"
+                                type="text"
+                                value={specialty}
+                                onChange={(e) => setSpecialty(e.target.value)}
+                                placeholder={
+                                  isAr
+                                    ? 'مثال: معاطف جوخ مبطنة وبناطيل جينز'
+                                    : 'e.g. Lined wool coats & tailored jeans'
+                                }
+                              />
+                            </div>
+                          </div>
+
+                          <div className="join-chips-section">
+                            <label>
+                              {isAr
+                                ? 'تخصص المشغل (اختيار متعدد: جينز، أقمشة، تريكو، تطريز) *'
+                                : 'Workshop Specialties (Multi-Select) *'}
+                            </label>
+                            <div className="join-chips-grid">
+                              {WORKSHOP_SPECIALTY_OPTIONS.map((opt) => {
+                                const active = workshopSpecialties.includes(opt.id);
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    className={`join-chip-btn${active ? ' is-selected' : ''}`}
+                                    onClick={() => toggleWorkshopSpecialty(opt.id)}
+                                  >
+                                    <span>{active ? '✓ ' : ''}</span>
+                                    {isAr ? opt.ar : opt.en}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {role === 'fabric_merchant' && (
+                        <div className="join-role-specific-block">
+                          <div className="rbac-form-grid">
+                            <div className="rbac-field">
+                              <label htmlFor="fm-store-name">
+                                {isAr ? 'اسم المحل / المستودع *' : 'Store / Warehouse Name *'}
+                              </label>
+                              <input
+                                id="fm-store-name"
+                                type="text"
+                                required
+                                value={facilityName}
+                                onChange={(e) => setFacilityName(e.target.value)}
+                                placeholder={
+                                  isAr ? 'مثال: دار الشهابي للأقمشة' : 'e.g. Al-Shihabi Textiles'
+                                }
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="fm-min-order">
+                                {isAr ? 'الحد الأدنى للطلب *' : 'Minimum Order Quantity *'}
+                              </label>
+                              <input
+                                id="fm-min-order"
+                                type="text"
+                                required
+                                value={minOrderQuantity}
+                                onChange={(e) => setMinOrderQuantity(e.target.value)}
+                                placeholder={
+                                  isAr ? 'مثال: رول واحد (35 متر)' : 'e.g. 1 Roll (35 Meters)'
+                                }
+                              />
+                            </div>
+                          </div>
+
+                          <div className="join-chips-section">
+                            <label>
+                              {isAr
+                                ? 'أنواع الأقمشة المتوفرة (اختيار متعدد) *'
+                                : 'Available Fabric Types (Multi-Select) *'}
+                            </label>
+                            <div className="join-chips-grid">
+                              {FABRIC_TYPE_OPTIONS.map((fab) => {
+                                const active = availableFabricTypes.includes(fab.id);
+                                return (
+                                  <button
+                                    key={fab.id}
+                                    type="button"
+                                    className={`join-chip-btn${active ? ' is-selected' : ''}`}
+                                    onClick={() => toggleFabricType(fab.id)}
+                                  >
+                                    <span>{active ? '✓ ' : ''}</span>
+                                    {isAr ? fab.ar : fab.en}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {role === 'designer' && (
+                        <div className="join-role-specific-block">
+                          <div className="rbac-form-grid">
+                            <div className="rbac-field">
+                              <label htmlFor="des-specialty">
+                                {isAr ? 'التخصص التصميمي *' : 'Design Specialty *'}
+                              </label>
+                              <input
+                                id="des-specialty"
+                                type="text"
+                                required
+                                value={specialty}
+                                onChange={(e) => setSpecialty(e.target.value)}
+                                placeholder={
+                                  isAr
+                                    ? 'مثال: تصميم المعاطف الشتوية وفساتين السهرة'
+                                    : 'e.g. Winter wool coats & evening couture'
+                                }
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="des-exp">
+                                {isAr ? 'سنوات الخبرة *' : 'Years of Experience *'}
+                              </label>
+                              <input
+                                id="des-exp"
+                                type="number"
+                                min={0}
+                                max={60}
+                                required
+                                value={yearsOfExperience}
+                                onChange={(e) => setYearsOfExperience(e.target.value)}
+                              />
+                            </div>
+                            <div className="rbac-field join-field-span-2">
+                              <label htmlFor="des-portfolio">
+                                {isAr
+                                  ? 'رابط الشهادات / ملف الأعمال (Google Drive أو Behance) *'
+                                  : 'Certificates / Portfolio URL (Google Drive / Behance) *'}
+                              </label>
+                              <input
+                                id="des-portfolio"
+                                type="url"
+                                required
+                                value={portfolioUrl}
+                                onChange={(e) => setPortfolioUrl(e.target.value)}
+                                placeholder="https://behance.net/... أو https://drive.google.com/..."
+                                dir="ltr"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {role === 'artisan' && (
+                        <div className="join-role-specific-block">
+                          <div className="rbac-form-grid">
+                            <div className="rbac-field">
+                              <label htmlFor="art-specialty">
+                                {isAr ? 'التخصص الحرفي *' : 'Craft Specialty *'}
+                              </label>
+                              <input
+                                id="art-specialty"
+                                type="text"
+                                required
+                                value={specialty}
+                                onChange={(e) => setSpecialty(e.target.value)}
+                                placeholder={
+                                  isAr
+                                    ? 'مثال: خياطة يدوية، شك وتطريز، درزة معاطف'
+                                    : 'e.g. Couture embroidery, hand-tailoring'
+                                }
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="art-exp">
+                                {isAr ? 'سنوات الخبرة (اختياري)' : 'Years of Experience (Optional)'}
+                              </label>
+                              <input
+                                id="art-exp"
+                                type="number"
+                                min={0}
+                                max={70}
+                                value={yearsOfExperience}
+                                onChange={(e) => setYearsOfExperience(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {role === 'shipping_partner' && (
+                        <div className="join-role-specific-block">
+                          <div className="rbac-form-grid">
+                            <div className="rbac-field">
+                              <label htmlFor="ship-company">
+                                {isAr ? 'اسم شركة الشحن / مكتب التوصيل *' : 'Shipping Company Name *'}
+                              </label>
+                              <input
+                                id="ship-company"
+                                type="text"
+                                required
+                                value={facilityName}
+                                onChange={(e) => setFacilityName(e.target.value)}
+                                placeholder={
+                                  isAr ? 'مثال: لافندر إكسبرس للتوصيل' : 'e.g. Lavender Express'
+                                }
+                              />
+                            </div>
+                            <div className="rbac-field">
+                              <label htmlFor="ship-avg-fee">
+                                {isAr
+                                  ? 'متوسط تسعيرة التوصيل ($) *'
+                                  : 'Average Delivery Fee (USD) *'}
+                              </label>
+                              <input
+                                id="ship-avg-fee"
+                                type="number"
+                                min={0}
+                                step="0.5"
+                                required
+                                value={avgDeliveryFeeUsd}
+                                onChange={(e) => setAvgDeliveryFeeUsd(e.target.value)}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="join-chips-section">
+                            <div className="join-chips-head">
+                              <label>
+                                {isAr
+                                  ? 'المحافظات السورية التي تغطيها الشركة *'
+                                  : 'Covered Syrian Governorates *'}
+                              </label>
+                              <button
+                                type="button"
+                                className="btn-inline-link"
+                                onClick={() =>
+                                  setCoveredGovernorates(
+                                    coveredGovernorates.length === SYRIAN_GOVERNORATES.length
+                                      ? ['latakia', 'damascus']
+                                      : SYRIAN_GOVERNORATES.map((g) => g.id)
+                                  )
+                                }
+                              >
+                                {coveredGovernorates.length === SYRIAN_GOVERNORATES.length
+                                  ? isAr
+                                    ? 'إلغاء تحديد الكل'
+                                    : 'Clear All'
+                                  : isAr
+                                    ? 'تحديد كافة المحافظات (14)'
+                                    : 'Select All 14 Governorates'}
+                              </button>
+                            </div>
+                            <div className="join-chips-grid">
+                              {SYRIAN_GOVERNORATES.map((gov) => {
+                                const active = coveredGovernorates.includes(gov.id);
+                                return (
+                                  <button
+                                    key={gov.id}
+                                    type="button"
+                                    className={`join-chip-btn${active ? ' is-selected' : ''}`}
+                                    onClick={() => toggleCoveredGov(gov.id)}
+                                  >
+                                    <span>{active ? '✓ ' : ''}</span>
+                                    {isAr ? gov.nameAr : gov.nameEn}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Interactive Mini Leaflet Location Picker */}
+                      <div className="rbac-map-picker-box">
+                        <div className="rbac-map-picker-head">
+                          <div>
+                            <strong>
+                              {isAr
+                                ? 'تحديد الموقع الدقيق للمشغل / المحل على الخريطة (انقر أو اسحب الدبوس)'
+                                : 'Tap Map or Drag Pin to Set Exact Coordinates (lat, lng)'}
+                            </strong>
+                            <span className="tabular-nums" dir="ltr">
+                              Lat: {pinLat.toFixed(5)} · Lng: {pinLng.toFixed(5)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => handleGovernorateSelect(governorate)}
+                          >
+                            {isAr ? 'توسيط على المحافظة' : 'Center Governorate'}
+                          </button>
+                        </div>
+                        <div ref={pickerMapRef} className="rbac-mini-leaflet-map" />
+                      </div>
+
+                      <div className="join-step-nav">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            setNotice(null);
+                            setJoinStep(2);
+                          }}
+                        >
+                          {isAr ? '→ السابق: البيانات الأساسية' : '← Back: Basic Details'}
+                        </button>
+                        <button type="submit" className="btn btn-primary" disabled={isBusy}>
+                          {isBusy
+                            ? isAr
+                              ? 'جارٍ الحفظ في Firebase...'
+                              : 'Submitting to Firebase...'
+                            : isAr
+                              ? 'إرسال طلب الانضمام للمراجعة ✓'
+                              : 'Submit Join Application ✓'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </form>
+              )}
+            </div>
           )}
 
           {/* TAB 2: SMART ROLE-BASED WORKSPACE */}
@@ -1271,6 +2407,31 @@ export function CommunityAuthPortalModal({
                                         </span>
                                       )}
                                       <span>· {partner.specialty}</span>
+                                      {typeof partner.weeklyCapacityUnits === 'number' && (
+                                        <span>
+                                          · {isAr ? 'طاقة أسبوعية:' : 'Weekly cap:'}{' '}
+                                          {partner.weeklyCapacityUnits} ({partner.workerCount ?? 0}{' '}
+                                          {isAr ? 'عمال' : 'workers'})
+                                        </span>
+                                      )}
+                                      {partner.minOrderQuantity && (
+                                        <span>
+                                          · {isAr ? 'الحد الأدنى:' : 'Min order:'}{' '}
+                                          {partner.minOrderQuantity}
+                                        </span>
+                                      )}
+                                      {typeof partner.yearsOfExperience === 'number' && (
+                                        <span>
+                                          · {partner.yearsOfExperience}{' '}
+                                          {isAr ? 'سنوات خبرة' : 'yrs exp'}
+                                        </span>
+                                      )}
+                                      {typeof partner.avgDeliveryFeeUsd === 'number' && (
+                                        <span>
+                                          · {isAr ? 'متوسط الشحن:' : 'Avg fee:'} $
+                                          {partner.avgDeliveryFeeUsd}
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
 

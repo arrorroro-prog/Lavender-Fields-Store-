@@ -1290,13 +1290,14 @@ function clampLatLng(lat: number, lng: number): { lat: number; lng: number } {
   return { lat: safeLat, lng: safeLng };
 }
 
-function mapDocToCommunityUser(uid: string, d: Record<string, unknown>): CommunityUserProfile {
+function mapDocToCommunityUser(uid: string, d: Record<string, unknown>, docId?: string): CommunityUserProfile {
   const roleRaw = typeof d.role === 'string' && VALID_ROLES_SET.has(d.role)
     ? (d.role as UserRole)
     : 'artisan';
+  const rawStatus = d.verificationStatus ?? d.status;
   const statusRaw =
-    d.verificationStatus === 'verified' || d.verificationStatus === 'rejected'
-      ? d.verificationStatus
+    rawStatus === 'verified' || rawStatus === 'rejected'
+      ? rawStatus
       : 'pending';
   const govId = typeof d.governorate === 'string' ? d.governorate : 'latakia';
   const gov = GOVERNORATE_BY_ID[govId];
@@ -1309,6 +1310,7 @@ function mapDocToCommunityUser(uid: string, d: Record<string, unknown>): Communi
 
   return {
     uid: typeof d.uid === 'string' ? d.uid : uid,
+    memberId: typeof d.id === 'string' ? d.id : docId,
     email: typeof d.email === 'string' ? d.email : '',
     fullName: typeof d.fullName === 'string' ? d.fullName : uid,
     facilityName: typeof d.facilityName === 'string' ? d.facilityName : undefined,
@@ -1316,6 +1318,7 @@ function mapDocToCommunityUser(uid: string, d: Record<string, unknown>): Communi
     phone: typeof d.phone === 'string' ? d.phone : '',
     role: roleRaw,
     verificationStatus: statusRaw,
+    verified: typeof d.verified === 'boolean' ? d.verified : statusRaw === 'verified',
     governorate: govId,
     district: typeof d.district === 'string' ? d.district : undefined,
     lat,
@@ -1323,8 +1326,28 @@ function mapDocToCommunityUser(uid: string, d: Record<string, unknown>): Communi
     specialty: typeof d.specialty === 'string' ? d.specialty : '',
     fabricFocus: typeof d.fabricFocus === 'string' ? d.fabricFocus : undefined,
     portfolioUrl: typeof d.portfolioUrl === 'string' ? d.portfolioUrl : undefined,
+    weeklyCapacityUnits:
+      typeof d.weeklyCapacityUnits === 'number' ? d.weeklyCapacityUnits : undefined,
+    workerCount:
+      typeof d.workerCount === 'number' ? d.workerCount : undefined,
+    availableFabricTypes: Array.isArray(d.availableFabricTypes)
+      ? d.availableFabricTypes.filter((x): x is string => typeof x === 'string').slice(0, 12)
+      : undefined,
+    minOrderQuantity:
+      typeof d.minOrderQuantity === 'string' ? d.minOrderQuantity : undefined,
+    yearsOfExperience:
+      typeof d.yearsOfExperience === 'number' ? d.yearsOfExperience : undefined,
+    coveredGovernorates: Array.isArray(d.coveredGovernorates)
+      ? d.coveredGovernorates.filter((x): x is string => typeof x === 'string').slice(0, 14)
+      : undefined,
+    avgDeliveryFeeUsd:
+      typeof d.avgDeliveryFeeUsd === 'number' ? d.avgDeliveryFeeUsd : undefined,
     capacityUnitsPerMonth:
-      typeof d.capacityUnitsPerMonth === 'number' ? d.capacityUnitsPerMonth : undefined,
+      typeof d.capacityUnitsPerMonth === 'number'
+        ? d.capacityUnitsPerMonth
+        : typeof d.weeklyCapacityUnits === 'number'
+          ? d.weeklyCapacityUnits * 4
+          : undefined,
     availableStockUnits:
       typeof d.availableStockUnits === 'number' ? d.availableStockUnits : undefined,
     capacityNotes: typeof d.capacityNotes === 'string' ? d.capacityNotes : undefined,
@@ -1338,111 +1361,236 @@ export async function loadMyCommunityProfile(
   uid: string
 ): Promise<CommunityUserProfile | null> {
   if (!VALID_ID_RE.test(uid)) return null;
-  const path = `users/${uid}`;
+  const userPath = `users/${uid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
-    if (!snap.exists()) return null;
-    return mapDocToCommunityUser(uid, snap.data() as Record<string, unknown>);
+    const [userSnap, memberSnap] = await Promise.all([
+      getDoc(doc(db, 'users', uid)).catch(() => null),
+      getDoc(doc(db, 'community_members', uid)).catch(() => null),
+    ]);
+
+    if (memberSnap && memberSnap.exists()) {
+      const memberProfile = mapDocToCommunityUser(
+        uid,
+        memberSnap.data() as Record<string, unknown>,
+        memberSnap.id
+      );
+      if (userSnap && userSnap.exists()) {
+        const uProfile = mapDocToCommunityUser(
+          uid,
+          userSnap.data() as Record<string, unknown>
+        );
+        return {
+          ...memberProfile,
+          ...uProfile,
+          memberId: memberSnap.id,
+          weeklyCapacityUnits: memberProfile.weeklyCapacityUnits,
+          workerCount: memberProfile.workerCount,
+          availableFabricTypes: memberProfile.availableFabricTypes,
+          minOrderQuantity: memberProfile.minOrderQuantity,
+          yearsOfExperience: memberProfile.yearsOfExperience,
+          coveredGovernorates: memberProfile.coveredGovernorates,
+          avgDeliveryFeeUsd: memberProfile.avgDeliveryFeeUsd,
+        };
+      }
+      return memberProfile;
+    }
+
+    if (userSnap && userSnap.exists()) {
+      return mapDocToCommunityUser(uid, userSnap.data() as Record<string, unknown>);
+    }
+    return null;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    handleFirestoreError(error, OperationType.GET, userPath);
   }
 }
 
 export interface RegisterPartnerInput {
   fullName: string;
+  email?: string;
   facilityName?: string;
-  birthDate?: string;
+  birthDate: string;
   phone: string;
   role: PublicPartnerRole;
   governorate: string;
-  district?: string;
+  district: string;
   lat: number;
   lng: number;
   specialty: string;
   fabricFocus?: string;
   portfolioUrl?: string;
+  weeklyCapacityUnits?: number;
+  workerCount?: number;
+  availableFabricTypes?: string[];
+  minOrderQuantity?: string;
+  yearsOfExperience?: number;
+  coveredGovernorates?: string[];
+  avgDeliveryFeeUsd?: number;
 }
 
-export async function registerCommunityPartnerInFirestore(
+export async function registerCommunityMemberInFirestore(
   input: RegisterPartnerInput
 ): Promise<CommunityUserProfile> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified || !user.email) {
-    throw new Error('Verified Google account required to submit registration.');
-  }
-
-  const uid = user.uid;
-  const ref = doc(db, 'users', uid);
-  const existing = await getDoc(ref);
-  const { lat, lng } = clampLatLng(input.lat, input.lng);
-
   const safeRole: PublicPartnerRole = VALID_PUBLIC_ROLES_SET.has(input.role)
     ? input.role
-    : 'designer';
+    : 'artisan';
 
-  const coreFields: Record<string, unknown> = {
-    fullName: clampStr(input.fullName, user.displayName || 'Lavender Partner', 160),
-    phone: clampStr(input.phone, '0900000000', 40),
-    governorate: clampStr(input.governorate, 'latakia', 64),
+  if (!user && safeRole !== 'artisan') {
+    throw new Error('Authentication (Google or Email/Password) is required for partner workspaces.');
+  }
+
+  const memberId = user
+    ? sanitizeDocId(user.uid, 'member')
+    : sanitizeDocId(`artisan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, 'artisan');
+  const uid = memberId;
+  const { lat, lng } = clampLatLng(input.lat, input.lng);
+
+  const sanitizedEmail = (input.email?.trim() || user?.email?.trim() || '').slice(0, 160);
+  const fullName = clampStr(input.fullName, user?.displayName || 'Lavender Partner', 160);
+  const birthDate = clampStr(input.birthDate, '1995-01-01', 32);
+  const phone = clampStr(input.phone, '0900000000', 40);
+  const governorate = clampStr(input.governorate, 'latakia', 64);
+  const district = clampStr(input.district, 'Center', 120);
+  const specialty = clampStr(input.specialty, 'Atelier & Supply Chain', 160);
+
+  const memberCore: Record<string, unknown> = {
+    fullName,
+    birthDate,
+    phone,
+    governorate,
+    district,
     lat,
     lng,
-    specialty: clampStr(input.specialty, 'Atelier & Supply Chain', 160),
+    specialty,
     updatedAt: serverTimestamp(),
   };
 
-  if (input.facilityName?.trim()) {
-    coreFields.facilityName = input.facilityName.trim().slice(0, 160);
+  if (sanitizedEmail) memberCore.email = sanitizedEmail;
+  if (input.facilityName?.trim()) memberCore.facilityName = input.facilityName.trim().slice(0, 160);
+  if (input.fabricFocus?.trim()) memberCore.fabricFocus = input.fabricFocus.trim().slice(0, 160);
+  if (input.portfolioUrl?.trim()) memberCore.portfolioUrl = input.portfolioUrl.trim().slice(0, 500);
+
+  if (typeof input.weeklyCapacityUnits === 'number' && Number.isFinite(input.weeklyCapacityUnits)) {
+    memberCore.weeklyCapacityUnits = Math.max(0, Math.min(100000, Math.round(input.weeklyCapacityUnits)));
   }
-  if (input.birthDate?.trim()) {
-    coreFields.birthDate = input.birthDate.trim().slice(0, 32);
+  if (typeof input.workerCount === 'number' && Number.isFinite(input.workerCount)) {
+    memberCore.workerCount = Math.max(0, Math.min(5000, Math.round(input.workerCount)));
   }
-  if (input.district?.trim()) {
-    coreFields.district = input.district.trim().slice(0, 120);
+  if (Array.isArray(input.availableFabricTypes) && input.availableFabricTypes.length > 0) {
+    memberCore.availableFabricTypes = Array.from(
+      new Set(input.availableFabricTypes.map((f) => f.trim().slice(0, 80)).filter(Boolean))
+    ).slice(0, 12);
   }
-  if (input.fabricFocus?.trim()) {
-    coreFields.fabricFocus = input.fabricFocus.trim().slice(0, 160);
+  if (input.minOrderQuantity?.trim()) {
+    memberCore.minOrderQuantity = input.minOrderQuantity.trim().slice(0, 80);
   }
-  if (input.portfolioUrl?.trim()) {
-    coreFields.portfolioUrl = input.portfolioUrl.trim().slice(0, 500);
+  if (typeof input.yearsOfExperience === 'number' && Number.isFinite(input.yearsOfExperience)) {
+    memberCore.yearsOfExperience = Math.max(0, Math.min(80, Math.round(input.yearsOfExperience)));
+  }
+  if (Array.isArray(input.coveredGovernorates) && input.coveredGovernorates.length > 0) {
+    memberCore.coveredGovernorates = Array.from(
+      new Set(input.coveredGovernorates.map((g) => g.trim().slice(0, 64)).filter(Boolean))
+    ).slice(0, 14);
+  }
+  if (typeof input.avgDeliveryFeeUsd === 'number' && Number.isFinite(input.avgDeliveryFeeUsd)) {
+    memberCore.avgDeliveryFeeUsd = Math.max(0, Math.min(500, Math.round(input.avgDeliveryFeeUsd * 100) / 100));
   }
 
+  const memberRef = doc(db, 'community_members', memberId);
   try {
-    if (existing.exists()) {
-      await updateDoc(ref, coreFields);
-      const updated = await getDoc(ref);
-      return mapDocToCommunityUser(uid, (updated.data() ?? {}) as Record<string, unknown>);
+    let existingMember = false;
+    if (user) {
+      const snap = await getDoc(memberRef).catch(() => null);
+      existingMember = Boolean(snap && snap.exists());
     }
 
-    const createPayload: Record<string, unknown> = {
-      uid,
-      email: user.email.slice(0, 160),
-      ...coreFields,
-      role: safeRole,
-      verificationStatus: 'pending' as VerificationStatus,
-      createdAt: serverTimestamp(),
-    };
-    await setDoc(ref, createPayload);
+    if (existingMember) {
+      await updateDoc(memberRef, memberCore);
+    } else {
+      await setDoc(memberRef, {
+        id: memberId,
+        uid,
+        role: safeRole,
+        status: 'pending' as VerificationStatus,
+        verified: false,
+        ...memberCore,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    // Mirror verified-email accounts into users/{uid} so existing RBAC sub-collections work seamlessly
+    if (user && user.emailVerified && user.email) {
+      const userRef = doc(db, 'users', user.uid);
+      const userSnap = await getDoc(userRef).catch(() => null);
+      const userCore: Record<string, unknown> = {
+        fullName,
+        birthDate,
+        phone,
+        governorate,
+        district,
+        lat,
+        lng,
+        specialty,
+        updatedAt: serverTimestamp(),
+      };
+      if (memberCore.facilityName) userCore.facilityName = memberCore.facilityName;
+      if (memberCore.fabricFocus) userCore.fabricFocus = memberCore.fabricFocus;
+      if (memberCore.portfolioUrl) userCore.portfolioUrl = memberCore.portfolioUrl;
+      if (typeof memberCore.weeklyCapacityUnits === 'number') {
+        userCore.capacityUnitsPerMonth = Number(memberCore.weeklyCapacityUnits) * 4;
+      }
+
+      if (userSnap && userSnap.exists()) {
+        await updateDoc(userRef, userCore);
+      } else {
+        await setDoc(userRef, {
+          uid: user.uid,
+          email: user.email.slice(0, 160),
+          role: safeRole,
+          verificationStatus: 'pending' as VerificationStatus,
+          ...userCore,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+
     return {
       uid,
-      email: user.email,
-      fullName: String(coreFields.fullName),
-      facilityName: coreFields.facilityName as string | undefined,
-      birthDate: coreFields.birthDate as string | undefined,
-      phone: String(coreFields.phone),
+      memberId,
+      email: sanitizedEmail,
+      fullName,
+      facilityName: memberCore.facilityName as string | undefined,
+      birthDate,
+      phone,
       role: safeRole,
       verificationStatus: 'pending',
-      governorate: String(coreFields.governorate),
-      district: coreFields.district as string | undefined,
+      verified: false,
+      governorate,
+      district,
       lat,
       lng,
-      specialty: String(coreFields.specialty),
-      fabricFocus: coreFields.fabricFocus as string | undefined,
-      portfolioUrl: coreFields.portfolioUrl as string | undefined,
+      specialty,
+      fabricFocus: memberCore.fabricFocus as string | undefined,
+      portfolioUrl: memberCore.portfolioUrl as string | undefined,
+      weeklyCapacityUnits: memberCore.weeklyCapacityUnits as number | undefined,
+      workerCount: memberCore.workerCount as number | undefined,
+      availableFabricTypes: memberCore.availableFabricTypes as string[] | undefined,
+      minOrderQuantity: memberCore.minOrderQuantity as string | undefined,
+      yearsOfExperience: memberCore.yearsOfExperience as number | undefined,
+      coveredGovernorates: memberCore.coveredGovernorates as string[] | undefined,
+      avgDeliveryFeeUsd: memberCore.avgDeliveryFeeUsd as number | undefined,
+      capacityUnitsPerMonth:
+        typeof memberCore.weeklyCapacityUnits === 'number'
+          ? Number(memberCore.weeklyCapacityUnits) * 4
+          : undefined,
+      createdAtMs: Date.now(),
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+    handleFirestoreError(error, OperationType.WRITE, `community_members/${memberId}`);
   }
 }
+
+export const registerCommunityPartnerInFirestore = registerCommunityMemberInFirestore;
 
 export async function updateMyPartnerWorkspaceInFirestore(
   patch: Partial<
@@ -1569,12 +1717,27 @@ export async function loadAllCommunityUsersForAdmin(): Promise<CommunityUserProf
   if (!admin) return [];
 
   try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
-    return snap.docs
-      .map((d) => mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+    const [usersSnap, membersSnap] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(100))).catch(() => null),
+      getDocs(query(collection(db, 'community_members'), limit(100))).catch(() => null),
+    ]);
+
+    const merged = new Map<string, CommunityUserProfile>();
+    usersSnap?.docs.forEach((d) => {
+      const mapped = mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>);
+      merged.set(mapped.uid, mapped);
+    });
+    membersSnap?.docs.forEach((d) => {
+      const mapped = mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>, d.id);
+      const existing = merged.get(mapped.uid);
+      merged.set(mapped.uid, existing ? { ...existing, ...mapped, memberId: d.id } : mapped);
+    });
+
+    return Array.from(merged.values()).sort(
+      (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'users');
+    handleFirestoreError(error, OperationType.LIST, 'community_members');
   }
 }
 
@@ -1589,20 +1752,39 @@ export async function verifyOrRejectPartnerInFirestore(
   if (!admin) return false;
 
   const targetUid = sanitizeDocId(partner.uid, 'user');
+  const targetMemberId = sanitizeDocId(partner.memberId || partner.uid, 'member');
   const nextRole: UserRole =
     overrideRole && VALID_ROLES_SET.has(overrideRole) ? overrideRole : partner.role;
 
   const batch = writeBatch(db);
   const userRef = doc(db, 'users', targetUid);
+  const memberRef = doc(db, 'community_members', targetMemberId);
 
-  const userPatch: Record<string, unknown> = {
-    verificationStatus: nextStatus,
-    role: nextRole,
-    verifiedBy: user.uid,
-    verifiedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  batch.update(userRef, userPatch);
+  const [existingUserSnap, existingMemberSnap] = await Promise.all([
+    getDoc(userRef).catch(() => null),
+    getDoc(memberRef).catch(() => null),
+  ]);
+
+  if (existingUserSnap && existingUserSnap.exists()) {
+    batch.update(userRef, {
+      verificationStatus: nextStatus,
+      role: nextRole,
+      verifiedBy: user.uid,
+      verifiedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (existingMemberSnap && existingMemberSnap.exists() && nextRole !== 'super_admin') {
+    batch.update(memberRef, {
+      status: nextStatus,
+      verified: nextStatus === 'verified',
+      role: nextRole,
+      verifiedBy: user.uid,
+      verifiedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   const dirRef = doc(db, 'communityDirectory', targetUid);
   if (nextStatus === 'verified' && VALID_PUBLIC_ROLES_SET.has(nextRole)) {
@@ -1629,8 +1811,14 @@ export async function verifyOrRejectPartnerInFirestore(
     if (partner.district?.trim()) dirPayload.district = partner.district.trim().slice(0, 120);
     if (partner.fabricFocus?.trim()) dirPayload.fabricFocus = partner.fabricFocus.trim().slice(0, 160);
     if (partner.portfolioUrl?.trim()) dirPayload.portfolioUrl = partner.portfolioUrl.trim().slice(0, 500);
-    if (typeof partner.capacityUnitsPerMonth === 'number') {
-      dirPayload.capacityUnitsPerMonth = Math.max(0, Math.round(partner.capacityUnitsPerMonth));
+    const capUnits =
+      typeof partner.capacityUnitsPerMonth === 'number'
+        ? partner.capacityUnitsPerMonth
+        : typeof partner.weeklyCapacityUnits === 'number'
+          ? partner.weeklyCapacityUnits * 4
+          : undefined;
+    if (typeof capUnits === 'number') {
+      dirPayload.capacityUnitsPerMonth = Math.max(0, Math.round(capUnits));
     }
     if (typeof partner.availableStockUnits === 'number') {
       dirPayload.availableStockUnits = Math.max(0, Math.round(partner.availableStockUnits));
@@ -1658,7 +1846,7 @@ export async function verifyOrRejectPartnerInFirestore(
     await batch.commit();
     return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${targetUid}`);
+    handleFirestoreError(error, OperationType.WRITE, `community_members/${targetMemberId}`);
   }
 }
 

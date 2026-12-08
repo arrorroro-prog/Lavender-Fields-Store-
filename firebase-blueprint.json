@@ -1091,6 +1091,61 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "channelId", "senderUid", "senderName", "senderRole", "messageText", "createdAt"]
+    },
+    "CommunityMember": {
+      "title": "CommunityMember",
+      "description": "Multi-step community partner registration record submitted to community_members with pending verification status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "facilityName": { "type": "string", "maxLength": 160 },
+        "birthDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "role": {
+          "type": "string",
+          "enum": ["workshop_manager", "fabric_merchant", "designer", "artisan", "shipping_partner"]
+        },
+        "status": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "verified": { "type": "boolean" },
+        "governorate": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "district": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "specialty": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fabricFocus": { "type": "string", "maxLength": 160 },
+        "portfolioUrl": { "type": "string", "maxLength": 500 },
+        "weeklyCapacityUnits": { "type": "number" },
+        "workerCount": { "type": "number" },
+        "availableFabricTypes": { "type": "array", "description": "Bounded list of up to 12 fabric types offered." },
+        "minOrderQuantity": { "type": "string", "maxLength": 80 },
+        "yearsOfExperience": { "type": "number" },
+        "coveredGovernorates": { "type": "array", "description": "Bounded list of up to 14 Syrian governorates covered." },
+        "avgDeliveryFeeUsd": { "type": "number" },
+        "verifiedBy": { "type": "string", "maxLength": 128 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "uid",
+        "fullName",
+        "birthDate",
+        "phone",
+        "role",
+        "status",
+        "verified",
+        "governorate",
+        "district",
+        "lat",
+        "lng",
+        "specialty",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1105,6 +1160,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/CommunityUser" },
       "description": "Private RBAC user profile storing role, verification status, facility info, and PII."
+    },
+    "/community_members/{memberId}": {
+      "schema": { "$ref": "#/entities/CommunityMember" },
+      "description": "Multi-step community partner applications submitted with status pending and verified false awaiting Super Admin approval."
     },
     "/users/{userId}/staff/{memberId}": {
       "schema": { "$ref": "#/entities/TeamStaffMember" },

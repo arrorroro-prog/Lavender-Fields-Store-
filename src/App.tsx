@@ -64,6 +64,7 @@ import {
   normalizeSkuCode,
 } from './data/designersAtelier';
 import { AtelierGarmentPlate } from './components/AtelierGarmentPlate';
+import { StackedProductDeck } from './components/StackedProductDeck';
 import { AddModelModal } from './components/AddModelModal';
 import { DesignersAtelierSection } from './components/DesignersAtelierSection';
 import {
@@ -4667,9 +4668,40 @@ export default function App() {
               </div>
             )}
 
-            {/* Compact 3-Column Gallery */}
-            <div className="gallery-grid">
-              {visiblePieces.length === 0 ? (
+            {/* Interactive Stacked Glass Card Deck (Winter Collection) */}
+            <StackedProductDeck
+              pieces={visiblePieces}
+              lang={lang}
+              deckAriaLabel={
+                isAr ? 'مجموعة أوراق عرض التشكيلة الشتوية' : 'Winter Collection Interactive Card Deck'
+              }
+              getPieceSelection={getPieceSelection}
+              onUpdateSelection={updatePieceSelection}
+              wishlist={wishlist}
+              onToggleWishlist={toggleWishlist}
+              onSharePiece={handleSharePiece}
+              onOpenQuickView={openQuickView}
+              onAddToBag={(piece, colorId, size) =>
+                addItemsToBag([{ pieceId: piece.id, colorId, size }])
+              }
+              buildWhatsappHref={buildPieceWhatsappHref}
+              customPhotos={customPhotos}
+              brokenImages={brokenImages}
+              onImageError={(pieceId) =>
+                setBrokenImages((prev) => ({ ...prev, [pieceId]: true }))
+              }
+              onUploadCustomPhoto={handleCustomPhotoUpload}
+              adminMode={adminMode}
+              renderCardAdminControls={renderCardAdminControls}
+              renderCardPriceBlock={renderCardPriceBlock}
+              getSectionLabel={(piece) => {
+                const baseCat = CATEGORY_LABELS[piece.category][lang];
+                const attrDesigner = findDesignerBySku(designers, piece.code);
+                return attrDesigner
+                  ? `${baseCat} · ${isAr ? attrDesigner.arabicName : attrDesigner.name}`
+                  : baseCat;
+              }}
+              emptyContent={
                 <div className="gallery-empty-state">
                   <p>
                     {showWishlistOnly && wishlist.length === 0
@@ -4690,351 +4722,12 @@ export default function App() {
                       : `Show All ${catalogPieces.length} Pieces`}
                   </button>
                 </div>
-              ) : (
-                visiblePieces.map((piece) => {
-                  const defaultColorObj = COLOR_MAP[piece.defaultColor];
-                  const currentSelection = getPieceSelection(piece);
-                  const activeColorObj = COLOR_MAP[currentSelection.colorId];
-                  const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
-                  const isWishlisted = wishlist.includes(piece.id);
-                  const pieceTitle = isAr ? piece.arabicName : piece.name;
+              }
+            />
 
-                  return (
-                    <article
-                      key={piece.id}
-                      className="gallery-card"
-                      onClick={() => openQuickView(piece.id)}
-                    >
-                      <div className="gallery-visual">
-                        <button
-                          type="button"
-                          className={`wishlist-card-btn${
-                            isWishlisted ? ' is-wishlisted' : ''
-                          }`}
-                          aria-pressed={isWishlisted}
-                          aria-label={
-                            isAr
-                              ? isWishlisted
-                                ? `إزالة ${pieceTitle} من المفضلة`
-                                : `إضافة ${pieceTitle} إلى المفضلة`
-                              : isWishlisted
-                                ? `Remove ${pieceTitle} from wishlist`
-                                : `Add ${pieceTitle} to wishlist`
-                          }
-                          title={
-                            isAr
-                              ? isWishlisted
-                                ? 'في المفضلة'
-                                : 'أضيفي للمفضلة'
-                              : isWishlisted
-                                ? 'Saved to Wishlist'
-                                : 'Save to Wishlist'
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleWishlist(piece.id);
-                          }}
-                        >
-                          <svg
-                            width="16"
-                            height="16"
-                            viewBox="0 0 24 24"
-                            fill={isWishlisted ? 'currentColor' : 'none'}
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        </button>
-
-                        <button
-                          type="button"
-                          className="share-card-btn"
-                          aria-label={
-                            isAr
-                              ? `مشاركة ${pieceTitle}`
-                              : `Share ${pieceTitle}`
-                          }
-                          title={isAr ? 'مشاركة الموديل' : 'Share Model'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleSharePiece(piece);
-                          }}
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
-                            <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
-                            <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
-                            <path
-                              d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                            />
-                          </svg>
-                        </button>
-
-                        {(customPhotos[piece.id] || piece.image) &&
-                        !brokenImages[piece.id] ? (
-                          <img
-                            src={customPhotos[piece.id] ?? piece.image}
-                            alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
-                            className="gallery-img"
-                            referrerPolicy="no-referrer"
-                            onError={() =>
-                              setBrokenImages((prev) => ({
-                                ...prev,
-                                [piece.id]: true,
-                              }))
-                            }
-                          />
-                        ) : (
-                          <AtelierGarmentPlate
-                            variant={piece.atelierPlate ?? 'belgravia'}
-                            colorId={currentSelection.colorId}
-                            code={piece.code}
-                            title={pieceTitle}
-                            weightLabel={pieceSpecs.weight.split('·')[0].trim()}
-                            lang={lang}
-                          />
-                        )}
-
-                        {adminMode && (
-                          <label
-                            className="upload-photo-trigger"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="sr-only-file"
-                              aria-label={
-                                isAr
-                                  ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                                  : `Upload custom photo for ${piece.name}`
-                              }
-                              onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                            />
-                            <svg
-                              width="13"
-                              height="13"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              aria-hidden="true"
-                            >
-                              <path
-                                d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                                stroke="currentColor"
-                                strokeWidth="1.7"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                            </svg>
-                            <span>
-                              {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                            </span>
-                          </label>
-                        )}
-
-                      {renderCardAdminControls(piece)}
-
-                      <span className="gallery-quickview-pill">
-                        {isAr ? 'معاينة سريعة' : 'Quick View'}
-                      </span>
-                    </div>
-
-                    <div className="gallery-card-body">
-                      <div className="gallery-kicker">
-                        <span className="gallery-sku tabular-nums">
-                          {`SKU: ${piece.code}`}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{CATEGORY_LABELS[piece.category][lang]}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {isAr
-                            ? SEASON_LABEL_MAP[getPiecePrimarySeason(piece)].ar.split(' (')[0]
-                            : SEASON_LABEL_MAP[getPiecePrimarySeason(piece)].en}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {isAr
-                            ? OCCASION_LABEL_MAP[getPiecePrimaryOccasion(piece)].arShort
-                            : OCCASION_LABEL_MAP[getPiecePrimaryOccasion(piece)].enShort}
-                        </span>
-                        {(() => {
-                          const attrDesigner = findDesignerBySku(
-                            designers,
-                            piece.code
-                          );
-                          if (!attrDesigner) return null;
-                          return (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="gallery-designer-attr">
-                                {isAr
-                                  ? `تصميم ${attrDesigner.arabicName}`
-                                  : `By ${attrDesigner.name}`}
-                              </span>
-                            </>
-                          );
-                        })()}
-                      </div>
-
-                      <div className="gallery-title-row">
-                        <h3 className="gallery-name">
-                          {isAr ? piece.arabicName : piece.name}
-                        </h3>
-                        {renderCardPriceBlock(piece)}
-                      </div>
-
-                      <div
-                        className="gallery-card-options"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'اللون:' : 'Shade:'}{' '}
-                            <strong>
-                              {isAr
-                                ? activeColorObj.arabicName
-                                : activeColorObj.name}
-                            </strong>
-                          </span>
-                          <div
-                            className="gallery-color-row"
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري اللون لـ ${piece.arabicName}`
-                                : `Select shade for ${piece.name}`
-                            }
-                          >
-                            {piece.availableColors.map((cid) => {
-                              const c = COLOR_MAP[cid];
-                              const isSelected =
-                                currentSelection.colorId === cid;
-                              const cLabel = isAr ? c.arabicName : c.name;
-                              return (
-                                <button
-                                  key={cid}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  aria-label={cLabel}
-                                  title={cLabel}
-                                  className={`gallery-color-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      colorId: cid,
-                                    });
-                                  }}
-                                >
-                                  <span
-                                    className="gallery-color-fill"
-                                    style={{ backgroundColor: c.hex }}
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'المقاس:' : 'Size:'}{' '}
-                            <strong className="tabular-nums">
-                              {currentSelection.size}
-                            </strong>
-                          </span>
-                          <div
-                            className={`gallery-size-row ${getSizeRowCountClass(
-                              (piece.availableSizes ?? SIZES).length
-                            )}`.trim()}
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري المقاس لـ ${piece.arabicName}`
-                                : `Select size for ${piece.name}`
-                            }
-                          >
-                            {(piece.availableSizes ?? SIZES).map((sz) => {
-                              const isSelected = currentSelection.size === sz;
-                              return (
-                                <button
-                                  key={sz}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  className={`gallery-size-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      size: sz,
-                                    });
-                                  }}
-                                >
-                                  {sz}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="gallery-card-actions">
-                        <a
-                          href={buildPieceWhatsappHref(piece, currentSelection)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="gallery-whatsapp-btn"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr
-                              ? `اطلبي عبر واتساب (${WHATSAPP_NUMBER})`
-                              : `Order via WhatsApp (${WHATSAPP_NUMBER})`}
-                          </span>
-                        </a>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })
-              )}
-
-              {/* Complete 7-Piece Capsule Suite Companion Card */}
-              {!hasActiveFilters && (
+            {/* Complete Capsule Suite Companion Card */}
+            {!hasActiveFilters && (
+              <div className="capsule-suite-deck-wrap">
                 <aside className="capsule-suite-card">
                   <div>
                     <p className="editorial-kicker">
@@ -5127,8 +4820,8 @@ export default function App() {
                     </button>
                   </div>
                 </aside>
-              )}
               </div>
+            )}
           </div>
         </section>
 
@@ -5265,321 +4958,46 @@ export default function App() {
               )}
             </div>
 
-            <div className="gallery-grid">
-              {denimFilteredPieces.map((piece) => {
-                const defaultColorObj = COLOR_MAP[piece.defaultColor];
-                const currentSelection = getPieceSelection(piece);
-                const activeColorObj = COLOR_MAP[currentSelection.colorId];
-                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
-                const isWishlisted = wishlist.includes(piece.id);
-                const pieceTitle = isAr ? piece.arabicName : piece.name;
+            {/* Interactive Stacked Glass Card Deck (Denim Atelier) */}
+            <StackedProductDeck
+              pieces={denimFilteredPieces}
+              lang={lang}
+              deckAriaLabel={
+                isAr ? 'مجموعة أوراق عرض خط الجينز' : 'Denim Atelier Interactive Card Deck'
+              }
+              getPieceSelection={getPieceSelection}
+              onUpdateSelection={updatePieceSelection}
+              wishlist={wishlist}
+              onToggleWishlist={toggleWishlist}
+              onSharePiece={handleSharePiece}
+              onOpenQuickView={openQuickView}
+              onAddToBag={(piece, colorId, size) =>
+                addItemsToBag([{ pieceId: piece.id, colorId, size }])
+              }
+              buildWhatsappHref={buildPieceWhatsappHref}
+              customPhotos={customPhotos}
+              brokenImages={brokenImages}
+              onImageError={(pieceId) =>
+                setBrokenImages((prev) => ({ ...prev, [pieceId]: true }))
+              }
+              onUploadCustomPhoto={handleCustomPhotoUpload}
+              adminMode={adminMode}
+              renderCardAdminControls={renderCardAdminControls}
+              renderCardPriceBlock={renderCardPriceBlock}
+              getSectionLabel={(piece) => {
+                if (piece.denimSubcategory === 'denim-skirts') {
+                  return DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang];
+                }
                 const cutMeta = piece.denimCut
                   ? DENIM_CUTS.find((c) => c.id === piece.denimCut)
                   : undefined;
-
-                return (
-                  <article
-                    key={piece.id}
-                    className="gallery-card"
-                    onClick={() => openQuickView(piece.id)}
-                  >
-                    <div className="gallery-visual">
-                      <button
-                        type="button"
-                        className={`wishlist-card-btn${
-                          isWishlisted ? ' is-wishlisted' : ''
-                        }`}
-                        aria-pressed={isWishlisted}
-                        aria-label={
-                          isAr
-                            ? isWishlisted
-                              ? `إزالة ${pieceTitle} من المفضلة`
-                              : `إضافة ${pieceTitle} إلى المفضلة`
-                            : isWishlisted
-                              ? `Remove ${pieceTitle} from wishlist`
-                              : `Add ${pieceTitle} to wishlist`
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleWishlist(piece.id);
-                        }}
-                      >
-                        <svg
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill={isWishlisted ? 'currentColor' : 'none'}
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="share-card-btn"
-                        aria-label={
-                          isAr
-                            ? `مشاركة ${pieceTitle}`
-                            : `Share ${pieceTitle}`
-                        }
-                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSharePiece(piece);
-                        }}
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <path
-                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      </button>
-
-                      {(customPhotos[piece.id] || piece.image) &&
-                      !brokenImages[piece.id] ? (
-                        <img
-                          src={customPhotos[piece.id] ?? piece.image}
-                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
-                          className="gallery-img"
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setBrokenImages((prev) => ({
-                              ...prev,
-                              [piece.id]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        <AtelierGarmentPlate
-                          variant={piece.atelierPlate ?? 'belgravia'}
-                          colorId={currentSelection.colorId}
-                          code={piece.code}
-                          title={pieceTitle}
-                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
-                          lang={lang}
-                        />
-                      )}
-
-                      {adminMode && (
-                        <label
-                          className="upload-photo-trigger"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="sr-only-file"
-                            aria-label={
-                              isAr
-                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                                : `Upload custom photo for ${piece.name}`
-                            }
-                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                          />
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                          </span>
-                        </label>
-                      )}
-
-                      {renderCardAdminControls(piece)}
-
-                      <span className="gallery-quickview-pill">
-                        {isAr ? 'معاينة سريعة' : 'Quick View'}
-                      </span>
-                    </div>
-
-                    <div className="gallery-card-body">
-                      <div className="gallery-kicker">
-                        <span className="gallery-sku tabular-nums">
-                          {`SKU: ${piece.code}`}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {piece.denimSubcategory === 'denim-skirts'
-                            ? DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]
-                            : cutMeta
-                              ? isAr
-                                ? cutMeta.ar
-                                : cutMeta.en
-                              : DENIM_SUBCATEGORY_LABELS.jeans[lang]}
-                        </span>
-                      </div>
-
-                      <div className="gallery-title-row">
-                        <h3 className="gallery-name">
-                          {isAr ? piece.arabicName : piece.name}
-                        </h3>
-                        {renderCardPriceBlock(piece)}
-                      </div>
-
-                      <div
-                        className="gallery-card-options"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'اللون:' : 'Shade:'}{' '}
-                            <strong>
-                              {isAr
-                                ? activeColorObj.arabicName
-                                : activeColorObj.name}
-                            </strong>
-                          </span>
-                          <div
-                            className="gallery-color-row"
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري اللون لـ ${piece.arabicName}`
-                                : `Select shade for ${piece.name}`
-                            }
-                          >
-                            {piece.availableColors.map((cid) => {
-                              const c = COLOR_MAP[cid];
-                              const isSelected =
-                                currentSelection.colorId === cid;
-                              const cLabel = isAr ? c.arabicName : c.name;
-                              return (
-                                <button
-                                  key={cid}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  aria-label={cLabel}
-                                  title={cLabel}
-                                  className={`gallery-color-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      colorId: cid,
-                                    });
-                                  }}
-                                >
-                                  <span
-                                    className="gallery-color-fill"
-                                    style={{ backgroundColor: c.hex }}
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'المقاس:' : 'Size:'}{' '}
-                            <strong className="tabular-nums">
-                              {currentSelection.size}
-                            </strong>
-                          </span>
-                          <div
-                            className={`gallery-size-row ${getSizeRowCountClass(
-                              (piece.availableSizes ?? SIZES).length
-                            )}`.trim()}
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري المقاس لـ ${piece.arabicName}`
-                                : `Select size for ${piece.name}`
-                            }
-                          >
-                            {(piece.availableSizes ?? SIZES).map((sz) => {
-                              const isSelected = currentSelection.size === sz;
-                              return (
-                                <button
-                                  key={sz}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  className={`gallery-size-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      size: sz,
-                                    });
-                                  }}
-                                >
-                                  {sz}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="gallery-card-actions">
-                        <a
-                          href={buildPieceWhatsappHref(piece, currentSelection)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="gallery-whatsapp-btn"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr
-                              ? `اطلبي عبر واتساب (${WHATSAPP_NUMBER})`
-                              : `Order via WhatsApp (${WHATSAPP_NUMBER})`}
-                          </span>
-                        </a>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                return cutMeta
+                  ? isAr
+                    ? cutMeta.ar
+                    : cutMeta.en
+                  : DENIM_SUBCATEGORY_LABELS.jeans[lang];
+              }}
+            />
           </div>
         </section>
 
@@ -5703,364 +5121,43 @@ export default function App() {
                 })()}
             </div>
 
-            <div className="gallery-grid">
-              {fabricsFilteredPieces.map((piece) => {
-                const defaultColorObj = COLOR_MAP[piece.defaultColor];
-                const currentSelection = getPieceSelection(piece);
-                const activeColorObj = COLOR_MAP[currentSelection.colorId];
-                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
-                const isWishlisted = wishlist.includes(piece.id);
-                const pieceTitle = isAr ? piece.arabicName : piece.name;
+            {/* Interactive Stacked Glass Card Deck (Fabrics & Trousers) */}
+            <StackedProductDeck
+              pieces={fabricsFilteredPieces}
+              lang={lang}
+              deckAriaLabel={
+                isAr ? 'مجموعة أوراق عرض خط الأقمشة والبناطيل' : 'Fabrics & Trousers Interactive Card Deck'
+              }
+              getPieceSelection={getPieceSelection}
+              onUpdateSelection={updatePieceSelection}
+              wishlist={wishlist}
+              onToggleWishlist={toggleWishlist}
+              onSharePiece={handleSharePiece}
+              onOpenQuickView={openQuickView}
+              onAddToBag={(piece, colorId, size) =>
+                addItemsToBag([{ pieceId: piece.id, colorId, size }])
+              }
+              buildWhatsappHref={buildPieceWhatsappHref}
+              customPhotos={customPhotos}
+              brokenImages={brokenImages}
+              onImageError={(pieceId) =>
+                setBrokenImages((prev) => ({ ...prev, [pieceId]: true }))
+              }
+              onUploadCustomPhoto={handleCustomPhotoUpload}
+              adminMode={adminMode}
+              renderCardAdminControls={renderCardAdminControls}
+              renderCardPriceBlock={renderCardPriceBlock}
+              getSectionLabel={(piece) => {
                 const fabricMeta = piece.fabricTrouserType
-                  ? FABRIC_TROUSER_TYPES.find(
-                      (f) => f.id === piece.fabricTrouserType
-                    )
+                  ? FABRIC_TROUSER_TYPES.find((f) => f.id === piece.fabricTrouserType)
                   : undefined;
-                const pieceSizes = piece.availableSizes ?? ['S', 'M', 'L', 'XL'];
-
-                return (
-                  <article
-                    key={piece.id}
-                    className="gallery-card"
-                    onClick={() => openQuickView(piece.id)}
-                  >
-                    <div className="gallery-visual">
-                      <button
-                        type="button"
-                        className={`wishlist-card-btn${
-                          isWishlisted ? ' is-wishlisted' : ''
-                        }`}
-                        aria-pressed={isWishlisted}
-                        aria-label={
-                          isAr
-                            ? isWishlisted
-                              ? `إزالة ${pieceTitle} من المفضلة`
-                              : `إضافة ${pieceTitle} إلى المفضلة`
-                            : isWishlisted
-                              ? `Remove ${pieceTitle} from wishlist`
-                              : `Add ${pieceTitle} to wishlist`
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleWishlist(piece.id);
-                        }}
-                      >
-                        <svg
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill={isWishlisted ? 'currentColor' : 'none'}
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="share-card-btn"
-                        aria-label={
-                          isAr
-                            ? `مشاركة ${pieceTitle}`
-                            : `Share ${pieceTitle}`
-                        }
-                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSharePiece(piece);
-                        }}
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <path
-                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      </button>
-
-                      {(customPhotos[piece.id] || piece.image) &&
-                      !brokenImages[piece.id] ? (
-                        <img
-                          src={customPhotos[piece.id] ?? piece.image}
-                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
-                          className="gallery-img"
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setBrokenImages((prev) => ({
-                              ...prev,
-                              [piece.id]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        <AtelierGarmentPlate
-                          variant={piece.atelierPlate ?? 'belgravia'}
-                          colorId={currentSelection.colorId}
-                          code={piece.code}
-                          title={pieceTitle}
-                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
-                          lang={lang}
-                        />
-                      )}
-
-                      {adminMode && (
-                        <label
-                          className="upload-photo-trigger"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="sr-only-file"
-                            aria-label={
-                              isAr
-                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                                : `Upload custom photo for ${piece.name}`
-                            }
-                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                          />
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                          </span>
-                        </label>
-                      )}
-
-                      {renderCardAdminControls(piece)}
-
-                      <span className="gallery-quickview-pill">
-                        {isAr ? 'معاينة سريعة' : 'Quick View'}
-                      </span>
-                    </div>
-
-                    <div className="gallery-card-body">
-                      <div className="gallery-kicker">
-                        <span className="gallery-sku tabular-nums">
-                          {`SKU: ${piece.code}`}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {fabricMeta
-                            ? isAr
-                              ? fabricMeta.ar
-                              : `${fabricMeta.en} (${fabricMeta.ar.split(' (')[0]})`
-                            : CATEGORY_LABELS['Fabric Trousers'][lang]}
-                        </span>
-                      </div>
-
-                      <div className="gallery-title-row">
-                        <h3 className="gallery-name">
-                          {isAr ? piece.arabicName : piece.name}
-                        </h3>
-                        {renderCardPriceBlock(piece)}
-                      </div>
-
-                      <p className="fabric-card-blurb">
-                        {isAr ? piece.arabicTagline : piece.tagline}
-                      </p>
-
-                      <div
-                        className="gallery-card-options"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'اللون:' : 'Shade:'}{' '}
-                            <strong>
-                              {isAr
-                                ? activeColorObj.arabicName
-                                : activeColorObj.name}
-                            </strong>
-                          </span>
-                          <div
-                            className="gallery-color-row"
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري اللون لـ ${piece.arabicName}`
-                                : `Select shade for ${piece.name}`
-                            }
-                          >
-                            {piece.availableColors.map((cid) => {
-                              const c = COLOR_MAP[cid];
-                              const isSelected =
-                                currentSelection.colorId === cid;
-                              const cLabel = isAr ? c.arabicName : c.name;
-                              return (
-                                <button
-                                  key={cid}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  aria-label={cLabel}
-                                  title={cLabel}
-                                  className={`gallery-color-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      colorId: cid,
-                                    });
-                                  }}
-                                >
-                                  <span
-                                    className="gallery-color-fill"
-                                    style={{ backgroundColor: c.hex }}
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'المقاسات المتوفرة:' : 'Available Sizes:'}{' '}
-                            <strong className="tabular-nums">
-                              {currentSelection.size}
-                            </strong>
-                          </span>
-                          <div
-                            className={`gallery-size-row ${getSizeRowCountClass(
-                              pieceSizes.length
-                            )}`.trim()}
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري المقاس لـ ${piece.arabicName}`
-                                : `Select size for ${piece.name}`
-                            }
-                          >
-                            {pieceSizes.map((sz) => {
-                              const isSelected = currentSelection.size === sz;
-                              return (
-                                <button
-                                  key={sz}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  className={`gallery-size-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      size: sz,
-                                    });
-                                  }}
-                                >
-                                  {sz}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div
-                        className="gallery-card-actions-dual"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="gallery-add-bag-btn"
-                          onClick={() =>
-                            addItemsToBag([
-                              {
-                                pieceId: piece.id,
-                                colorId: currentSelection.colorId,
-                                size: currentSelection.size,
-                              },
-                            ])
-                          }
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M6 7h12l1.2 13H4.8L6 7Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinejoin="round"
-                            />
-                            <path
-                              d="M9 7V5.5a3 3 0 0 1 6 0V7"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}
-                          </span>
-                        </button>
-
-                        <a
-                          href={buildPieceWhatsappHref(piece, currentSelection)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="gallery-whatsapp-btn"
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'اطلب عبر واتساب' : 'Order via WhatsApp'}
-                          </span>
-                        </a>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                return fabricMeta
+                  ? isAr
+                    ? fabricMeta.ar
+                    : fabricMeta.en
+                  : CATEGORY_LABELS['Fabric Trousers'][lang];
+              }}
+            />
           </div>
         </section>
 
@@ -6189,368 +5286,43 @@ export default function App() {
                 })()}
             </div>
 
-            <div className="gallery-grid">
-              {topsFilteredPieces.map((piece) => {
-                const defaultColorObj = COLOR_MAP[piece.defaultColor];
-                const currentSelection = getPieceSelection(piece);
-                const activeColorObj = COLOR_MAP[currentSelection.colorId];
-                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
-                const isWishlisted = wishlist.includes(piece.id);
-                const pieceTitle = isAr ? piece.arabicName : piece.name;
+            {/* Interactive Stacked Glass Card Deck (Tops & Blouses) */}
+            <StackedProductDeck
+              pieces={topsFilteredPieces}
+              lang={lang}
+              deckAriaLabel={
+                isAr ? 'مجموعة أوراق عرض البلوز والكنزات' : 'Tops & Blouses Interactive Card Deck'
+              }
+              getPieceSelection={getPieceSelection}
+              onUpdateSelection={updatePieceSelection}
+              wishlist={wishlist}
+              onToggleWishlist={toggleWishlist}
+              onSharePiece={handleSharePiece}
+              onOpenQuickView={openQuickView}
+              onAddToBag={(piece, colorId, size) =>
+                addItemsToBag([{ pieceId: piece.id, colorId, size }])
+              }
+              buildWhatsappHref={buildPieceWhatsappHref}
+              customPhotos={customPhotos}
+              brokenImages={brokenImages}
+              onImageError={(pieceId) =>
+                setBrokenImages((prev) => ({ ...prev, [pieceId]: true }))
+              }
+              onUploadCustomPhoto={handleCustomPhotoUpload}
+              adminMode={adminMode}
+              renderCardAdminControls={renderCardAdminControls}
+              renderCardPriceBlock={renderCardPriceBlock}
+              getSectionLabel={(piece) => {
                 const topMeta = piece.topSubcategory
                   ? TOPS_SUBCATEGORIES.find((t) => t.id === piece.topSubcategory)
                   : undefined;
-                const pieceSizes = piece.availableSizes ?? ['S', 'M', 'L', 'XL'];
-
-                return (
-                  <article
-                    key={piece.id}
-                    className="gallery-card"
-                    onClick={() => openQuickView(piece.id)}
-                  >
-                    <div className="gallery-visual">
-                      <button
-                        type="button"
-                        className={`wishlist-card-btn${
-                          isWishlisted ? ' is-wishlisted' : ''
-                        }`}
-                        aria-pressed={isWishlisted}
-                        aria-label={
-                          isAr
-                            ? isWishlisted
-                              ? `إزالة ${pieceTitle} من المفضلة`
-                              : `إضافة ${pieceTitle} إلى المفضلة`
-                            : isWishlisted
-                              ? `Remove ${pieceTitle} from wishlist`
-                              : `Add ${pieceTitle} to wishlist`
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleWishlist(piece.id);
-                        }}
-                      >
-                        <svg
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill={isWishlisted ? 'currentColor' : 'none'}
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="share-card-btn"
-                        aria-label={
-                          isAr
-                            ? `مشاركة ${pieceTitle}`
-                            : `Share ${pieceTitle}`
-                        }
-                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSharePiece(piece);
-                        }}
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <path
-                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      </button>
-
-                      {(customPhotos[piece.id] || piece.image) &&
-                      !brokenImages[piece.id] ? (
-                        <img
-                          src={customPhotos[piece.id] ?? piece.image}
-                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
-                          className="gallery-img"
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setBrokenImages((prev) => ({
-                              ...prev,
-                              [piece.id]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        <AtelierGarmentPlate
-                          variant={piece.atelierPlate ?? 'solace'}
-                          colorId={currentSelection.colorId}
-                          code={piece.code}
-                          title={pieceTitle}
-                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
-                          lang={lang}
-                        />
-                      )}
-
-                      {adminMode && (
-                        <label
-                          className="upload-photo-trigger"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="sr-only-file"
-                            aria-label={
-                              isAr
-                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                                : `Upload custom photo for ${piece.name}`
-                            }
-                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                          />
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                          </span>
-                        </label>
-                      )}
-
-                      {renderCardAdminControls(piece)}
-
-                      <span className="gallery-quickview-pill">
-                        {isAr ? 'معاينة سريعة' : 'Quick View'}
-                      </span>
-                    </div>
-
-                    <div className="gallery-card-body">
-                      <div className="gallery-kicker">
-                        <span className="gallery-sku tabular-nums">
-                          {`SKU: ${piece.code}`}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {topMeta
-                            ? isAr
-                              ? topMeta.ar
-                              : `${topMeta.en} (${topMeta.ar.split(' (')[0]})`
-                            : CATEGORY_LABELS['Shirts & Blouses'][lang]}
-                        </span>
-                      </div>
-
-                      <div className="gallery-title-row">
-                        <h3 className="gallery-name">
-                          {isAr ? piece.arabicName : piece.name}
-                        </h3>
-                        {renderCardPriceBlock(piece)}
-                      </div>
-
-                      <p className="fabric-card-blurb">
-                        {isAr ? piece.arabicTagline : piece.tagline}
-                      </p>
-
-                      <div
-                        className="gallery-card-options"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'اللون:' : 'Shade:'}{' '}
-                            <strong>
-                              {isAr
-                                ? activeColorObj.arabicName
-                                : activeColorObj.name}
-                            </strong>
-                          </span>
-                          <div
-                            className="gallery-color-row"
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري اللون لـ ${piece.arabicName}`
-                                : `Select shade for ${piece.name}`
-                            }
-                          >
-                            {piece.availableColors.map((cid) => {
-                              const c = COLOR_MAP[cid];
-                              const isSelected =
-                                currentSelection.colorId === cid;
-                              const cLabel = isAr ? c.arabicName : c.name;
-                              return (
-                                <button
-                                  key={cid}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  aria-label={cLabel}
-                                  title={cLabel}
-                                  className={`gallery-color-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      colorId: cid,
-                                    });
-                                  }}
-                                >
-                                  <span
-                                    className="gallery-color-fill"
-                                    style={{ backgroundColor: c.hex }}
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'المقاسات المتوفرة:' : 'Available Sizes:'}{' '}
-                            <strong className="tabular-nums">
-                              {currentSelection.size === 'One Size' && isAr
-                                ? 'One Size (يناسب S إلى XL)'
-                                : currentSelection.size}
-                            </strong>
-                          </span>
-                          <div
-                            className={`gallery-size-row ${getSizeRowCountClass(
-                              pieceSizes.length
-                            )}`.trim()}
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري المقاس لـ ${piece.arabicName}`
-                                : `Select size for ${piece.name}`
-                            }
-                          >
-                            {pieceSizes.map((sz) => {
-                              const isSelected = currentSelection.size === sz;
-                              const szLabel =
-                                sz === 'One Size' && isAr
-                                  ? 'One Size (يناسب من S إلى XL)'
-                                  : sz;
-                              return (
-                                <button
-                                  key={sz}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  className={`gallery-size-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      size: sz,
-                                    });
-                                  }}
-                                >
-                                  {szLabel}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div
-                        className="gallery-card-actions-dual"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="gallery-add-bag-btn"
-                          onClick={() =>
-                            addItemsToBag([
-                              {
-                                pieceId: piece.id,
-                                colorId: currentSelection.colorId,
-                                size: currentSelection.size,
-                              },
-                            ])
-                          }
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M6 7h12l1.2 13H4.8L6 7Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinejoin="round"
-                            />
-                            <path
-                              d="M9 7V5.5a3 3 0 0 1 6 0V7"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}
-                          </span>
-                        </button>
-
-                        <a
-                          href={buildPieceWhatsappHref(piece, currentSelection)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="gallery-whatsapp-btn"
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'اطلب عبر واتساب' : 'Order via WhatsApp'}
-                          </span>
-                        </a>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                return topMeta
+                  ? isAr
+                    ? topMeta.ar
+                    : topMeta.en
+                  : CATEGORY_LABELS['Shirts & Blouses'][lang];
+              }}
+            />
           </div>
         </section>
 
@@ -6680,368 +5452,43 @@ export default function App() {
                 })()}
             </div>
 
-            <div className="gallery-grid">
-              {coatsFilteredPieces.map((piece) => {
-                const defaultColorObj = COLOR_MAP[piece.defaultColor];
-                const currentSelection = getPieceSelection(piece);
-                const activeColorObj = COLOR_MAP[currentSelection.colorId];
-                const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
-                const isWishlisted = wishlist.includes(piece.id);
-                const pieceTitle = isAr ? piece.arabicName : piece.name;
+            {/* Interactive Stacked Glass Card Deck (Coats & Jackets) */}
+            <StackedProductDeck
+              pieces={coatsFilteredPieces}
+              lang={lang}
+              deckAriaLabel={
+                isAr ? 'مجموعة أوراق عرض المعاطف والجاكيتات' : 'Coats & Jackets Interactive Card Deck'
+              }
+              getPieceSelection={getPieceSelection}
+              onUpdateSelection={updatePieceSelection}
+              wishlist={wishlist}
+              onToggleWishlist={toggleWishlist}
+              onSharePiece={handleSharePiece}
+              onOpenQuickView={openQuickView}
+              onAddToBag={(piece, colorId, size) =>
+                addItemsToBag([{ pieceId: piece.id, colorId, size }])
+              }
+              buildWhatsappHref={buildPieceWhatsappHref}
+              customPhotos={customPhotos}
+              brokenImages={brokenImages}
+              onImageError={(pieceId) =>
+                setBrokenImages((prev) => ({ ...prev, [pieceId]: true }))
+              }
+              onUploadCustomPhoto={handleCustomPhotoUpload}
+              adminMode={adminMode}
+              renderCardAdminControls={renderCardAdminControls}
+              renderCardPriceBlock={renderCardPriceBlock}
+              getSectionLabel={(piece) => {
                 const coatMeta = piece.coatSubcategory
                   ? COAT_SUBCATEGORIES.find((c) => c.id === piece.coatSubcategory)
                   : undefined;
-                const pieceSizes = piece.availableSizes ?? ['S', 'M', 'L', 'XL'];
-
-                return (
-                  <article
-                    key={piece.id}
-                    className="gallery-card"
-                    onClick={() => openQuickView(piece.id)}
-                  >
-                    <div className="gallery-visual">
-                      <button
-                        type="button"
-                        className={`wishlist-card-btn${
-                          isWishlisted ? ' is-wishlisted' : ''
-                        }`}
-                        aria-pressed={isWishlisted}
-                        aria-label={
-                          isAr
-                            ? isWishlisted
-                              ? `إزالة ${pieceTitle} من المفضلة`
-                              : `إضافة ${pieceTitle} إلى المفضلة`
-                            : isWishlisted
-                              ? `Remove ${pieceTitle} from wishlist`
-                              : `Add ${pieceTitle} to wishlist`
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleWishlist(piece.id);
-                        }}
-                      >
-                        <svg
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill={isWishlisted ? 'currentColor' : 'none'}
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="share-card-btn"
-                        aria-label={
-                          isAr
-                            ? `مشاركة ${pieceTitle}`
-                            : `Share ${pieceTitle}`
-                        }
-                        title={isAr ? 'مشاركة الموديل' : 'Share Model'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSharePiece(piece);
-                        }}
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.7" />
-                          <path
-                            d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      </button>
-
-                      {(customPhotos[piece.id] || piece.image) &&
-                      !brokenImages[piece.id] ? (
-                        <img
-                          src={customPhotos[piece.id] ?? piece.image}
-                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
-                          className="gallery-img"
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setBrokenImages((prev) => ({
-                              ...prev,
-                              [piece.id]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        <AtelierGarmentPlate
-                          variant={piece.atelierPlate ?? 'belgravia'}
-                          colorId={currentSelection.colorId}
-                          code={piece.code}
-                          title={pieceTitle}
-                          weightLabel={pieceSpecs.weight.split('·')[0].trim()}
-                          lang={lang}
-                        />
-                      )}
-
-                      {adminMode && (
-                        <label
-                          className="upload-photo-trigger"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="sr-only-file"
-                            aria-label={
-                              isAr
-                                ? `رفع صورة مخصصة لـ ${piece.arabicName}`
-                                : `Upload custom photo for ${piece.name}`
-                            }
-                            onChange={(e) => handleCustomPhotoUpload(piece.id, e)}
-                          />
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'رفع صورة مخصصة' : 'Upload Custom Photo'}
-                          </span>
-                        </label>
-                      )}
-
-                      {renderCardAdminControls(piece)}
-
-                      <span className="gallery-quickview-pill">
-                        {isAr ? 'معاينة سريعة' : 'Quick View'}
-                      </span>
-                    </div>
-
-                    <div className="gallery-card-body">
-                      <div className="gallery-kicker">
-                        <span className="gallery-sku tabular-nums">
-                          {`SKU: ${piece.code}`}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {coatMeta
-                            ? isAr
-                              ? coatMeta.ar
-                              : `${coatMeta.en} (${coatMeta.ar.split(' (')[0]})`
-                            : CATEGORY_LABELS['Coats & Jackets'][lang]}
-                        </span>
-                      </div>
-
-                      <div className="gallery-title-row">
-                        <h3 className="gallery-name">
-                          {isAr ? piece.arabicName : piece.name}
-                        </h3>
-                        {renderCardPriceBlock(piece)}
-                      </div>
-
-                      <p className="fabric-card-blurb">
-                        {isAr ? piece.arabicTagline : piece.tagline}
-                      </p>
-
-                      <div
-                        className="gallery-card-options"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'اللون:' : 'Shade:'}{' '}
-                            <strong>
-                              {isAr
-                                ? activeColorObj.arabicName
-                                : activeColorObj.name}
-                            </strong>
-                          </span>
-                          <div
-                            className="gallery-color-row"
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري اللون لـ ${piece.arabicName}`
-                                : `Select shade for ${piece.name}`
-                            }
-                          >
-                            {piece.availableColors.map((cid) => {
-                              const c = COLOR_MAP[cid];
-                              const isSelected =
-                                currentSelection.colorId === cid;
-                              const cLabel = isAr ? c.arabicName : c.name;
-                              return (
-                                <button
-                                  key={cid}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  aria-label={cLabel}
-                                  title={cLabel}
-                                  className={`gallery-color-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }${cid === defaultColorObj.id ? ' is-default' : ''}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      colorId: cid,
-                                    });
-                                  }}
-                                >
-                                  <span
-                                    className="gallery-color-fill"
-                                    style={{ backgroundColor: c.hex }}
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="gallery-option-row">
-                          <span className="gallery-option-label">
-                            {isAr ? 'المقاسات المتوفرة:' : 'Available Sizes:'}{' '}
-                            <strong className="tabular-nums">
-                              {currentSelection.size === 'One Size' && isAr
-                                ? 'One Size (يناسب S إلى XL)'
-                                : currentSelection.size}
-                            </strong>
-                          </span>
-                          <div
-                            className={`gallery-size-row ${getSizeRowCountClass(
-                              pieceSizes.length
-                            )}`.trim()}
-                            role="radiogroup"
-                            aria-label={
-                              isAr
-                                ? `اختاري المقاس لـ ${piece.arabicName}`
-                                : `Select size for ${piece.name}`
-                            }
-                          >
-                            {pieceSizes.map((sz) => {
-                              const isSelected = currentSelection.size === sz;
-                              const szLabel =
-                                sz === 'One Size' && isAr
-                                  ? 'One Size (يناسب من S إلى XL)'
-                                  : sz;
-                              return (
-                                <button
-                                  key={sz}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={isSelected}
-                                  className={`gallery-size-btn${
-                                    isSelected ? ' is-active' : ''
-                                  }`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updatePieceSelection(piece.id, {
-                                      size: sz,
-                                    });
-                                  }}
-                                >
-                                  {szLabel}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div
-                        className="gallery-card-actions-dual"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="gallery-add-bag-btn"
-                          onClick={() =>
-                            addItemsToBag([
-                              {
-                                pieceId: piece.id,
-                                colorId: currentSelection.colorId,
-                                size: currentSelection.size,
-                              },
-                            ])
-                          }
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M6 7h12l1.2 13H4.8L6 7Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinejoin="round"
-                            />
-                            <path
-                              d="M9 7V5.5a3 3 0 0 1 6 0V7"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}
-                          </span>
-                        </button>
-
-                        <a
-                          href={buildPieceWhatsappHref(piece, currentSelection)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="gallery-whatsapp-btn"
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>
-                            {isAr ? 'اطلب عبر واتساب' : 'Order via WhatsApp'}
-                          </span>
-                        </a>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                return coatMeta
+                  ? isAr
+                    ? coatMeta.ar
+                    : coatMeta.en
+                  : CATEGORY_LABELS['Coats & Jackets'][lang];
+              }}
+            />
           </div>
         </section>
 
