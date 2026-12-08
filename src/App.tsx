@@ -207,7 +207,16 @@ export default function App() {
       return 'en';
     }
   });
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const saved = window.localStorage.getItem('lf_theme_v1');
+      return saved === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const isAr = lang === 'ar';
+  const isDark = theme === 'dark';
   const [catalogPieces, setCatalogPieces] = useState<CapsulePiece[]>(CAPSULE_PIECES);
   const [activeFilter, setActiveFilter] = useState<CategoryFilter>('All');
   const [seasonFilter, setSeasonFilter] = useState<'all' | SeasonId>('all');
@@ -304,6 +313,7 @@ export default function App() {
   // Quick-View, Denim & Fabrics Dropdowns, Mobile Navigation, Add/Edit Model, Admin Mode & Google Sheets Modal state
   const [quickViewPieceId, setQuickViewPieceId] = useState<string | null>(null);
   const [qvShowAtelierPlate, setQvShowAtelierPlate] = useState<boolean>(false);
+  const [qvZoomed, setQvZoomed] = useState<boolean>(false);
   const [sizeGuideOpen, setSizeGuideOpen] = useState<boolean>(false);
   const [sheetsModalOpen, setSheetsModalOpen] = useState<boolean>(false);
   const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('erp-bi');
@@ -574,6 +584,16 @@ export default function App() {
       // Ignore storage restrictions
     }
   }, [isAr, lang]);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    html.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem('lf_theme_v1', theme);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [theme]);
 
   useEffect(() => {
     try {
@@ -1282,6 +1302,7 @@ export default function App() {
   const openQuickView = (pieceId: string) => {
     setQuickViewPieceId(pieceId);
     setQvShowAtelierPlate(false);
+    setQvZoomed(false);
     setSizeGuideOpen(false);
   };
 
@@ -2476,6 +2497,51 @@ export default function App() {
     [allPiecesForLookup, quickViewPieceId]
   );
 
+  const bentoPlatformStats = useMemo(() => {
+    const verifiedPins = communityPins.filter((p) => p.isVerified);
+    const verifiedWorkshopsCount = verifiedPins.filter(
+      (p) => p.role === 'workshop_manager'
+    ).length;
+    const verifiedMerchantsCount = verifiedPins.filter(
+      (p) => p.role === 'fabric_merchant'
+    ).length;
+    const sortedChallenges = [...challengeSubmissions].sort(
+      (a, b) => b.votesCount - a.votesCount
+    );
+    const topChallenge = sortedChallenges[0] ?? null;
+    const totalChallengeVotes = challengeSubmissions.reduce(
+      (sum, item) => sum + item.votesCount,
+      0
+    );
+    const sortedWorkshops = [...workshopRatings].sort(
+      (a, b) => b.speedScore - a.speedScore
+    );
+    const fastestWorkshop = sortedWorkshops[0] ?? null;
+    return {
+      verifiedPartnersTotal: verifiedPins.length,
+      verifiedWorkshopsCount,
+      verifiedMerchantsCount,
+      totalChallengeVotes,
+      topChallengeTitle: topChallenge
+        ? isAr
+          ? topChallenge.titleAr
+          : topChallenge.titleEn
+        : isAr
+          ? 'تحدي الكبسولة'
+          : 'Capsule Challenge',
+      topChallengeVotes: topChallenge?.votesCount ?? 0,
+      fastestWorkshopName: fastestWorkshop
+        ? isAr
+          ? fastestWorkshop.workshopNameAr
+          : fastestWorkshop.workshopNameEn
+        : isAr
+          ? 'مشغل اللاذقية'
+          : 'Latakia Atelier',
+      fastestWorkshopDays: fastestWorkshop?.avgCompletionDays ?? 3.5,
+      totalCatalogCount: allPiecesForLookup.length,
+    };
+  }, [allPiecesForLookup.length, challengeSubmissions, communityPins, isAr, workshopRatings]);
+
   const fullCapsuleBaseTotal = catalogPieces.reduce(
     (sum, p) => sum + p.price,
     0
@@ -3045,6 +3111,79 @@ export default function App() {
             </button>
             <button
               type="button"
+              className="theme-toggle-btn"
+              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+              aria-label={
+                isDark
+                  ? isAr
+                    ? 'التبديل إلى الوضع النهاري الدافئ'
+                    : 'Switch to Warm Ivory Day Mode'
+                  : isAr
+                    ? 'التبديل إلى الوضع الليلي الفاخر'
+                    : 'Switch to Luxury Obsidian Dark Mode'
+              }
+              title={
+                isDark
+                  ? isAr
+                    ? 'الوضع النهاري الدافئ'
+                    : 'Warm Ivory Mode'
+                  : isAr
+                    ? 'الوضع الليلي الفاخر'
+                    : 'Luxury Dark Mode'
+              }
+            >
+              {isDark ? (
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="4"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                  />
+                  <path
+                    d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              ) : (
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              )}
+              <span className="theme-toggle-label">
+                {isDark
+                  ? isAr
+                    ? 'نهاري'
+                    : 'Light'
+                  : isAr
+                    ? 'ليلي'
+                    : 'Dark'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               className="lang-toggle-btn"
               onClick={() => setLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
               aria-label={
@@ -3417,7 +3556,7 @@ export default function App() {
       )}
 
       <main>
-        {/* 1) TOP HERO BANNER (Boutique Storefront + Direct Contact 0982131554) */}
+        {/* 1) LUXURY EDITORIAL BENTO HERO SECTION */}
         <section id="hero" className="hero-banner">
           <canvas
             ref={heroCanvasRef}
@@ -3425,115 +3564,294 @@ export default function App() {
             aria-hidden="true"
           />
 
-          <div className="container hero-banner-inner">
-            <div className="hero-editorial-copy">
-              <div className="hero-serif-logo">
-                {isAr ? 'لافندر فيلدز' : 'LAVENDER FIELDS'}
-              </div>
-              <p className="hero-slogan">{BRAND_TAGLINE.combined}</p>
-              <h1 className="hero-title">
-                {isAr
-                  ? 'بوتيك الأزياء النسائية الفاخرة'
-                  : 'Luxury Women’s Winter Boutique'}
-              </h1>
-              <p className="hero-sub">
-                {isAr
-                  ? 'تشكيلة شتوية حصرية من الجوخ الفاخر، والمخمل، والحرير بخطوط عاجية دافئة ولمسات برونزية وذهبية. تسوّقي أحدث الموديلات المصممة لترافق كل فصل من حكايتكِ.'
-                  : 'An exclusive winter capsule tailored in fine wool broadcloth, velvet, and silk in warm ivory, creamy beige, bronze, and gold tones — designed to accompany every chapter of your story.'}
-              </p>
-
-              <div className="hero-actions">
-                <a href="#collection" className="btn btn-primary">
-                  {isAr ? 'تسوّقي التشكيلة الشتوية' : 'Shop Winter Collection'}
-                </a>
-                <a href="#our-philosophy" className="btn btn-secondary">
-                  {isAr ? 'فلسفة لافندر' : 'Our Philosophy'}
-                </a>
-              </div>
-
-              <div className="hero-contact-strip">
-                <span>
+          <div className="container hero-bento-grid">
+            {/* Primary Featured Bento Block: Seasonal Winter Capsule & Flagship Showcase */}
+            <div className="hero-bento-main">
+              <div className="hero-editorial-copy">
+                <div className="hero-serif-logo">
+                  {isAr ? 'لافندر فيلدز' : 'LAVENDER FIELDS'}
+                </div>
+                <p className="hero-slogan">{BRAND_TAGLINE.combined}</p>
+                <h1 className="hero-title">
                   {isAr
-                    ? 'للطلب السريع والتواصل المباشر مع البوتيك:'
-                    : 'Direct Boutique Line & WhatsApp:'}
-                </span>
-                <a href={`tel:${TEL_E164}`} className="hero-phone-link">
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z"
-                      stroke="currentColor"
-                      strokeWidth="1.7"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span>{WHATSAPP_NUMBER}</span>
-                </a>
+                    ? 'بوتيك الأزياء النسائية الفاخرة'
+                    : 'Luxury Women’s Winter Boutique'}
+                </h1>
+                <p className="hero-sub">
+                  {isAr
+                    ? 'تشكيلة شتوية حصرية من الجوخ الفاخر، والمخمل، والحرير بخطوط عاجية دافئة ولمسات برونزية وذهبية. تسوّقي أحدث الموديلات المصممة لترافق كل فصل من حكايتكِ.'
+                    : 'An exclusive winter capsule tailored in fine wool broadcloth, velvet, and silk in warm ivory, lavender silk, bronze, and gold — designed for every chapter of your story.'}
+                </p>
+
+                <div className="hero-actions">
+                  <a href="#collection" className="btn btn-primary">
+                    {isAr ? 'تسوّقي التشكيلة الشتوية' : 'Shop Winter Collection'}
+                  </a>
+                  <a href="#our-philosophy" className="btn btn-secondary">
+                    {isAr ? 'فلسفة لافندر' : 'Our Philosophy'}
+                  </a>
+                </div>
+
+                <div className="hero-contact-strip">
+                  <span>
+                    {isAr
+                      ? 'الخط المباشر للبوتيك:'
+                      : 'Direct Boutique Line:'}
+                  </span>
+                  <a href={`tel:${TEL_E164}`} className="hero-phone-link">
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>{WHATSAPP_NUMBER}</span>
+                  </a>
+                </div>
               </div>
 
-              <div className="hero-offer-strip">
-                <strong>
-                  {isAr ? 'مزايا باقة الكبسولة:' : 'Capsule Bundle Privileges:'}
-                </strong>
-                <span>{isAr ? 'قطعتان خصم 10%' : '2 pieces 10% off'}</span>
-                <span aria-hidden="true">·</span>
-                <span>{isAr ? '3 قطع خصم 15%' : '3 pieces 15% off'}</span>
-                <span aria-hidden="true">·</span>
-                <span>{isAr ? '4+ قطع خصم 20%' : '4+ pieces 20% off'}</span>
-                <span aria-hidden="true">·</span>
-                <strong>
-                  {isAr
-                    ? 'شحن مجاني للطلبات فوق $150'
-                    : 'Free shipping over $150'}
-                </strong>
+              <div className="hero-showcase-frame">
+                {!brokenImages['hero'] ? (
+                  <img
+                    src={HERO_STOREFRONT_IMAGE}
+                    alt={
+                      isAr
+                        ? 'واجهة بوتيك لافندر فيلدز للأزياء النسائية الفاخرة بالحجر العاجي والبيج الكريمي مع لمسات البرونز والذهب'
+                        : 'Lavender Fields luxury women’s boutique storefront in warm ivory travertine stone, creamy plaster, brushed bronze and champagne gold'
+                    }
+                    className="hero-showcase-img"
+                    style={{ objectPosition: 'center center' }}
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setBrokenImages((prev) => ({ ...prev, hero: true }))
+                    }
+                  />
+                ) : (
+                  <AtelierGarmentPlate
+                    variant="solace"
+                    colorId="warm-beige"
+                    code="LF-BOUTIQUE"
+                    title={
+                      isAr
+                        ? 'بوتيك لافندر فيلدز — أناقة في كل تفصيل'
+                        : 'Lavender Fields — Elegance in Every Detail'
+                    }
+                    weightLabel={
+                      isAr ? 'أزياء نسائية فاخرة' : 'Luxury Women’s Atelier'
+                    }
+                    lang={lang}
+                  />
+                )}
+                <div className="hero-frame-caption">
+                  <span>
+                    <strong>LAVENDER FIELDS</strong> ·{' '}
+                    {isAr ? 'مجموعة شتاء 2026' : 'Winter Capsule 2026'}
+                  </span>
+                  <a href={`tel:${TEL_E164}`}>{WHATSAPP_NUMBER}</a>
+                </div>
               </div>
             </div>
 
-            <div className="hero-showcase-frame">
-              {!brokenImages['hero'] ? (
-                <img
-                  src={HERO_STOREFRONT_IMAGE}
-                  alt={
-                    isAr
-                      ? 'واجهة بوتيك لافندر فيلدز للأزياء النسائية الفاخرة بالحجر العاجي والبيج الكريمي مع لمسات البرونز والذهب'
-                      : 'Lavender Fields luxury women’s boutique storefront in warm ivory travertine stone, creamy plaster, brushed bronze and champagne gold'
-                  }
-                  className="hero-showcase-img"
-                  style={{ objectPosition: 'center center' }}
-                  referrerPolicy="no-referrer"
-                  onError={() =>
-                    setBrokenImages((prev) => ({ ...prev, hero: true }))
-                  }
-                />
-              ) : (
-                <AtelierGarmentPlate
-                  variant="solace"
-                  colorId="warm-beige"
-                  code="LF-BOUTIQUE"
-                  title={
-                    isAr
-                      ? 'بوتيك لافندر فيلدز — أناقة في كل تفصيل'
-                      : 'Lavender Fields — Elegance in Every Detail'
-                  }
-                  weightLabel={
-                    isAr ? 'أزياء نسائية فاخرة' : 'Luxury Women’s Atelier'
-                  }
-                  lang={lang}
-                />
-              )}
-              <div className="hero-frame-caption">
-                <span>
-                  <strong>LAVENDER FIELDS</strong> ·{' '}
-                  {isAr ? 'واجهة البوتيك الرئيسية' : 'Flagship Boutique Salon'}
-                </span>
-                <a href={`tel:${TEL_E164}`}>{WHATSAPP_NUMBER}</a>
-              </div>
+            {/* Interactive Bento Side Rail with Live Platform Stats */}
+            <div className="hero-bento-rail">
+              <button
+                type="button"
+                className="hero-bento-card"
+                onClick={() =>
+                  document
+                    .getElementById('community-map')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
+                <div className="hero-bento-card-head">
+                  <div>
+                    <span className="hero-bento-kicker">
+                      {isAr ? 'شبكة الإنتاج والتوريد' : 'LIVE SUPPLY NETWORK'}
+                    </span>
+                    <h2 className="hero-bento-title">
+                      {isAr ? 'خريطة المشاغل والتجار' : 'Workshops & Fabric Map'}
+                    </h2>
+                  </div>
+                  <span className="hero-bento-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M12 21s-6-5.33-6-11a6 6 0 1 1 12 0c0 5.67-6 11-6 11Z"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                      />
+                      <circle
+                        cx="12"
+                        cy="10"
+                        r="2.2"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                      />
+                    </svg>
+                  </span>
+                </div>
+
+                <div className="hero-bento-stats-row">
+                  <div className="hero-bento-stat">
+                    <span className="hero-bento-stat-val tabular-nums">
+                      {bentoPlatformStats.verifiedPartnersTotal}
+                    </span>
+                    <span className="hero-bento-stat-label">
+                      {isAr ? 'شريك ومشغل موثّق' : 'Verified Partners'}
+                    </span>
+                  </div>
+                  <div className="hero-bento-stat">
+                    <span className="hero-bento-stat-val tabular-nums">
+                      {bentoPlatformStats.verifiedWorkshopsCount} /{' '}
+                      {bentoPlatformStats.verifiedMerchantsCount}
+                    </span>
+                    <span className="hero-bento-stat-label">
+                      {isAr ? 'مشاغل · تجار أقمشة' : 'Workshops · Merchants'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="hero-bento-foot">
+                  <span className="hero-bento-meta-sub">
+                    {isAr
+                      ? 'تغطية 14 محافظة سورية'
+                      : '14 Syrian Governorates'}
+                  </span>
+                  <span>{isAr ? 'استكشفي الخريطة ←' : 'Explore Map →'}</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="hero-bento-card is-accent-lavender"
+                onClick={() =>
+                  document
+                    .getElementById('capsule-challenge')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
+                <div className="hero-bento-card-head">
+                  <div>
+                    <span className="hero-bento-kicker">
+                      {isAr ? 'التفاعل التنافسي والمواهب' : 'DESIGNER ARENA'}
+                    </span>
+                    <h2 className="hero-bento-title">
+                      {isAr ? 'تحدي المصممين' : 'Capsule Challenge'}
+                    </h2>
+                  </div>
+                  <span className="hero-bento-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M12 3l2.4 4.86L20 8.67l-4 3.9.94 5.51L12 15.48l-4.94 2.6.94-5.51-4-3.9 5.6-.81L12 3Z"
+                        stroke="currentColor"
+                        strokeWidth="1.65"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </span>
+                </div>
+
+                <div className="hero-bento-stats-row">
+                  <div className="hero-bento-stat">
+                    <span className="hero-bento-stat-val tabular-nums">
+                      {bentoPlatformStats.totalChallengeVotes}
+                    </span>
+                    <span className="hero-bento-stat-label">
+                      {isAr ? 'أصوات الجمهور النشطة' : 'Public Votes Cast'}
+                    </span>
+                  </div>
+                  <div className="hero-bento-stat">
+                    <span className="hero-bento-stat-val tabular-nums">
+                      {bentoPlatformStats.fastestWorkshopDays}d
+                    </span>
+                    <span className="hero-bento-stat-label">
+                      {isAr ? 'أسرع تنفيذ: ' : 'Top Speed: '}
+                      {bentoPlatformStats.fastestWorkshopName}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="hero-bento-foot">
+                  <span className="hero-bento-meta-sub">
+                    {isAr ? 'المتصدر: ' : 'Leading: '}
+                    {bentoPlatformStats.topChallengeTitle}
+                  </span>
+                  <span>{isAr ? 'صوّتي الآن ←' : 'Vote Now →'}</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="hero-bento-card"
+                onClick={() =>
+                  document
+                    .getElementById('collection')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
+                <div className="hero-bento-card-head">
+                  <div>
+                    <span className="hero-bento-kicker">
+                      {isAr ? 'امتيازات البوتيك والكبسولة' : 'ATELIER CAPSULE'}
+                    </span>
+                    <h2 className="hero-bento-title">
+                      {isAr ? 'باقة التشكيلة الكاملة' : 'Curated Collection'}
+                    </h2>
+                  </div>
+                  <span className="hero-bento-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M6 7h12l1.2 13H4.8L6 7Z"
+                        stroke="currentColor"
+                        strokeWidth="1.65"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M9 7V5.5a3 3 0 0 1 6 0V7"
+                        stroke="currentColor"
+                        strokeWidth="1.65"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </span>
+                </div>
+
+                <div className="hero-bento-stats-row">
+                  <div className="hero-bento-stat">
+                    <span className="hero-bento-stat-val tabular-nums">
+                      {bentoPlatformStats.totalCatalogCount}
+                    </span>
+                    <span className="hero-bento-stat-label">
+                      {isAr ? 'موديل متاح في المعرض' : 'Boutique Pieces'}
+                    </span>
+                  </div>
+                  <div className="hero-bento-stat">
+                    <span className="hero-bento-stat-val tabular-nums">
+                      20%
+                    </span>
+                    <span className="hero-bento-stat-label">
+                      {isAr ? 'خصم باقة 4+ قطع' : 'Bundle Savings (4+)'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="hero-bento-foot">
+                  <span className="hero-bento-meta-sub">
+                    {isAr
+                      ? 'شحن مجاني فوق $150'
+                      : 'Free shipping $150+'}
+                  </span>
+                  <span>{isAr ? 'تصفّحي المعرض ←' : 'Browse Gallery →'}</span>
+                </div>
+              </button>
             </div>
           </div>
         </section>
@@ -7179,7 +7497,18 @@ export default function App() {
             </button>
 
             <div className="qv-visual-col">
-              <div className="qv-media-wrap">
+              <div
+                className={`qv-media-wrap${qvZoomed ? ' is-zoomed' : ''}`}
+                onClick={() => {
+                  if (
+                    (customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
+                    !brokenImages[quickViewPiece.id] &&
+                    !qvShowAtelierPlate
+                  ) {
+                    setQvZoomed((prev) => !prev);
+                  }
+                }}
+              >
                 {(customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
                 !brokenImages[quickViewPiece.id] &&
                 !qvShowAtelierPlate ? (
@@ -7192,7 +7521,7 @@ export default function App() {
                         ? quickViewPiece.arabicImageAlt
                         : quickViewPiece.imageAlt
                     }
-                    className="qv-media-img"
+                    className={`qv-media-img${qvZoomed ? ' is-zoomed' : ''}`}
                     referrerPolicy="no-referrer"
                   />
                 ) : (
@@ -7212,6 +7541,72 @@ export default function App() {
                     lang={lang}
                   />
                 )}
+
+                <div
+                  className="qv-visual-toolbar"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {(customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
+                    !brokenImages[quickViewPiece.id] && (
+                      <button
+                        type="button"
+                        className={`qv-visual-btn${qvShowAtelierPlate ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setQvShowAtelierPlate((prev) => !prev);
+                          setQvZoomed(false);
+                        }}
+                      >
+                        {qvShowAtelierPlate
+                          ? isAr
+                            ? 'عرض صورة الأتيليه'
+                            : 'Boutique Photo'
+                          : isAr
+                            ? 'لوحة التصميم الفنية'
+                            : 'Atelier Plate'}
+                      </button>
+                    )}
+
+                  {(customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
+                    !brokenImages[quickViewPiece.id] &&
+                    !qvShowAtelierPlate && (
+                      <button
+                        type="button"
+                        className={`qv-visual-btn${qvZoomed ? ' is-active' : ''}`}
+                        onClick={() => setQvZoomed((prev) => !prev)}
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <circle
+                            cx="11"
+                            cy="11"
+                            r="7"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                          />
+                          <path
+                            d="M16.5 16.5L21 21M11 8v6M8 11h6"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        <span>
+                          {qvZoomed
+                            ? isAr
+                              ? 'إلغاء التكبير'
+                              : 'Reset Zoom'
+                            : isAr
+                              ? 'تكبير التفاصيل'
+                              : 'Zoom In'}
+                        </span>
+                      </button>
+                    )}
+                </div>
               </div>
 
               <div className="qv-fabric-swatch-preview">
