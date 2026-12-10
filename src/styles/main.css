@@ -7022,6 +7022,48 @@ html[dir="rtl"] .community-selected-name {
   color: var(--text-primary);
 }
 
+.rbac-sound-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 180ms var(--ease-out), background-color 180ms var(--ease-out), color 180ms var(--ease-out);
+}
+
+.rbac-sound-btn.is-enabled {
+  border-color: var(--border-gold);
+  background: var(--gold-soft-bg);
+  color: var(--text-primary);
+}
+
+.rbac-quick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.rbac-alert-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #DC2626;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
 .btn-inline-link {
   background: none;
   border: none;
@@ -7267,6 +7309,13 @@ html[dir="rtl"] .rbac-panel-card h3 {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+.rbac-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .rbac-queue-list {
@@ -8198,6 +8247,66 @@ html[dir="rtl"] .leaderboard-title-wrap h3 {
   gap: 16px;
 }
 
+.join-mock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-gold);
+  background: var(--surface);
+}
+
+.join-mock-bar-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex: 1 1 320px;
+}
+
+.join-mock-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--card-solid);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 180ms var(--ease-out), background-color 180ms var(--ease-out), color 180ms var(--ease-out);
+}
+
+.join-mock-toggle.is-active {
+  border-color: var(--teal-text);
+  background: var(--teal-soft-bg);
+  color: var(--teal-text);
+}
+
+.join-mock-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.join-mock-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.join-autofill-btn {
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .join-stepper {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -8832,6 +8941,17 @@ html.dark .rbac-badge-pending {
   .join-step-nav {
     flex-direction: column-reverse;
     align-items: stretch;
+  }
+
+  .join-mock-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .join-mock-actions,
+  .join-autofill-btn {
+    width: 100%;
+    justify-content: center;
   }
 
   .join-step-nav .btn {

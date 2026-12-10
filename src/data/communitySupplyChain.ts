@@ -588,6 +588,8 @@ export const LF_SHIPPING_RATES_KEY = 'lf_rbac_shipping_rates_v1';
 export const LF_STAFF_LOCAL_KEY = 'lf_rbac_partner_staff_v1';
 export const LF_SHIPMENTS_LOCAL_KEY = 'lf_rbac_shipments_v1';
 export const LF_SELECTED_GOV_KEY = 'lf_bag_selected_governorate_v1';
+export const LF_MOCK_PARTNER_REQUESTS_KEY = 'lf_mock_partner_requests_v1';
+export const LF_PARTNER_MOCK_MODE_KEY = 'lf_partner_mock_mode_v1';
 
 export function buildPinSvgHtml(color: string, isHighlighted = false): string {
   const size = isHighlighted ? 38 : 30;

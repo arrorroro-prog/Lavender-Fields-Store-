@@ -130,10 +130,12 @@ import {
   GovernorateShippingRate,
   LF_COMMUNITY_DIR_KEY,
   LF_COMMUNITY_USERS_KEY,
+  LF_MOCK_PARTNER_REQUESTS_KEY,
   LF_SELECTED_GOV_KEY,
   LF_SHIPPING_RATES_KEY,
   PublicPartnerPin,
   PublicPartnerRole,
+  ROLE_METADATA,
   SEED_PUBLIC_PARTNER_PINS,
   SYRIAN_GOVERNORATES,
   UserRole,
@@ -344,10 +346,30 @@ export default function App() {
     CommunityUserProfile[]
   >(() => {
     try {
-      const saved = window.localStorage.getItem(LF_COMMUNITY_USERS_KEY);
-      if (!saved) return [];
-      const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? (parsed as CommunityUserProfile[]) : [];
+      const merged = new Map<string, CommunityUserProfile>();
+      const savedUsers = window.localStorage.getItem(LF_COMMUNITY_USERS_KEY);
+      if (savedUsers) {
+        const parsed = JSON.parse(savedUsers);
+        if (Array.isArray(parsed)) {
+          (parsed as CommunityUserProfile[]).forEach((u) => {
+            if (u && typeof u === 'object' && u.uid && ROLE_METADATA[u.role]) {
+              merged.set(u.uid, u);
+            }
+          });
+        }
+      }
+      const savedMocks = window.localStorage.getItem(LF_MOCK_PARTNER_REQUESTS_KEY);
+      if (savedMocks) {
+        const parsedMocks = JSON.parse(savedMocks);
+        if (Array.isArray(parsedMocks)) {
+          (parsedMocks as CommunityUserProfile[]).forEach((u) => {
+            if (u && typeof u === 'object' && u.uid && ROLE_METADATA[u.role]) {
+              merged.set(u.uid, u);
+            }
+          });
+        }
+      }
+      return Array.from(merged.values());
     } catch {
       return [];
     }
@@ -363,7 +385,18 @@ export default function App() {
       const map = new Map<string, PublicPartnerPin>();
       SEED_PUBLIC_PARTNER_PINS.forEach((p) => map.set(p.id, p));
       (parsed as PublicPartnerPin[])
-        .filter((p) => p && p.isVerified)
+        .filter(
+          (p) =>
+            Boolean(
+              p &&
+                typeof p === 'object' &&
+                p.id &&
+                p.isVerified &&
+                ROLE_METADATA[p.role] &&
+                Number.isFinite(Number(p.lat)) &&
+                Number.isFinite(Number(p.lng))
+            )
+        )
         .forEach((p) => map.set(p.id, p));
       return Array.from(map.values());
     } catch {
@@ -2624,9 +2657,9 @@ export default function App() {
       .map((item) => {
         const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
         if (!piece) return '';
-        const color = COLOR_MAP[item.colorId];
+        const color = COLOR_MAP[item.colorId] ?? COLOR_MAP[piece.defaultColor];
         const lineTotal = piece.price * item.qty;
-        return `• ${item.qty}x ${piece.name} (${color.name}, Size ${item.size}) — ${formatMoney(lineTotal)}`;
+        return `• ${item.qty}x ${piece.name} (${color?.name ?? item.colorId}, Size ${item.size}) — ${formatMoney(lineTotal)}`;
       })
       .filter(Boolean)
       .join('\n');
@@ -2635,9 +2668,9 @@ export default function App() {
       .map((item) => {
         const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
         if (!piece) return '';
-        const color = COLOR_MAP[item.colorId];
+        const color = COLOR_MAP[item.colorId] ?? COLOR_MAP[piece.defaultColor];
         const lineTotal = piece.price * item.qty;
-        return `• ${item.qty}× ${piece.name} / ${piece.arabicName} (اللون: ${color.arabicName}، المقاس: ${item.size}) — ${formatMoney(lineTotal)}`;
+        return `• ${item.qty}× ${piece.name} / ${piece.arabicName} (اللون: ${color?.arabicName ?? item.colorId}، المقاس: ${item.size}) — ${formatMoney(lineTotal)}`;
       })
       .filter(Boolean)
       .join('\n');
@@ -2764,6 +2797,13 @@ export default function App() {
   const quickViewPiece = useMemo(
     () => allPiecesForLookup.find((p) => p.id === quickViewPieceId) ?? null,
     [allPiecesForLookup, quickViewPieceId]
+  );
+
+  const pendingPartnersCount = useMemo(
+    () =>
+      localCommunityUsers.filter((u) => u.verificationStatus === 'pending')
+        .length,
+    [localCommunityUsers]
   );
 
   const bentoPlatformStats = useMemo(() => {
@@ -6127,13 +6167,24 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="btn btn-gold-outline"
+              className="btn btn-gold-outline rbac-quick-trigger"
               onClick={() => {
+                setSheetsModalOpen(false);
+                setAddModelOpen(false);
+                setQuickViewPieceId(null);
+                setDrawerOpen(false);
                 setCommunityPortalTab('workspace');
                 setCommunityPortalOpen(true);
               }}
             >
-              {isAr ? 'توثيق الشركاء (RBAC)' : 'Verify Partners (RBAC)'}
+              <span>
+                {isAr ? 'توثيق الشركاء (RBAC)' : 'Verify Partners (RBAC)'}
+              </span>
+              {pendingPartnersCount > 0 && (
+                <span className="rbac-alert-badge tabular-nums">
+                  {pendingPartnersCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -6742,6 +6793,7 @@ export default function App() {
       <CommunityAuthPortalModal
         open={communityPortalOpen}
         initialTab={communityPortalTab}
+        quickAdminActive={adminMode}
         lang={lang}
         shippingRates={shippingRates}
         myProfile={myCommunityProfile}
@@ -7027,10 +7079,12 @@ export default function App() {
               {bag.map((item, idx) => {
                 const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
                 if (!piece) return null;
-                const color = COLOR_MAP[item.colorId];
+                const color = COLOR_MAP[item.colorId] ?? COLOR_MAP[piece.defaultColor];
                 const lineTotal = piece.price * item.qty;
                 const pieceTitle = isAr ? piece.arabicName : piece.name;
-                const colorTitle = isAr ? color.arabicName : color.name;
+                const colorTitle = isAr
+                  ? (color?.arabicName ?? item.colorId)
+                  : (color?.name ?? item.colorId);
 
                 return (
                   <div

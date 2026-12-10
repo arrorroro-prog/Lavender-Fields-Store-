@@ -122,7 +122,7 @@ export function CommunityMapSection({
     layer.clearLayers();
 
     filteredPins.forEach((pin) => {
-      const meta = ROLE_METADATA[pin.role];
+      const meta = ROLE_METADATA[pin.role] ?? ROLE_METADATA.artisan;
       const isActive = selectedPin?.id === pin.id;
       const icon = L.divIcon({
         className: 'lf-leaflet-pin-wrap',
@@ -332,13 +332,13 @@ export function CommunityMapSection({
                   <span
                     className="community-role-tag"
                     style={{
-                      color: ROLE_METADATA[selectedPin.role].markerColor,
-                      background: ROLE_METADATA[selectedPin.role].badgeBg,
+                      color: (ROLE_METADATA[selectedPin.role] ?? ROLE_METADATA.artisan).markerColor,
+                      background: (ROLE_METADATA[selectedPin.role] ?? ROLE_METADATA.artisan).badgeBg,
                     }}
                   >
                     {isAr
-                      ? ROLE_METADATA[selectedPin.role].shortAr
-                      : ROLE_METADATA[selectedPin.role].shortEn}
+                      ? (ROLE_METADATA[selectedPin.role] ?? ROLE_METADATA.artisan).shortAr
+                      : (ROLE_METADATA[selectedPin.role] ?? ROLE_METADATA.artisan).shortEn}
                   </span>
                   <span className="community-verified-badge">
                     {isAr ? '✓ موثق ومعتمد' : '✓ Verified'}
@@ -423,7 +423,7 @@ export function CommunityMapSection({
               </div>
               {filteredPins.map((pin) => {
                 const isSel = selectedPin?.id === pin.id;
-                const roleMeta = ROLE_METADATA[pin.role];
+                const roleMeta = ROLE_METADATA[pin.role] ?? ROLE_METADATA.artisan;
                 return (
                   <button
                     key={pin.id}
