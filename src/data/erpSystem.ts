@@ -46,6 +46,10 @@ export interface ErpMonthCycle {
   wholesaleMarginPct: number;
   retailMarginPct: number;
   fixedOverheadTotalUsd: number;
+  employeeCount?: number;
+  overheadBreakdown?: OverheadCategory[];
+  syncedSourceLabel?: string;
+  lastSyncedAt?: string;
   linesSummary: ErpLineSummary[];
   modelsInventory: ErpModelStockItem[];
 }
@@ -54,6 +58,9 @@ export interface ErpConnectorConfig {
   id: string;
   githubUrl: string;
   lookerStudioUrl: string;
+  liveSheetUrl?: string;
+  lastSyncedAt?: string;
+  syncedEmployeeCount?: number;
   lastExportFormat?: string;
 }
 
@@ -572,6 +579,8 @@ export const DEFAULT_CONNECTORS_CONFIG: ErpConnectorConfig = {
   id: 'default',
   githubUrl: 'https://github.com/lavender-fields-atelier/lavender-boutique',
   lookerStudioUrl: '',
+  liveSheetUrl: '',
+  syncedEmployeeCount: 5,
   lastExportFormat: 'CSV',
 };
 
@@ -799,3 +808,691 @@ export function parseCsvToMonthUpdates(
     modelsInventory: updatedModels,
   };
 }
+
+const ARABIC_NUMERALS = '٠١٢٣٤٥٦٧٨٩';
+
+function normalizeErpDigits(raw: string): string {
+  return raw.replace(/[٠-٩]/g, (ch) => {
+    const idx = ARABIC_NUMERALS.indexOf(ch);
+    return idx >= 0 ? String(idx) : ch;
+  });
+}
+
+function parseErpNumber(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = normalizeErpDigits(raw).replace(/,/g, '').trim();
+  if (!cleaned || cleaned === '-' || cleaned === '—') return null;
+  const match = cleaned.match(/-?\d+(?:\.\d+)?/);
+  if (!match) return null;
+  const num = Number(match[0]);
+  return Number.isFinite(num) ? num : null;
+}
+
+const MONTH_TOKEN_MAP: Array<{ monthIndex: number; tokens: string[] }> = [
+  { monthIndex: 1, tokens: ['كانون الثاني', 'يناير', 'january', 'jan', '2026-01', '-01'] },
+  { monthIndex: 2, tokens: ['شباط', 'فبراير', 'february', 'feb', '2026-02', '-02'] },
+  { monthIndex: 3, tokens: ['آذار', 'اذار', 'مارس', 'march', 'mar', '2026-03', '-03'] },
+  { monthIndex: 4, tokens: ['نيسان', 'أبريل', 'ابريل', 'april', 'apr', '2026-04', '-04'] },
+  { monthIndex: 5, tokens: ['أيار', 'ايار', 'مايو', 'may', '2026-05', '-05'] },
+  { monthIndex: 6, tokens: ['حزيران', 'يونيو', 'june', 'jun', '2026-06', '-06'] },
+  { monthIndex: 7, tokens: ['تموز', 'يوليو', 'july', 'jul', '2026-07', '-07'] },
+  { monthIndex: 8, tokens: ['آب', 'اب', 'أغسطس', 'اغسطس', 'august', 'aug', '2026-08', '-08'] },
+  { monthIndex: 9, tokens: ['أيلول', 'ايلول', 'سبتمبر', 'september', 'sep', '2026-09', '-09'] },
+  { monthIndex: 10, tokens: ['تشرين الأول', 'تشرين الاول', 'أكتوبر', 'اكتوبر', 'october', 'oct', '2026-10', '-10'] },
+  { monthIndex: 11, tokens: ['تشرين الثاني', 'نوفمبر', 'november', 'nov', '2026-11', '-11'] },
+  { monthIndex: 12, tokens: ['كانون الأول', 'كانون الاول', 'ديسمبر', 'december', 'dec', '2026-12', '-12'] },
+];
+
+function matchMonthIndex(rawMonth: string | undefined): number | null {
+  if (!rawMonth) return null;
+  const cleaned = normalizeErpDigits(rawMonth).trim().toLowerCase();
+  if (!cleaned) return null;
+
+  for (const entry of MONTH_TOKEN_MAP) {
+    if (entry.tokens.some((tok) => cleaned.includes(tok))) {
+      return entry.monthIndex;
+    }
+  }
+
+  const numMatch = cleaned.match(/^\d{1,2}$/);
+  if (numMatch) {
+    const val = Number(numMatch[0]);
+    if (val >= 1 && val <= 12) return val;
+  }
+  return null;
+}
+
+function detectLineIdFromHint(hint: string): ErpLineId {
+  const v = hint.toLowerCase();
+  if (v.includes('جينز') || v.includes('denim') || v.includes('dnm')) return 'jeans';
+  if (v.includes('مخمل') || v.includes('velvet') || v.includes('فستان') || v.includes('dress')) return 'velvet';
+  if (v.includes('بلوز') || v.includes('قميص') || v.includes('بيجاما') || v.includes('blouse') || v.includes('top')) return 'tops';
+  if (v.includes('معطف') || v.includes('جاكيت') || v.includes('كبوت') || v.includes('coat') || v.includes('cot')) return 'coats';
+  return 'wool';
+}
+
+function recomputeLinesFromModels(
+  baseLines: ErpLineSummary[],
+  models: ErpModelStockItem[],
+  exchangeRate: number
+): ErpLineSummary[] {
+  return baseLines.map((line) => {
+    const lineModels = models.filter((m) => m.lineId === line.lineId);
+    if (lineModels.length === 0) return line;
+    const producedUnits = lineModels.reduce((s, m) => s + m.producedUnits, 0);
+    const soldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
+    const uncollectedUsd = lineModels.reduce((s, m) => s + m.uncollectedUsd, 0);
+    const directCostUsd = lineModels.reduce(
+      (s, m) => s + sypToUsd(m.unitCostSyp, exchangeRate) * m.producedUnits,
+      0
+    );
+    const realizedSalesUsd = lineModels.reduce(
+      (s, m) => s + sypToUsd(m.retailPriceSyp, exchangeRate) * m.soldUnits,
+      0
+    );
+    const remainingStockValueUsd = lineModels.reduce(
+      (s, m) =>
+        s +
+        sypToUsd(m.unitCostSyp, exchangeRate) *
+          Math.max(0, m.producedUnits - m.soldUnits),
+      0
+    );
+    const targetWholesaleProfitUsd = lineModels.reduce(
+      (s, m) =>
+        s +
+        Math.max(
+          0,
+          sypToUsd(m.wholesalePriceSyp - m.unitCostSyp, exchangeRate)
+        ) *
+          m.producedUnits,
+      0
+    );
+    const targetRetailProfitUsd = lineModels.reduce(
+      (s, m) =>
+        s +
+        Math.max(0, sypToUsd(m.retailPriceSyp - m.unitCostSyp, exchangeRate)) *
+          m.producedUnits,
+      0
+    );
+
+    return {
+      ...line,
+      producedUnits,
+      soldUnits,
+      directCostUsd: Math.round(directCostUsd * 100) / 100,
+      realizedSalesUsd: Math.round(realizedSalesUsd * 100) / 100,
+      uncollectedUsd: Math.round(uncollectedUsd * 100) / 100,
+      remainingStockValueUsd: Math.round(remainingStockValueUsd * 100) / 100,
+      targetWholesaleProfitUsd: Math.round(targetWholesaleProfitUsd * 100) / 100,
+      targetRetailProfitUsd: Math.round(targetRetailProfitUsd * 100) / 100,
+    };
+  });
+}
+
+function findBestHeaderIdx(rows: string[][], hintKeywords: string[]): number {
+  const maxScan = Math.min(rows.length, 10);
+  let bestIdx = 0;
+  let bestScore = -1;
+  for (let i = 0; i < maxScan; i += 1) {
+    const joined = rows[i].map((c) => c.trim().toLowerCase());
+    let score = 0;
+    for (const cell of joined) {
+      if (hintKeywords.some((kw) => cell.includes(kw))) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestScore >= 2 ? bestIdx : 0;
+}
+
+/**
+ * Parses Google Sheets tab "حساب المبيعات" supporting BOTH:
+ * - Monthly aggregate rows (Month, Sales, Produced, Sold, Cost, Receivables)
+ * - Model/SKU inventory & sales rows (SKU/Code, Month?, Produced, Sold, Cost, Retail/Wholesale, Sales)
+ */
+export function parseSalesTabRowsToErpCycles(
+  rows: string[][],
+  existingCycles: ErpMonthCycle[]
+): {
+  cycles: ErpMonthCycle[];
+  updatedMonthsCount: number;
+  updatedModelsCount: number;
+} {
+  if (rows.length < 2) {
+    return { cycles: existingCycles, updatedMonthsCount: 0, updatedModelsCount: 0 };
+  }
+
+  const headerIdx = findBestHeaderIdx(rows, [
+    'الشهر',
+    'month',
+    'التاريخ',
+    'date',
+    'sku',
+    'code',
+    'كود',
+    'الموديل',
+    'المبيعات',
+    'sales',
+    'المنتج',
+    'produced',
+    'المباع',
+    'sold',
+    'السعر',
+    'price',
+    'التكلفة',
+    'cost',
+  ]);
+
+  const headers = rows[headerIdx].map((h) => h.replace(/^\uFEFF/, '').trim().toLowerCase());
+  const findCol = (tokens: string[]) =>
+    headers.findIndex((h) => tokens.some((t) => h.includes(t)));
+
+  const monthIdx = findCol(['الشهر', 'month', 'التاريخ', 'date', 'الدورة']);
+  const skuIdx = findCol(['sku', 'code', 'كود', 'رمز']);
+  const nameIdx = findCol(['الموديل', 'الاسم', 'المنتج', 'name', 'model']);
+  const lineIdx = findCol(['خط', 'الفئة', 'line', 'category']);
+  const fabricIdx = findCol(['قماش', 'fabric']);
+  const prodIdx = findCol(['المنتج', 'المنتجة', 'الإنتاج', 'الكمية', 'produced', 'units_produced']);
+  const soldIdx = findCol(['المباع', 'المباعة', 'sold', 'units_sold']);
+  const salesIdx = findCol(['إجمالي المبيعات', 'المبيعات', 'قيمة المبيعات', 'الايراد', 'الإيراد', 'sales', 'revenue']);
+  const costIdx = findCol(['التكلفة', 'cost']);
+  const retailIdx = findCol(['سعر المفرق', 'المفرق', 'سعر البيع', 'السعر', 'retail', 'price']);
+  const wholesaleIdx = findCol(['سعر الجملة', 'الجملة', 'wholesale']);
+  const uncollectedIdx = findCol(['الذمم', 'غير محصل', 'آجل', 'متبقي تحصيل', 'uncollected', 'receivable']);
+  const rateIdx = findCol(['سعر الصرف', 'الصرف', 'exchange', 'rate']);
+
+  const nextCycles = existingCycles.map((c) => ({
+    ...c,
+    linesSummary: c.linesSummary.map((l) => ({ ...l })),
+    modelsInventory: c.modelsInventory.map((m) => ({ ...m })),
+  }));
+
+  const touchedMonths = new Set<number>();
+  let updatedModelsCount = 0;
+  const nowIso = new Date().toISOString();
+
+  for (let r = headerIdx + 1; r < rows.length; r += 1) {
+    const cols = rows[r].map((c) => c.trim());
+    if (cols.every((c) => !c)) continue;
+
+    const firstText = cols.join(' ').toLowerCase();
+    if (
+      firstText.startsWith('الإجمالي') ||
+      firstText.startsWith('المجموع') ||
+      firstText.startsWith('total')
+    ) {
+      continue;
+    }
+
+    const rowMonthIdx = monthIdx >= 0 ? matchMonthIndex(cols[monthIdx]) : null;
+    const targetMonthIndex = rowMonthIdx ?? 11; // Default to current active cycle (Nov) if no Month column
+    const cycleIdx = nextCycles.findIndex((c) => c.monthIndex === targetMonthIndex);
+    if (cycleIdx < 0) continue;
+
+    const targetCycle = nextCycles[cycleIdx];
+    const parsedRate = rateIdx >= 0 ? parseErpNumber(cols[rateIdx]) : null;
+    if (parsedRate && parsedRate > 100) {
+      targetCycle.exchangeRateSyp = parsedRate;
+    }
+    const exRate = targetCycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
+
+    const rawSku = skuIdx >= 0 ? cols[skuIdx].toUpperCase() : '';
+    const rawName = nameIdx >= 0 ? cols[nameIdx] : '';
+
+    const producedVal = prodIdx >= 0 ? parseErpNumber(cols[prodIdx]) : null;
+    const soldVal = soldIdx >= 0 ? parseErpNumber(cols[soldIdx]) : null;
+    const salesVal = salesIdx >= 0 ? parseErpNumber(cols[salesIdx]) : null;
+    const costVal = costIdx >= 0 ? parseErpNumber(cols[costIdx]) : null;
+    const retailVal = retailIdx >= 0 ? parseErpNumber(cols[retailIdx]) : null;
+    const wholesaleVal = wholesaleIdx >= 0 ? parseErpNumber(cols[wholesaleIdx]) : null;
+    const uncollectedVal = uncollectedIdx >= 0 ? parseErpNumber(cols[uncollectedIdx]) : null;
+
+    if (rawSku || (rawName && skuIdx < 0 && monthIdx < 0)) {
+      const skuKey = (rawSku || rawName).trim().toUpperCase();
+      if (!skuKey || ['—', '-', 'TOTAL', 'الإجمالي', 'المجموع'].includes(skuKey)) {
+        continue;
+      }
+
+      const existingModelIdx = targetCycle.modelsInventory.findIndex(
+        (m) =>
+          m.sku.toUpperCase() === skuKey ||
+          (rawName && (m.nameAr === rawName || m.nameEn.toLowerCase() === rawName.toLowerCase()))
+      );
+
+      const toSyp = (val: number) =>
+        val > 3000 ? Math.round(val) : Math.round(val * exRate);
+      const toUsd = (val: number) =>
+        val > 3000 ? Math.round((val / exRate) * 100) / 100 : Math.round(val * 100) / 100;
+
+      if (existingModelIdx >= 0) {
+        const cur = targetCycle.modelsInventory[existingModelIdx];
+        const nextProduced =
+          producedVal !== null ? Math.max(0, Math.round(producedVal)) : cur.producedUnits;
+        const nextSold =
+          soldVal !== null
+            ? Math.max(0, Math.min(nextProduced, Math.round(soldVal)))
+            : cur.soldUnits;
+
+        targetCycle.modelsInventory[existingModelIdx] = {
+          ...cur,
+          nameAr: rawName || cur.nameAr,
+          producedUnits: nextProduced,
+          soldUnits: nextSold,
+          unitCostSyp: costVal !== null && costVal > 0 ? toSyp(costVal) : cur.unitCostSyp,
+          retailPriceSyp:
+            retailVal !== null && retailVal > 0 ? toSyp(retailVal) : cur.retailPriceSyp,
+          wholesalePriceSyp:
+            wholesaleVal !== null && wholesaleVal > 0
+              ? toSyp(wholesaleVal)
+              : cur.wholesalePriceSyp,
+          uncollectedUsd:
+            uncollectedVal !== null && uncollectedVal >= 0
+              ? toUsd(uncollectedVal)
+              : cur.uncollectedUsd,
+        };
+      } else {
+        const unitCostSyp = costVal !== null && costVal > 0 ? toSyp(costVal) : Math.round(18 * exRate);
+        const retailPriceSyp =
+          retailVal !== null && retailVal > 0 ? toSyp(retailVal) : Math.round(unitCostSyp * 1.3);
+        const wholesalePriceSyp =
+          wholesaleVal !== null && wholesaleVal > 0
+            ? toSyp(wholesaleVal)
+            : Math.round(unitCostSyp * 1.15);
+        const nextProduced = producedVal !== null ? Math.max(1, Math.round(producedVal)) : 20;
+        const nextSold =
+          soldVal !== null ? Math.max(0, Math.min(nextProduced, Math.round(soldVal))) : 0;
+        const lineId = detectLineIdFromHint(
+          `${skuKey} ${rawName} ${lineIdx >= 0 ? cols[lineIdx] : ''}`
+        );
+
+        targetCycle.modelsInventory.push({
+          sku: skuKey,
+          nameAr: rawName || skuKey,
+          nameEn: rawName || skuKey,
+          lineId,
+          categoryEn: lineIdx >= 0 && cols[lineIdx] ? cols[lineIdx] : ERP_LINE_META[lineId].en,
+          fabricEn: fabricIdx >= 0 && cols[fabricIdx] ? cols[fabricIdx] : 'Atelier Fabric',
+          fabricAr: fabricIdx >= 0 && cols[fabricIdx] ? cols[fabricIdx] : 'قماش أتيليه',
+          sizeSummary: 'S–XL (Series)',
+          producedUnits: nextProduced,
+          soldUnits: nextSold,
+          unitCostSyp,
+          wholesalePriceSyp,
+          retailPriceSyp,
+          uncollectedUsd:
+            uncollectedVal !== null && uncollectedVal >= 0 ? toUsd(uncollectedVal) : 0,
+        });
+      }
+
+      targetCycle.linesSummary = recomputeLinesFromModels(
+        targetCycle.linesSummary,
+        targetCycle.modelsInventory,
+        exRate
+      );
+      targetCycle.syncedSourceLabel = 'Google Sheets (حساب المبيعات)';
+      targetCycle.lastSyncedAt = nowIso;
+      touchedMonths.add(targetMonthIndex);
+      updatedModelsCount += 1;
+    } else if (rowMonthIdx !== null && (salesVal !== null || producedVal !== null || soldVal !== null)) {
+      // Monthly aggregate row format (Month, Total Sales, Produced Units, Sold Units, Cost, Uncollected)
+      const currentSales = targetCycle.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0);
+      const currentProduced = targetCycle.linesSummary.reduce((s, l) => s + l.producedUnits, 0);
+      const currentSold = targetCycle.linesSummary.reduce((s, l) => s + l.soldUnits, 0);
+
+      const toUsdAmount = (val: number) =>
+        val > 100000 ? Math.round((val / exRate) * 100) / 100 : Math.round(val * 100) / 100;
+
+      const salesFactor =
+        salesVal !== null && salesVal >= 0 && currentSales > 0
+          ? toUsdAmount(salesVal) / currentSales
+          : 1;
+      const prodFactor =
+        producedVal !== null && producedVal > 0 && currentProduced > 0
+          ? producedVal / currentProduced
+          : 1;
+      const soldFactor =
+        soldVal !== null && soldVal >= 0 && currentSold > 0
+          ? soldVal / currentSold
+          : 1;
+
+      targetCycle.linesSummary = targetCycle.linesSummary.map((line, lIdx) => ({
+        ...line,
+        producedUnits:
+          producedVal !== null && currentProduced > 0
+            ? Math.max(0, Math.round(line.producedUnits * prodFactor))
+            : lIdx === 0 && producedVal !== null
+              ? Math.round(producedVal)
+              : line.producedUnits,
+        soldUnits:
+          soldVal !== null && currentSold > 0
+            ? Math.max(0, Math.round(line.soldUnits * soldFactor))
+            : lIdx === 0 && soldVal !== null
+              ? Math.round(soldVal)
+              : line.soldUnits,
+        realizedSalesUsd:
+          salesVal !== null && currentSales > 0
+            ? Math.round(line.realizedSalesUsd * salesFactor * 100) / 100
+            : lIdx === 0 && salesVal !== null
+              ? toUsdAmount(salesVal)
+              : line.realizedSalesUsd,
+        directCostUsd:
+          costVal !== null && lIdx === 0
+            ? toUsdAmount(costVal)
+            : Math.round(line.directCostUsd * prodFactor * 100) / 100,
+        uncollectedUsd:
+          uncollectedVal !== null && lIdx === 0
+            ? toUsdAmount(uncollectedVal)
+            : line.uncollectedUsd,
+      }));
+
+      targetCycle.syncedSourceLabel = 'Google Sheets (حساب المبيعات)';
+      targetCycle.lastSyncedAt = nowIso;
+      touchedMonths.add(rowMonthIdx);
+    }
+  }
+
+  return {
+    cycles: nextCycles,
+    updatedMonthsCount: touchedMonths.size,
+    updatedModelsCount,
+  };
+}
+
+const EXPENSE_PALETTE = ['#4A3945', '#A6947A', '#7A6888', '#C8BCE0', '#7D4F2A', '#3E5573'];
+
+/**
+ * Identifies non-expense summary, piece-count, per-piece allocation, or headcount rows
+ * (e.g., إجمالي المصاريف الشهرية, إجمالي القطع, عدد القطع, نصيب القطعة, المجموع)
+ * so they are excluded from the Fixed Overhead Donut Chart.
+ */
+export function isNonExpenseSummaryLabel(rawLabel: string): boolean {
+  const normalized = rawLabel
+    .trim()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+
+  if (!normalized) return true;
+
+  const blockedPhrases = [
+    'اجمالي',
+    'الاجمالي',
+    'المجموع',
+    'مجموع',
+    'عدد القطع',
+    'كمية القطع',
+    'حجم الانتاج',
+    'نصيب القطعة',
+    'نصيب القطعه',
+    'حصة القطعة',
+    'حصه القطعه',
+    'المصاريف للقطعة',
+    'للقطعة الواحدة',
+    'عدد الموظفين',
+    'عدد العمال',
+    'سعر الصرف',
+    'صرف الدولار',
+    'grand total',
+    'monthly total',
+    'total monthly',
+    'total expenses',
+    'total overhead',
+    'total pieces',
+    'total units',
+    'piece count',
+    'pieces count',
+    'per piece',
+    'per unit',
+    'unit share',
+    'overhead per',
+    'employee count',
+    'staff count',
+    'headcount',
+    'exchange rate',
+    'subtotal',
+  ];
+
+  if (blockedPhrases.some((phrase) => normalized.includes(phrase))) {
+    return true;
+  }
+
+  if (/^(total|sum|summary)\b/.test(normalized)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function sanitizeOverheadBreakdown(
+  items: OverheadCategory[] | undefined
+): OverheadCategory[] {
+  if (!items || items.length === 0) return [];
+  const filtered = items.filter(
+    (item) =>
+      item.amountUsd > 0 &&
+      !isNonExpenseSummaryLabel(item.labelAr) &&
+      !isNonExpenseSummaryLabel(item.labelEn)
+  );
+  if (filtered.length === 0) return [];
+  const totalUsd = filtered.reduce((sum, item) => sum + item.amountUsd, 0);
+  return filtered.map((item, idx) => ({
+    ...item,
+    colorHex: item.colorHex || EXPENSE_PALETTE[idx % EXPENSE_PALETTE.length],
+    percentage:
+      totalUsd > 0 ? Math.round((item.amountUsd / totalUsd) * 1000) / 10 : 0,
+  }));
+}
+
+/**
+ * Parses Google Sheets tab "المصاريف" for fixed overhead expenses breakdown & employee count ("عدد الموظفين").
+ */
+export function parseExpensesTabRows(
+  rows: string[][],
+  exchangeRateSyp = EXCHANGE_RATE_OLD_SYP
+): {
+  overheadBreakdown: OverheadCategory[];
+  totalMonthlyUsd: number;
+  employeeCount: number;
+} | null {
+  if (rows.length < 2) return null;
+
+  const headerIdx = findBestHeaderIdx(rows, [
+    'البند',
+    'المصروف',
+    'البيان',
+    'التكلفة',
+    'القيمة',
+    'المبلغ',
+    'الموظفين',
+    'item',
+    'expense',
+    'amount',
+    'usd',
+    'employees',
+    'staff',
+  ]);
+
+  const headers = rows[headerIdx].map((h) => h.replace(/^\uFEFF/, '').trim().toLowerCase());
+  const findCol = (tokens: string[]) =>
+    headers.findIndex((h) => tokens.some((t) => h.includes(t)));
+
+  const labelIdx = findCol(['البند', 'المصروف', 'البيان', 'الاسم', 'item', 'expense', 'category', 'name', 'description']);
+  const amountUsdIdx = findCol(['($)', 'usd', 'دولار', 'المبلغ', 'القيمة', 'التكلفة', 'amount', 'cost']);
+  const amountSypIdx = findCol(['ل.س', 'ليرة', 'syp']);
+  const empColIdx = findCol(['عدد الموظفين', 'الموظفين', 'موظفين', 'عدد العمال', 'employees', 'staff']);
+
+  const parsedItems: Array<{ label: string; amountUsd: number }> = [];
+  let detectedEmployees: number | null = null;
+
+  // Also check if employee count sits inside any header/summary cell in the whole sheet
+  for (let r = 0; r < rows.length; r += 1) {
+    const row = rows[r];
+    if (r > headerIdx && empColIdx >= 0) {
+      const empCellVal = parseErpNumber(row[empColIdx]);
+      if (empCellVal !== null && empCellVal > 0 && empCellVal <= 500) {
+        detectedEmployees = Math.round(empCellVal);
+      }
+    }
+
+    for (let c = 0; c < row.length; c += 1) {
+      const cell = (row[c] ?? '').trim();
+      const lower = cell.toLowerCase();
+      if (
+        lower.includes('عدد الموظفين') ||
+        lower.includes('عدد العمال') ||
+        lower.includes('employees') ||
+        lower.includes('staff count')
+      ) {
+        const inlineNum = parseErpNumber(cell);
+        if (inlineNum !== null && inlineNum > 0 && inlineNum <= 500) {
+          detectedEmployees = Math.round(inlineNum);
+        } else {
+          for (let k = c + 1; k < Math.min(row.length, c + 4); k += 1) {
+            const adjNum = parseErpNumber(row[k]);
+            if (adjNum !== null && adjNum > 0 && adjNum <= 500) {
+              detectedEmployees = Math.round(adjNum);
+              break;
+            }
+          }
+        }
+      } else if (lower.includes('رواتب') || lower.includes('طاقم') || lower.includes('salaries')) {
+        const staffParenMatch = normalizeErpDigits(cell).match(/\((\d+)\s*(?:أفراد|موظف|عمال|staff)?/);
+        if (staffParenMatch) {
+          const val = Number(staffParenMatch[1]);
+          if (val > 0 && val <= 500 && detectedEmployees === null) {
+            detectedEmployees = val;
+          }
+        }
+      }
+    }
+  }
+
+  const effectiveLabelIdx = labelIdx >= 0 ? labelIdx : 0;
+  const effectiveAmountIdx = amountUsdIdx >= 0 ? amountUsdIdx : effectiveLabelIdx + 1;
+
+  for (let r = headerIdx + 1; r < rows.length; r += 1) {
+    const cols = rows[r].map((c) => c.trim());
+    const label = cols[effectiveLabelIdx] ?? '';
+    if (!label) continue;
+
+    // Exclude totals, piece counts, per-piece shares, and headcount summary rows
+    if (isNonExpenseSummaryLabel(label)) {
+      continue;
+    }
+
+    let usdVal = parseErpNumber(cols[effectiveAmountIdx]);
+    if (usdVal === null && amountSypIdx >= 0) {
+      const sypVal = parseErpNumber(cols[amountSypIdx]);
+      if (sypVal !== null && sypVal > 0 && exchangeRateSyp > 0) {
+        usdVal = sypVal / exchangeRateSyp;
+      }
+    } else if (usdVal !== null && usdVal > 20000 && exchangeRateSyp > 0) {
+      usdVal = usdVal / exchangeRateSyp;
+    }
+
+    if (usdVal === null || usdVal <= 0) continue;
+
+    parsedItems.push({
+      label,
+      amountUsd: Math.round(usdVal * 100) / 100,
+    });
+  }
+
+  if (parsedItems.length === 0 && detectedEmployees === null) {
+    return null;
+  }
+
+  const finalItems =
+    parsedItems.length > 0
+      ? parsedItems
+      : LATAKIA_OVERHEAD_BREAKDOWN.map((o) => ({
+          label: o.labelAr,
+          amountUsd: o.amountUsd,
+        }));
+
+  const totalMonthlyUsd =
+    Math.round(finalItems.reduce((s, item) => s + item.amountUsd, 0) * 100) / 100;
+
+  const overheadBreakdown: OverheadCategory[] = finalItems.map((item, idx) => ({
+    id: `exp-${idx + 1}`,
+    labelAr: item.label,
+    labelEn: item.label,
+    amountUsd: item.amountUsd,
+    percentage:
+      totalMonthlyUsd > 0
+        ? Math.round((item.amountUsd / totalMonthlyUsd) * 1000) / 10
+        : 0,
+    colorHex: EXPENSE_PALETTE[idx % EXPENSE_PALETTE.length],
+  }));
+
+  return {
+    overheadBreakdown,
+    totalMonthlyUsd,
+    employeeCount: detectedEmployees ?? 5,
+  };
+}
+
+export function applyOverheadToErpCycles(
+  cycles: ErpMonthCycle[],
+  overheadResult: {
+    overheadBreakdown: OverheadCategory[];
+    totalMonthlyUsd: number;
+    employeeCount: number;
+  },
+  syncedAt = new Date().toISOString()
+): ErpMonthCycle[] {
+  return cycles.map((cycle) => {
+    const perLineOverhead =
+      Math.round(
+        (overheadResult.totalMonthlyUsd / Math.max(1, cycle.linesSummary.length)) * 100
+      ) / 100;
+
+    return {
+      ...cycle,
+      fixedOverheadTotalUsd: overheadResult.totalMonthlyUsd,
+      employeeCount: overheadResult.employeeCount,
+      overheadBreakdown: overheadResult.overheadBreakdown,
+      lastSyncedAt: syncedAt,
+      linesSummary: cycle.linesSummary.map((line) => ({
+        ...line,
+        fixedOverheadUsd: perLineOverhead,
+      })),
+    };
+  });
+}
+
+export function syncStorefrontPricesToErpCycles(
+  cycles: ErpMonthCycle[],
+  livePricesByCode: Record<string, { price: number }>
+): ErpMonthCycle[] {
+  const keys = Object.keys(livePricesByCode);
+  if (keys.length === 0) return cycles;
+
+  return cycles.map((cycle) => {
+    const exRate = cycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
+    let changed = false;
+    const nextModels = cycle.modelsInventory.map((item) => {
+      const match = livePricesByCode[item.sku.trim().toUpperCase()];
+      if (!match || match.price <= 0) return item;
+      const nextRetailSyp = Math.round(match.price * exRate);
+      if (Math.abs(nextRetailSyp - item.retailPriceSyp) <= 10) return item;
+      changed = true;
+      return {
+        ...item,
+        retailPriceSyp: nextRetailSyp,
+      };
+    });
+
+    if (!changed) return cycle;
+    return {
+      ...cycle,
+      modelsInventory: nextModels,
+      linesSummary: recomputeLinesFromModels(cycle.linesSummary, nextModels, exRate),
+    };
+  });
+}
+

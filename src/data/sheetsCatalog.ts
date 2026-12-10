@@ -18,6 +18,18 @@ import {
   FabricType,
   HOUSE_COLORS,
 } from './capsule';
+import { DENIM_CATALOG_PIECES } from './denimCatalog';
+import { FABRIC_TROUSERS_CATALOG } from './fabricsCatalog';
+import { TOPS_BLOUSES_CATALOG } from './topsCatalog';
+import { COATS_JACKETS_CATALOG } from './coatsCatalog';
+
+const ALL_FALLBACK_PIECES: CapsulePiece[] = [
+  ...CAPSULE_PIECES,
+  ...DENIM_CATALOG_PIECES,
+  ...FABRIC_TROUSERS_CATALOG,
+  ...TOPS_BLOUSES_CATALOG,
+  ...COATS_JACKETS_CATALOG,
+];
 
 export const ACTIVE_SHEET_URL_STORAGE_KEY = 'lf_active_sheet_url_v1';
 
@@ -108,9 +120,47 @@ function extractSheetInfo(rawUrl: string): {
   }
 }
 
+export function extractSpreadsheetId(rawUrlOrId: string): string | null {
+  const trimmed = rawUrlOrId.trim();
+  if (!trimmed) return null;
+
+  // Accept raw Google Spreadsheet ID directly
+  if (/^[a-zA-Z0-9_-]{25,80}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'docs.google.com') return null;
+    if (parsed.pathname.includes('/spreadsheets/d/e/')) {
+      return null;
+    }
+    const idMatch = parsed.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{15,})/);
+    return idMatch?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function isValidGoogleSheetsInput(rawUrlOrId: string): boolean {
+  const trimmed = rawUrlOrId.trim();
+  if (!trimmed) return false;
+  if (extractSpreadsheetId(trimmed) !== null) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.hostname.toLowerCase() === 'docs.google.com' &&
+      parsed.pathname.includes('/spreadsheets/d/e/')
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Converts a Google Sheets sharing, view, published, or export URL into a public CSV URL.
- * Returns null if the input is empty, a placeholder, or not a valid http(s) URL.
+ * Returns null if the input is empty, a placeholder, or not a valid Google Sheets URL.
  */
 export function toGoogleSheetsCsvUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
@@ -121,6 +171,11 @@ export function toGoogleSheetsCsvUrl(rawUrl: string): string | null {
     trimmed === 'YOUR_GOOGLE_SHEETS_URL'
   ) {
     return null;
+  }
+
+  // Raw ID support
+  if (/^[a-zA-Z0-9_-]{25,80}$/.test(trimmed)) {
+    return `https://docs.google.com/spreadsheets/d/${trimmed}/export?format=csv`;
   }
 
   let parsed: URL;
@@ -174,7 +229,15 @@ export function toGoogleSheetsCsvUrl(rawUrl: string): string | null {
     }
   }
 
-  return parsed.toString();
+  if (
+    path.toLowerCase().endsWith('.csv') ||
+    parsed.searchParams.get('output') === 'csv' ||
+    parsed.searchParams.get('format') === 'csv'
+  ) {
+    return parsed.toString();
+  }
+
+  return null;
 }
 
 /**
@@ -250,8 +313,13 @@ const KNOWN_HEADER_TOKENS = new Set([
   'category',
   'fabric',
   'colors',
+  'كود',
+  'كود_المنتج',
   'كود_الموديل',
+  'الكود',
+  'رمز_المنتج',
   'اسم_الموديل',
+  'اسم_المنتج',
   'م',
   'الموديل',
   'نوع_القماش',
@@ -266,6 +334,13 @@ const KNOWN_HEADER_TOKENS = new Set([
   'الاسم_بالانجليزية',
   'السعر',
   'سعر',
+  'سعر_البيع',
+  'سعر_المفرق',
+  'سعر_البيع_($)',
+  'السعر_($)',
+  'retail_price',
+  'selling_price',
+  'price_usd',
   'سعر_المفرق_المقترح_($)',
   'التكلفة_التقديرية_للقطعة_($)',
   'ملاحظات_الألوان_/_الغسيل',
@@ -981,6 +1056,9 @@ export function mapTableRowsToCapsulePieces(
         'code',
         'sku',
         'كود_الموديل',
+        'كود_المنتج',
+        'رمز_المنتج',
+        'كود',
         'الكود',
         'الرمز',
       ]) ??
@@ -1001,6 +1079,7 @@ export function mapTableRowsToCapsulePieces(
     const rawModelTitle = getField(record, [
       'اسم_الموديل',
       'الموديل',
+      'اسم_المنتج',
       'وصف_المنتج',
       'وصف_المنتج_/_الخدمة',
     ]);
@@ -1072,7 +1151,7 @@ export function mapTableRowsToCapsulePieces(
       continue;
     }
 
-    const fallbackPiece = CAPSULE_PIECES.find(
+    const fallbackPiece = ALL_FALLBACK_PIECES.find(
       (p) =>
         (rawId && p.id.toLowerCase() === rawId.toLowerCase()) ||
         (rawCode && p.code.toLowerCase() === rawCode.toLowerCase()) ||
@@ -1080,8 +1159,8 @@ export function mapTableRowsToCapsulePieces(
         (rawNameAr && p.arabicName === rawNameAr)
     );
 
-    const name = rawNameEn ?? rawNameAr ?? fallbackPiece?.name;
-    const arabicName = rawNameAr ?? rawNameEn ?? fallbackPiece?.arabicName;
+    const name = rawNameEn ?? fallbackPiece?.name ?? rawNameAr;
+    const arabicName = rawNameAr ?? fallbackPiece?.arabicName ?? rawNameEn;
     if (!name || !arabicName) continue;
 
     const pricingMeta =
@@ -1093,8 +1172,14 @@ export function mapTableRowsToCapsulePieces(
         'price',
         'price_usd',
         'usd',
+        'retail_price',
+        'selling_price',
         'سعر_المفرق_المقترح_($)',
         'سعر_بيع_القطعة_($)',
+        'سعر_البيع_($)',
+        'السعر_($)',
+        'سعر_البيع',
+        'سعر_المفرق',
         'السعر',
         'سعر',
         'التكلفة_التقديرية_للقطعة_($)',
@@ -1551,3 +1636,131 @@ export async function fetchGoogleSheetsCatalog(
 
   return null;
 }
+
+export interface StorefrontLivePriceEntry {
+  code: string;
+  price: number;
+  nameAr?: string;
+  nameEn?: string;
+}
+
+export function extractStorefrontPricesByCode(
+  rows: string[][]
+): Record<string, StorefrontLivePriceEntry> {
+  if (rows.length < 2) return {};
+  const firstLine = rows[0].join(',').trim().toLowerCase();
+  if (firstLine.startsWith('<!doctype') || firstLine.startsWith('<html')) {
+    return {};
+  }
+
+  const exchangeRate = extractExchangeRate(rows) ?? 15833;
+  const headerIdx = findHeaderRowIndex(rows);
+  const headers = rows[headerIdx].map(normalizeHeader);
+  const priceMap: Record<string, StorefrontLivePriceEntry> = {};
+
+  for (let r = headerIdx + 1; r < rows.length; r += 1) {
+    const cells = rows[r];
+    const record: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      if (h) record[h] = (cells[idx] ?? '').trim();
+    });
+
+    const rawCode = getField(record, [
+      'code',
+      'sku',
+      'كود_الموديل',
+      'كود_المنتج',
+      'رمز_المنتج',
+      'كود',
+      'الكود',
+      'الرمز',
+    ]);
+    if (!rawCode) continue;
+
+    const normalizedCode = rawCode.trim().toUpperCase();
+    if (['الإجمالي', 'المجموع', 'TOTAL', '—', '-'].includes(normalizedCode)) {
+      continue;
+    }
+
+    const usdPrice = parsePrice(
+      getField(record, [
+        'price',
+        'price_usd',
+        'usd',
+        'retail_price',
+        'selling_price',
+        'سعر_المفرق_المقترح_($)',
+        'سعر_بيع_القطعة_($)',
+        'سعر_البيع_($)',
+        'السعر_($)',
+        'سعر_البيع',
+        'سعر_المفرق',
+        'السعر',
+        'سعر',
+      ])
+    );
+
+    const sypPrice = parsePrice(
+      getField(record, [
+        'سعر_مبيع_المفرق_(+30%)',
+        'سعر_المفرق_المقترح_(ل.جديدة)',
+        'سعر_المفرق_(ل.س)',
+      ])
+    );
+
+    let resolvedPrice = usdPrice;
+    if (
+      resolvedPrice !== null &&
+      resolvedPrice > 5000 &&
+      exchangeRate > 1
+    ) {
+      // Auto-convert if user put SYP price inside generic السعر column
+      resolvedPrice = Math.round((resolvedPrice / exchangeRate) * 100) / 100;
+    } else if (resolvedPrice === null && sypPrice !== null && exchangeRate > 1) {
+      resolvedPrice = Math.round((sypPrice / exchangeRate) * 100) / 100;
+    }
+
+    if (resolvedPrice === null || resolvedPrice <= 0) continue;
+
+    priceMap[normalizedCode] = {
+      code: normalizedCode,
+      price: resolvedPrice,
+      nameAr: getField(record, [
+        'name_ar',
+        'arabic_name',
+        'الاسم',
+        'الاسم_بالعربية',
+        'اسم_المنتج',
+        'اسم_الموديل',
+        'الموديل',
+      ]),
+      nameEn: getField(record, [
+        'name',
+        'name_en',
+        'title',
+        'product_name',
+        'الاسم_بالانجليزية',
+        'الاسم_بالإنجليزية',
+      ]),
+    };
+  }
+
+  return priceMap;
+}
+
+export async function fetchPublicSheetTabRows(
+  spreadsheetId: string,
+  tabName: string,
+  signal?: AbortSignal
+): Promise<string[][]> {
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+    spreadsheetId
+  )}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`;
+  const csvText = await fetchCsvText(url, signal);
+  const trimmed = csvText.trim().toLowerCase();
+  if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+    throw new Error(`Sheet tab "${tabName}" is not publicly accessible as CSV`);
+  }
+  return parseCsvRows(csvText);
+}
+

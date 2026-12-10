@@ -9,8 +9,23 @@ import { CapsulePiece } from '../data/capsule';
 import {
   capsulePiecesToSheetRows,
   extractPricingMetaByCode,
+  extractSpreadsheetId,
+  extractStorefrontPricesByCode,
+  fetchGoogleSheetsCatalog,
+  fetchPublicSheetTabRows,
   mapTableRowsToCapsulePieces,
+  StorefrontLivePriceEntry,
 } from '../data/sheetsCatalog';
+import {
+  applyOverheadToErpCycles,
+  ErpMonthCycle,
+  OverheadCategory,
+  parseExpensesTabRows,
+  parseSalesTabRowsToErpCycles,
+  syncStorefrontPricesToErpCycles,
+} from '../data/erpSystem';
+
+export const LIVE_PRICES_STORAGE_KEY = 'lf_live_prices_by_code_v1';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -148,11 +163,11 @@ export async function getSpreadsheetMetadata(
   };
 }
 
-export async function readCatalogFromGoogleSheet(
+export async function readSheetTabValues(
   accessToken: string,
   spreadsheetId: string,
   sheetTitle: string
-): Promise<CapsulePiece[] | null> {
+): Promise<string[][]> {
   const escapedTitle = `'${sheetTitle.replace(/'/g, "''")}'`;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
@@ -167,7 +182,15 @@ export async function readCatalogFromGoogleSheet(
   }
 
   const data = (await res.json()) as { values?: string[][] };
-  const rows = data.values ?? [];
+  return data.values ?? [];
+}
+
+export async function readCatalogFromGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string
+): Promise<CapsulePiece[] | null> {
+  const rows = await readSheetTabValues(accessToken, spreadsheetId, sheetTitle);
 
   let pricingOverrides;
   const companionTab =
@@ -302,3 +325,231 @@ export async function createCatalogSpreadsheet(
     spreadsheetUrl: created.spreadsheetUrl,
   };
 }
+
+export interface FullWorkbookSyncResult {
+  sourceMode: 'oauth-api' | 'public-csv';
+  spreadsheetId: string;
+  spreadsheetTitle?: string;
+  matchedTabs: {
+    storefront?: string;
+    sales?: string;
+    expenses?: string;
+  };
+  storefrontPieces: CapsulePiece[];
+  livePricesByCode: Record<string, StorefrontLivePriceEntry>;
+  updatedCycles: ErpMonthCycle[];
+  updatedMonthsCount: number;
+  updatedModelsCount: number;
+  overheadResult: {
+    overheadBreakdown: OverheadCategory[];
+    totalMonthlyUsd: number;
+    employeeCount: number;
+  } | null;
+  syncedAt: string;
+}
+
+export function findMatchingTabTitle(
+  sheetTitles: string[],
+  candidates: string[]
+): string | undefined {
+  const normalize = (s: string) => s.trim().toLowerCase();
+  const normalizedMap = sheetTitles.map((raw) => ({
+    raw,
+    norm: normalize(raw),
+  }));
+
+  for (const cand of candidates) {
+    const cNorm = normalize(cand);
+    const exact = normalizedMap.find((t) => t.norm === cNorm);
+    if (exact) return exact.raw;
+  }
+
+  for (const cand of candidates) {
+    const cNorm = normalize(cand);
+    const partial = normalizedMap.find((t) => t.norm.includes(cNorm));
+    if (partial) return partial.raw;
+  }
+
+  return undefined;
+}
+
+export async function syncFullWorkbookWithToken(
+  accessToken: string,
+  spreadsheetId: string,
+  existingCycles: ErpMonthCycle[]
+): Promise<FullWorkbookSyncResult> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const storefrontTab =
+    findMatchingTabTitle(meta.sheetTitles, [
+      'واجهة المتجر',
+      'المتجر',
+      'storefront',
+      'catalog',
+      'المخزن وحاسبة التسعير',
+    ]) ?? meta.sheetTitles[0];
+
+  const salesTab = findMatchingTabTitle(meta.sheetTitles, [
+    'حساب المبيعات',
+    'المبيعات',
+    'sales',
+    'تشرين الثاني',
+    'كانون الثاني',
+  ]);
+
+  const expensesTab = findMatchingTabTitle(meta.sheetTitles, [
+    'المصاريف',
+    'مصاريف',
+    'overhead',
+    'expenses',
+  ]);
+
+  const [storefrontRows, salesRows, expensesRows] = await Promise.all([
+    storefrontTab
+      ? readSheetTabValues(accessToken, spreadsheetId, storefrontTab).catch(() => [])
+      : Promise.resolve([]),
+    salesTab
+      ? readSheetTabValues(accessToken, spreadsheetId, salesTab).catch(() => [])
+      : Promise.resolve([]),
+    expensesTab
+      ? readSheetTabValues(accessToken, spreadsheetId, expensesTab).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const storefrontPieces =
+    storefrontRows.length > 1 ? mapTableRowsToCapsulePieces(storefrontRows) : [];
+  const livePricesByCode =
+    storefrontRows.length > 1 ? extractStorefrontPricesByCode(storefrontRows) : {};
+
+  let workingCycles = existingCycles;
+  let updatedMonthsCount = 0;
+  let updatedModelsCount = 0;
+
+  if (salesRows.length > 1) {
+    const salesParsed = parseSalesTabRowsToErpCycles(salesRows, workingCycles);
+    workingCycles = salesParsed.cycles;
+    updatedMonthsCount = salesParsed.updatedMonthsCount;
+    updatedModelsCount = salesParsed.updatedModelsCount;
+  }
+
+  if (Object.keys(livePricesByCode).length > 0) {
+    workingCycles = syncStorefrontPricesToErpCycles(workingCycles, livePricesByCode);
+  }
+
+  const activeRate = workingCycles.find((c) => c.isActiveCycle)?.exchangeRateSyp ?? 15833;
+  const overheadResult =
+    expensesRows.length > 1 ? parseExpensesTabRows(expensesRows, activeRate) : null;
+
+  const syncedAt = new Date().toISOString();
+  if (overheadResult) {
+    workingCycles = applyOverheadToErpCycles(workingCycles, overheadResult, syncedAt);
+  }
+
+  return {
+    sourceMode: 'oauth-api',
+    spreadsheetId,
+    spreadsheetTitle: meta.title,
+    matchedTabs: {
+      storefront: storefrontTab,
+      sales: salesTab,
+      expenses: expensesTab,
+    },
+    storefrontPieces,
+    livePricesByCode,
+    updatedCycles: workingCycles,
+    updatedMonthsCount,
+    updatedModelsCount,
+    overheadResult,
+    syncedAt,
+  };
+}
+
+export async function syncFullWorkbookPublic(
+  sheetUrlOrId: string,
+  existingCycles: ErpMonthCycle[],
+  signal?: AbortSignal
+): Promise<FullWorkbookSyncResult | null> {
+  const spreadsheetId = extractSpreadsheetId(sheetUrlOrId);
+  if (!spreadsheetId) return null;
+
+  const [storefrontRows, salesRows, expensesRows, fallbackPieces] = await Promise.all([
+    fetchPublicSheetTabRows(spreadsheetId, 'واجهة المتجر', signal).catch(() => []),
+    fetchPublicSheetTabRows(spreadsheetId, 'حساب المبيعات', signal).catch(() => []),
+    fetchPublicSheetTabRows(spreadsheetId, 'المصاريف', signal).catch(() => []),
+    fetchGoogleSheetsCatalog(signal, sheetUrlOrId).catch(() => null),
+  ]);
+
+  const storefrontPiecesFromTab =
+    storefrontRows.length > 1 ? mapTableRowsToCapsulePieces(storefrontRows) : [];
+  const storefrontPieces =
+    storefrontPiecesFromTab.length > 0
+      ? storefrontPiecesFromTab
+      : (fallbackPieces ?? []);
+
+  const livePricesByCode: Record<string, StorefrontLivePriceEntry> =
+    storefrontRows.length > 1 ? extractStorefrontPricesByCode(storefrontRows) : {};
+
+  if (Object.keys(livePricesByCode).length === 0 && storefrontPieces.length > 0) {
+    for (const p of storefrontPieces) {
+      if (p.code && p.price > 0) {
+        livePricesByCode[p.code.trim().toUpperCase()] = {
+          code: p.code.trim().toUpperCase(),
+          price: p.price,
+          nameAr: p.arabicName,
+          nameEn: p.name,
+        };
+      }
+    }
+  }
+
+  let workingCycles = existingCycles;
+  let updatedMonthsCount = 0;
+  let updatedModelsCount = 0;
+
+  if (salesRows.length > 1) {
+    const salesParsed = parseSalesTabRowsToErpCycles(salesRows, workingCycles);
+    workingCycles = salesParsed.cycles;
+    updatedMonthsCount = salesParsed.updatedMonthsCount;
+    updatedModelsCount = salesParsed.updatedModelsCount;
+  }
+
+  if (Object.keys(livePricesByCode).length > 0) {
+    workingCycles = syncStorefrontPricesToErpCycles(workingCycles, livePricesByCode);
+  }
+
+  const activeRate = workingCycles.find((c) => c.isActiveCycle)?.exchangeRateSyp ?? 15833;
+  const overheadResult =
+    expensesRows.length > 1 ? parseExpensesTabRows(expensesRows, activeRate) : null;
+
+  const syncedAt = new Date().toISOString();
+  if (overheadResult) {
+    workingCycles = applyOverheadToErpCycles(workingCycles, overheadResult, syncedAt);
+  }
+
+  if (
+    storefrontPieces.length === 0 &&
+    Object.keys(livePricesByCode).length === 0 &&
+    updatedMonthsCount === 0 &&
+    updatedModelsCount === 0 &&
+    !overheadResult
+  ) {
+    return null;
+  }
+
+  return {
+    sourceMode: 'public-csv',
+    spreadsheetId,
+    matchedTabs: {
+      storefront: storefrontRows.length > 1 ? 'واجهة المتجر' : undefined,
+      sales: salesRows.length > 1 ? 'حساب المبيعات' : undefined,
+      expenses: expensesRows.length > 1 ? 'المصاريف' : undefined,
+    },
+    storefrontPieces,
+    livePricesByCode,
+    updatedCycles: workingCycles,
+    updatedMonthsCount,
+    updatedModelsCount,
+    overheadResult,
+    syncedAt,
+  };
+}
+

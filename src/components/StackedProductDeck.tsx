@@ -249,9 +249,10 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
             const sectionLabel = getSectionLabel(piece);
 
             const dirFactor = isAr ? -1 : 1;
-            const stackShiftX = offset * 24 * dirFactor;
-            const stackShiftY = offset * 6;
-            const stackScale = offset === 0 ? 1 : offset === 1 ? 0.95 : 0.9;
+            const stackShiftX = offset === 1 ? 20 * dirFactor : 40 * dirFactor;
+            const stackShiftY = offset === 1 ? 9 : 18;
+            const stackRotate = offset === 1 ? 2.2 * dirFactor : 3.4 * dirFactor;
+            const stackScale = offset === 0 ? 1 : offset === 1 ? 0.97 : 0.94;
 
             const dynamicStyle: React.CSSProperties = isFront
               ? {
@@ -263,11 +264,12 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                   opacity: 1,
                 }
               : {
-                  transform: `translate3d(${stackShiftX}px, ${stackShiftY}px, 0px) scale(${stackScale})`,
+                  transform: `translate3d(${stackShiftX}px, ${stackShiftY}px, 0px) rotate(${stackRotate}deg) scale(${stackScale})`,
+                  transformOrigin: 'center 62%',
                   transition:
                     'transform 280ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease',
                   zIndex: offset === 1 ? 20 : 10,
-                  opacity: offset === 1 ? 0.88 : 0.72,
+                  opacity: offset === 1 ? 0.96 : 0.9,
                 };
 
             return (
@@ -291,6 +293,12 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                   onOpenQuickView(piece.id);
                 }}
               >
+                {!isFront && (
+                  <span className="deck-back-corner-sku tabular-nums" dir="ltr">
+                    {piece.code}
+                  </span>
+                )}
+
                 {/* Top Compact Media Frame */}
                 <div className="deck-card-visual">
                   {/* Top-start Wishlist + Share actions */}

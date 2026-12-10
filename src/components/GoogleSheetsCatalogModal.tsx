@@ -5,6 +5,7 @@ import {
   ACTIVE_SHEET_URL_STORAGE_KEY,
   fetchGoogleSheetsCatalog,
   GOOGLE_SHEETS_URL,
+  isValidGoogleSheetsInput,
 } from '../data/sheetsCatalog';
 import { ADMIN_EMAIL, subscribeFirebaseAuth } from '../firebase/client';
 import {
@@ -45,6 +46,9 @@ interface GoogleSheetsCatalogModalProps {
   designers: DesignerProfile[];
   erpCycles: ErpMonthCycle[];
   connectorConfig: ErpConnectorConfig;
+  livePricesCount?: number;
+  lastSheetSyncAt?: string;
+  isSyncingSheet?: boolean;
   onClose: () => void;
   onApplyCatalog: (pieces: CapsulePiece[]) => void;
   onResetCatalog: () => void;
@@ -54,6 +58,9 @@ interface GoogleSheetsCatalogModalProps {
   onUpdateErpCycle: (updated: ErpMonthCycle) => void;
   onResetErpCycles: () => void;
   onSaveConnectorConfig: (next: ErpConnectorConfig) => Promise<void>;
+  onSyncNow?: (
+    overrideUrl?: string
+  ) => Promise<{ ok: boolean; messageAr: string; messageEn: string }>;
   onOpenAddModel?: () => void;
 }
 
@@ -79,6 +86,9 @@ export function GoogleSheetsCatalogModal({
   designers,
   erpCycles,
   connectorConfig,
+  livePricesCount = 0,
+  lastSheetSyncAt,
+  isSyncingSheet = false,
   onClose,
   onApplyCatalog,
   onResetCatalog,
@@ -88,6 +98,7 @@ export function GoogleSheetsCatalogModal({
   onUpdateErpCycle,
   onResetErpCycles,
   onSaveConnectorConfig,
+  onSyncNow,
   onOpenAddModel,
 }: GoogleSheetsCatalogModalProps) {
   const isAr = lang === 'ar';
@@ -106,15 +117,23 @@ export function GoogleSheetsCatalogModal({
   const [sheetTitles, setSheetTitles] = useState<string[]>([]);
   const [selectedSheetTitle, setSelectedSheetTitle] = useState<string>('');
   const [publicCsvUrl, setPublicCsvUrl] = useState<string>(() => {
-    try {
-      return (
-        window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY)?.trim() ||
-        GOOGLE_SHEETS_URL
-      );
-    } catch {
-      return GOOGLE_SHEETS_URL;
+    if (connectorConfig.liveSheetUrl && isValidGoogleSheetsInput(connectorConfig.liveSheetUrl)) {
+      return connectorConfig.liveSheetUrl;
     }
+    try {
+      const saved = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY)?.trim();
+      if (saved && isValidGoogleSheetsInput(saved)) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return GOOGLE_SHEETS_URL;
   });
+
+  useEffect(() => {
+    if (connectorConfig.liveSheetUrl && isValidGoogleSheetsInput(connectorConfig.liveSheetUrl)) {
+      setPublicCsvUrl(connectorConfig.liveSheetUrl);
+    }
+  }, [connectorConfig.liveSheetUrl]);
 
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [notice, setNotice] = useState<{
@@ -392,11 +411,40 @@ export function GoogleSheetsCatalogModal({
     }
   };
 
+  const handleTriggerSyncNow = async (overrideUrl?: string) => {
+    if (!onSyncNow) return;
+    setNotice(null);
+    const res = await onSyncNow(overrideUrl);
+    if (res.ok && overrideUrl && isValidGoogleSheetsInput(overrideUrl)) {
+      setPublicCsvUrl(overrideUrl.trim());
+    }
+    setNotice({
+      text: isAr ? res.messageAr : res.messageEn,
+      isError: !res.ok,
+    });
+  };
+
   const handleLoadPublicCsv = async () => {
+    const trimmed = publicCsvUrl.trim();
+    if (!isValidGoogleSheetsInput(trimmed)) {
+      setNotice({
+        text: isAr
+          ? 'الرابط المدخل ليس رابط Google Sheets صالحاً (مثال: https://docs.google.com/spreadsheets/d/...). يرجى نسخ رابط جدول Google Sheets الفعلي.'
+          : 'Please paste a valid Google Sheets URL (https://docs.google.com/spreadsheets/d/...). Generic links like google.com cannot be read as spreadsheets.',
+        isError: true,
+      });
+      return;
+    }
+
+    if (onSyncNow) {
+      await handleTriggerSyncNow(trimmed);
+      return;
+    }
+
     setIsBusy(true);
     setNotice(null);
     try {
-      const pieces = await fetchGoogleSheetsCatalog(undefined, publicCsvUrl);
+      const pieces = await fetchGoogleSheetsCatalog(undefined, trimmed);
       if (!pieces || pieces.length === 0) {
         onResetCatalog();
         setNotice({
@@ -407,10 +455,7 @@ export function GoogleSheetsCatalogModal({
         });
       } else {
         try {
-          window.localStorage.setItem(
-            ACTIVE_SHEET_URL_STORAGE_KEY,
-            publicCsvUrl.trim()
-          );
+          window.localStorage.setItem(ACTIVE_SHEET_URL_STORAGE_KEY, trimmed);
         } catch {
           // Ignore storage restrictions
         }
@@ -760,6 +805,22 @@ export function GoogleSheetsCatalogModal({
             </p>
           </div>
           <div className="admin-header-cta-group">
+            {onSyncNow && (
+              <button
+                type="button"
+                className="btn btn-gold-outline erp-btn-sm"
+                disabled={isBusy || isSyncingSheet}
+                onClick={() => handleTriggerSyncNow(publicCsvUrl.trim() || undefined)}
+              >
+                {isSyncingSheet
+                  ? isAr
+                    ? 'جارٍ المزامنة...'
+                    : 'Syncing...'
+                  : isAr
+                    ? 'تحديث البيانات من الجدول (Sync Now)'
+                    : 'Sync Now'}
+              </button>
+            )}
             {onOpenAddModel && (
               <button
                 type="button"
@@ -873,9 +934,14 @@ export function GoogleSheetsCatalogModal({
               cycles={erpCycles}
               isAdminUser={isAdminUser}
               isBusy={isBusy}
+              liveSheetUrl={connectorConfig.liveSheetUrl || publicCsvUrl}
+              isSyncingSheet={isSyncingSheet}
+              lastSheetSyncAt={lastSheetSyncAt}
               onUpdateCycle={onUpdateErpCycle}
               onSyncAllToFirebase={handleSyncAllErpToFirebase}
               onResetDefaults={onResetErpCycles}
+              onSyncNow={handleTriggerSyncNow}
+              onLiveSheetUrlChange={(next) => setPublicCsvUrl(next)}
             />
           ) : activeTab === 'data-science' ? (
             <DataScienceBiPanel
@@ -883,7 +949,11 @@ export function GoogleSheetsCatalogModal({
               cycles={erpCycles}
               connectorConfig={connectorConfig}
               isBusy={isBusy}
+              isSyncingSheet={isSyncingSheet}
+              lastSheetSyncAt={lastSheetSyncAt}
+              livePricesCount={livePricesCount}
               onSaveConnectorConfig={onSaveConnectorConfig}
+              onSyncNow={handleTriggerSyncNow}
             />
           ) : activeTab === 'designers' ? (
             <>
@@ -1284,15 +1354,28 @@ export function GoogleSheetsCatalogModal({
                     )}
 
                     <div className="sheets-actions-wrap">
+                      {onSyncNow && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => handleTriggerSyncNow(selectedSpreadsheetId)}
+                          disabled={isBusy || isSyncingSheet || !selectedSpreadsheetId}
+                        >
+                          {isAr
+                            ? 'مزامنة الجدول بالكامل (المتجر + المبيعات + المصاريف)'
+                            : 'Sync Full Workbook (3 Tabs)'}
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        className="btn btn-primary"
+                        className="btn btn-secondary"
                         onClick={handleReadSelectedSheet}
                         disabled={isBusy || !selectedSheetTitle}
                       >
                         {isAr
-                          ? 'جلب المنتجات من الجدول'
-                          : 'Load Products from Sheet'}
+                          ? 'جلب المنتجات من الورقة المحددة'
+                          : 'Load Products from Tab'}
                       </button>
 
                       <button

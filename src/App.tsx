@@ -49,7 +49,14 @@ import { DENIM_CATALOG_PIECES } from './data/denimCatalog';
 import { FABRIC_TROUSERS_CATALOG } from './data/fabricsCatalog';
 import { TOPS_BLOUSES_CATALOG } from './data/topsCatalog';
 import { COATS_JACKETS_CATALOG } from './data/coatsCatalog';
-import { fetchGoogleSheetsCatalog } from './data/sheetsCatalog';
+import {
+  ACTIVE_SHEET_URL_STORAGE_KEY,
+  extractSpreadsheetId,
+  fetchGoogleSheetsCatalog,
+  GOOGLE_SHEETS_URL,
+  isValidGoogleSheetsInput,
+  StorefrontLivePriceEntry,
+} from './data/sheetsCatalog';
 import {
   BRAND_PHILOSOPHY,
   BRAND_TAGLINE,
@@ -79,6 +86,13 @@ import {
   AdminModalTab,
   GoogleSheetsCatalogModal,
 } from './components/GoogleSheetsCatalogModal';
+import {
+  FullWorkbookSyncResult,
+  getAccessToken,
+  LIVE_PRICES_STORAGE_KEY,
+  syncFullWorkbookPublic,
+  syncFullWorkbookWithToken,
+} from './firebase/googleWorkspace';
 import { LavenderStoriesSection } from './components/LavenderStoriesSection';
 import { CommunityMapSection } from './components/CommunityMapSection';
 import { CapsuleChallengeSection } from './components/CapsuleChallengeSection';
@@ -416,6 +430,9 @@ export default function App() {
       return createInitialErpCycles();
     }
   });
+  const erpCyclesRef = useRef<ErpMonthCycle[]>(erpCycles);
+  erpCyclesRef.current = erpCycles;
+
   const [connectorConfig, setConnectorConfig] = useState<ErpConnectorConfig>(() => {
     try {
       const saved = window.localStorage.getItem(ERP_CONNECTORS_STORAGE_KEY);
@@ -428,6 +445,27 @@ export default function App() {
       return DEFAULT_CONNECTORS_CONFIG;
     }
   });
+  const connectorConfigRef = useRef<ErpConnectorConfig>(connectorConfig);
+  connectorConfigRef.current = connectorConfig;
+
+  const [livePricesByCode, setLivePricesByCode] = useState<
+    Record<string, StorefrontLivePriceEntry>
+  >(() => {
+    try {
+      const saved = window.localStorage.getItem(LIVE_PRICES_STORAGE_KEY);
+      if (!saved) return {};
+      const parsed = JSON.parse(saved);
+      return parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, StorefrontLivePriceEntry>)
+        : {};
+    } catch {
+      return {};
+    }
+  });
+  const [isSyncingSheet, setIsSyncingSheet] = useState<boolean>(false);
+  const [lastSheetSyncAt, setLastSheetSyncAt] = useState<string | undefined>(
+    () => connectorConfig.lastSyncedAt
+  );
   const [deletedModelIds, setDeletedModelIds] = useState<string[]>(() => {
     try {
       const saved = window.localStorage.getItem('lf_deleted_models_v1');
@@ -729,11 +767,56 @@ export default function App() {
       activeController?.abort();
       const ctrl = new AbortController();
       activeController = ctrl;
-      fetchGoogleSheetsCatalog(ctrl.signal, configuredSheetUrl)
-        .then((sheetPieces) => {
-          if (disposed || !sheetPieces || sheetPieces.length === 0) return;
-          liveSheetApplied = true;
-          applyPiecesWithSelections(sheetPieces);
+
+      let storedUrl: string | undefined;
+      try {
+        const s = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY)?.trim();
+        if (s && isValidGoogleSheetsInput(s)) storedUrl = s;
+      } catch {
+        // Ignore storage restrictions
+      }
+
+      const targetUrl =
+        (configuredSheetUrl && isValidGoogleSheetsInput(configuredSheetUrl)
+          ? configuredSheetUrl
+          : undefined) ||
+        (connectorConfigRef.current.liveSheetUrl &&
+        isValidGoogleSheetsInput(connectorConfigRef.current.liveSheetUrl)
+          ? connectorConfigRef.current.liveSheetUrl
+          : undefined) ||
+        storedUrl ||
+        GOOGLE_SHEETS_URL;
+
+      syncFullWorkbookPublic(targetUrl, erpCyclesRef.current, ctrl.signal)
+        .then((workbookResult) => {
+          if (disposed) return;
+          if (workbookResult) {
+            if (workbookResult.storefrontPieces.length > 0) {
+              liveSheetApplied = true;
+              applyPiecesWithSelections(workbookResult.storefrontPieces);
+            }
+            if (Object.keys(workbookResult.livePricesByCode).length > 0) {
+              setLivePricesByCode((prev) => ({
+                ...prev,
+                ...workbookResult.livePricesByCode,
+              }));
+            }
+            if (
+              workbookResult.updatedMonthsCount > 0 ||
+              workbookResult.updatedModelsCount > 0 ||
+              workbookResult.overheadResult
+            ) {
+              setErpCycles(workbookResult.updatedCycles);
+            }
+            setLastSheetSyncAt(workbookResult.syncedAt);
+            return;
+          }
+
+          return fetchGoogleSheetsCatalog(ctrl.signal, targetUrl).then((sheetPieces) => {
+            if (disposed || !sheetPieces || sheetPieces.length === 0) return;
+            liveSheetApplied = true;
+            applyPiecesWithSelections(sheetPieces);
+          });
         })
         .catch(() => {
           // Keep Firestore catalog or built-in CAPSULE_PIECES seamlessly as fallback
@@ -916,6 +999,174 @@ export default function App() {
     }
   }, [connectorConfig]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        LIVE_PRICES_STORAGE_KEY,
+        JSON.stringify(livePricesByCode)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  }, [livePricesByCode]);
+
+  const applyFullWorkbookSyncResult = (
+    result: FullWorkbookSyncResult,
+    validSheetUrl?: string
+  ) => {
+    if (Object.keys(result.livePricesByCode).length > 0) {
+      setLivePricesByCode((prev) => ({
+        ...prev,
+        ...result.livePricesByCode,
+      }));
+      // Sync live sheet prices into any matching editedModels so sheet edits reflect immediately
+      setEditedModels((prev) => {
+        let changed = false;
+        const next: Record<string, CapsulePiece> = { ...prev };
+        for (const [id, piece] of Object.entries(prev)) {
+          const codeKey = normalizeSkuCode(piece.code);
+          const liveEntry = codeKey ? result.livePricesByCode[codeKey] : undefined;
+          if (liveEntry && liveEntry.price > 0 && liveEntry.price !== piece.price) {
+            next[id] = { ...piece, price: liveEntry.price };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+
+    if (result.storefrontPieces.length > 0) {
+      applyCatalogPieces(result.storefrontPieces);
+    }
+
+    setErpCycles(result.updatedCycles);
+    setLastSheetSyncAt(result.syncedAt);
+
+    const nextConfig: ErpConnectorConfig = {
+      ...connectorConfigRef.current,
+      id: 'default',
+      liveSheetUrl:
+        validSheetUrl && isValidGoogleSheetsInput(validSheetUrl)
+          ? validSheetUrl
+          : connectorConfigRef.current.liveSheetUrl,
+      lastSyncedAt: result.syncedAt,
+      syncedEmployeeCount:
+        result.overheadResult?.employeeCount ??
+        connectorConfigRef.current.syncedEmployeeCount,
+    };
+    setConnectorConfig(nextConfig);
+    if (firebaseUser?.emailVerified) {
+      saveErpConnectorConfig(nextConfig).catch(() => false);
+    }
+  };
+
+  const handleSyncNowFromSheets = async (
+    overrideUrl?: string
+  ): Promise<{ ok: boolean; messageAr: string; messageEn: string }> => {
+    const rawOverride = overrideUrl?.trim();
+    if (rawOverride && !isValidGoogleSheetsInput(rawOverride)) {
+      return {
+        ok: false,
+        messageAr:
+          'الرابط المدخل ليس رابط Google Sheets صالحاً (مثال: https://docs.google.com/spreadsheets/d/...). يرجى لصق رابط جدول Google Sheets الفعلي أو تسجيل الدخول بحساب Google.',
+        messageEn:
+          'The entered URL is not a valid Google Sheets URL (e.g. https://docs.google.com/spreadsheets/d/...). Please paste the actual Google Sheets URL or sign in with Google.',
+      };
+    }
+
+    let storedUrl = '';
+    try {
+      storedUrl = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY)?.trim() ?? '';
+    } catch {
+      storedUrl = '';
+    }
+
+    const targetInput =
+      rawOverride ||
+      (connectorConfigRef.current.liveSheetUrl &&
+      isValidGoogleSheetsInput(connectorConfigRef.current.liveSheetUrl)
+        ? connectorConfigRef.current.liveSheetUrl.trim()
+        : '') ||
+      (storedUrl && isValidGoogleSheetsInput(storedUrl) ? storedUrl : '') ||
+      GOOGLE_SHEETS_URL;
+
+    const targetSheetId = extractSpreadsheetId(targetInput);
+    if (!targetSheetId) {
+      return {
+        ok: false,
+        messageAr:
+          'تعذر استخراج معرّف جدول Google Sheets. يرجى إدخال رابط جدول صالح بصيغة docs.google.com/spreadsheets/d/...',
+        messageEn:
+          'Could not extract a valid Google Sheets spreadsheet ID. Please provide a docs.google.com/spreadsheets/d/... URL.',
+      };
+    }
+
+    setIsSyncingSheet(true);
+    try {
+      let result: FullWorkbookSyncResult | null = null;
+      const accessToken = await getAccessToken().catch(() => null);
+
+      if (accessToken) {
+        try {
+          result = await syncFullWorkbookWithToken(
+            accessToken,
+            targetSheetId,
+            erpCyclesRef.current
+          );
+        } catch {
+          result = null;
+        }
+      }
+
+      if (!result && isValidGoogleSheetsInput(targetInput)) {
+        result = await syncFullWorkbookPublic(targetInput, erpCyclesRef.current);
+      }
+
+      if (!result) {
+        return {
+          ok: false,
+          messageAr:
+            'تعذر قراءة أوراق الجدول (واجهة المتجر / حساب المبيعات / المصاريف). تأكدي من تفعيل المشاركة العامة «أي شخص لديه الرابط» أو تسجيل الدخول عبر Google في تبويب «ربط Sheets و Firebase».',
+          messageEn:
+            'Unable to read the workbook tabs (Storefront / Sales / Expenses). Ensure public link sharing is enabled or sign in with Google in the Sheets & Firebase tab.',
+        };
+      }
+
+      const validHttpUrl = targetInput.startsWith('http') ? targetInput : undefined;
+      if (validHttpUrl) {
+        try {
+          window.localStorage.setItem(ACTIVE_SHEET_URL_STORAGE_KEY, validHttpUrl);
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+
+      applyFullWorkbookSyncResult(result, validHttpUrl);
+
+      const priceCount = Object.keys(result.livePricesByCode).length;
+      const empCount =
+        result.overheadResult?.employeeCount ??
+        result.updatedCycles.find((c) => c.isActiveCycle)?.employeeCount ??
+        5;
+
+      return {
+        ok: true,
+        messageAr: `تمت المزامنة الحية بنجاح: ${priceCount} سعر موديل من «واجهة المتجر» · ${result.updatedMonthsCount} شهر مبيعات · ${result.overheadResult ? `${result.overheadResult.overheadBreakdown.length} بنود مصاريف (${empCount} موظفين)` : `عدد الموظفين: ${empCount}`}.`,
+        messageEn: `Live sync complete: ${priceCount} SKU prices from Storefront · ${result.updatedMonthsCount} sales months · ${result.overheadResult ? `${result.overheadResult.overheadBreakdown.length} overhead items (${empCount} staff)` : `${empCount} staff`}.`,
+      };
+    } catch {
+      return {
+        ok: false,
+        messageAr:
+          'حدث خطأ أثناء الاتصال بملف Google Sheets. يرجى التحقق من الرابط وصلاحيات الوصول والمحاولة مجدداً.',
+        messageEn:
+          'An error occurred while syncing from Google Sheets. Please check the URL and permissions and try again.',
+      };
+    } finally {
+      setIsSyncingSheet(false);
+    }
+  };
+
   const handleUpdateErpCycle = (updated: ErpMonthCycle) => {
     setErpCycles((prev) => {
       const exists = prev.some((c) => c.id === updated.id);
@@ -935,6 +1186,16 @@ export default function App() {
 
   const handleSaveConnectorConfig = async (next: ErpConnectorConfig) => {
     setConnectorConfig(next);
+    if (next.liveSheetUrl && isValidGoogleSheetsInput(next.liveSheetUrl)) {
+      try {
+        window.localStorage.setItem(
+          ACTIVE_SHEET_URL_STORAGE_KEY,
+          next.liveSheetUrl.trim()
+        );
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
     if (firebaseUser?.emailVerified) {
       await saveErpConnectorConfig(next).catch(() => false);
     }
@@ -1886,13 +2147,20 @@ export default function App() {
   }, [catalogPieces]);
 
   const resolveEffectivePiece = (raw: CapsulePiece): CapsulePiece => {
-    if (editedModels[raw.id]) return editedModels[raw.id];
-    const codeKey = normalizeSkuCode(raw.code);
-    const liveMatch = codeKey ? liveSheetByCode.get(codeKey) : undefined;
-    if (liveMatch && liveMatch.price > 0 && liveMatch.price !== raw.price) {
-      return { ...raw, price: liveMatch.price };
+    const edited = editedModels[raw.id];
+    const base = edited ?? raw;
+    const codeKey = normalizeSkuCode(base.code);
+    const livePriceEntry = codeKey ? livePricesByCode[codeKey] : undefined;
+    if (livePriceEntry && livePriceEntry.price > 0) {
+      return livePriceEntry.price !== base.price
+        ? { ...base, price: livePriceEntry.price }
+        : base;
     }
-    return raw;
+    const liveMatch = codeKey ? liveSheetByCode.get(codeKey) : undefined;
+    if (!edited && liveMatch && liveMatch.price > 0 && liveMatch.price !== base.price) {
+      return { ...base, price: liveMatch.price };
+    }
+    return base;
   };
 
   const storeCollectionPieces = useMemo(() => {
@@ -1906,7 +2174,7 @@ export default function App() {
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const denimCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1923,7 +2191,7 @@ export default function App() {
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const fabricsCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1944,7 +2212,7 @@ export default function App() {
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const topsCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1965,7 +2233,7 @@ export default function App() {
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const coatsCatalogCombined = useMemo(() => {
     const seen = new Set<string>();
@@ -1986,7 +2254,7 @@ export default function App() {
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const allPiecesForLookup = useMemo(() => {
     const seen = new Set<string>();
@@ -2007,7 +2275,7 @@ export default function App() {
       }
     }
     return combined;
-  }, [catalogPieces, customModels, deletedIdSet, editedModels, liveSheetByCode]);
+  }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -6452,6 +6720,9 @@ export default function App() {
         designers={designers}
         erpCycles={erpCycles}
         connectorConfig={connectorConfig}
+        livePricesCount={Object.keys(livePricesByCode).length}
+        lastSheetSyncAt={lastSheetSyncAt}
+        isSyncingSheet={isSyncingSheet}
         onClose={() => setSheetsModalOpen(false)}
         onApplyCatalog={applyCatalogPieces}
         onResetCatalog={resetCatalogPieces}
@@ -6461,6 +6732,7 @@ export default function App() {
         onUpdateErpCycle={handleUpdateErpCycle}
         onResetErpCycles={handleResetErpCycles}
         onSaveConnectorConfig={handleSaveConnectorConfig}
+        onSyncNow={handleSyncNowFromSheets}
         onOpenAddModel={() => openAddModelModal()}
       />
 

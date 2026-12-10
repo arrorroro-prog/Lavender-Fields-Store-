@@ -1,4 +1,4 @@
-import { ChangeEvent, useMemo, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useState } from 'react';
 import { Language } from '../data/capsule';
 import {
   ERP_LINE_META,
@@ -12,24 +12,34 @@ import {
   LATAKIA_OVERHEAD_BREAKDOWN,
   LOW_STOCK_THRESHOLD,
   parseCsvToMonthUpdates,
+  sanitizeOverheadBreakdown,
   sypToUsd,
 } from '../data/erpSystem';
+import { isValidGoogleSheetsInput } from '../data/sheetsCatalog';
 
 interface WorkshopErpBiPanelProps {
   lang: Language;
   cycles: ErpMonthCycle[];
   isAdminUser: boolean;
   isBusy: boolean;
+  liveSheetUrl?: string;
+  isSyncingSheet?: boolean;
+  lastSheetSyncAt?: string;
   onUpdateCycle: (updated: ErpMonthCycle) => void;
   onSyncAllToFirebase: () => Promise<void>;
   onResetDefaults: () => void;
+  onSyncNow?: (overrideUrl?: string) => Promise<void>;
+  onLiveSheetUrlChange?: (nextUrl: string) => void;
 }
 
 const LINE_ORDER: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
 
 function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
   const sorted = [...cycles].sort((a, b) => a.monthIndex - b.monthIndex);
-  const nov = sorted.find((c) => c.monthIndex === 11) ?? sorted[0];
+  const nov =
+    sorted.find((c) => c.overheadBreakdown && c.overheadBreakdown.length > 0) ??
+    sorted.find((c) => c.monthIndex === 11) ??
+    sorted[0];
 
   const linesMap = new Map<ErpLineId, ErpLineSummary>();
   for (const lineId of LINE_ORDER) {
@@ -86,7 +96,7 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
     novModels.map((m) => [m.sku, m])
   );
 
-  // Use November latest prices for consolidated SKUs while showing annual cumulative totals
+  // Use latest prices for consolidated SKUs while showing annual cumulative totals
   const mergedModels = Array.from(modelsMap.values()).map((m) => {
     const latest = remainingFromNovMap.get(m.sku);
     return latest
@@ -112,6 +122,10 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
       (sum, c) => sum + c.fixedOverheadTotalUsd,
       0
     ),
+    employeeCount: nov?.employeeCount,
+    overheadBreakdown: nov?.overheadBreakdown,
+    syncedSourceLabel: nov?.syncedSourceLabel,
+    lastSyncedAt: nov?.lastSyncedAt,
     linesSummary: LINE_ORDER.map((id) => linesMap.get(id)!),
     modelsInventory: mergedModels,
   };
@@ -122,9 +136,14 @@ export function WorkshopErpBiPanel({
   cycles,
   isAdminUser,
   isBusy,
+  liveSheetUrl = '',
+  isSyncingSheet = false,
+  lastSheetSyncAt,
   onUpdateCycle,
   onSyncAllToFirebase,
   onResetDefaults,
+  onSyncNow,
+  onLiveSheetUrlChange,
 }: WorkshopErpBiPanelProps) {
   const isAr = lang === 'ar';
   const [selectedTab, setSelectedTab] = useState<'annual' | number>(11); // Highlight Nov 2026 active cycle first
@@ -133,6 +152,13 @@ export function WorkshopErpBiPanel({
   const [hoveredModelSku, setHoveredModelSku] = useState<string | null>(null);
   const [hoveredLineMonth, setHoveredLineMonth] = useState<number | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [sheetUrlDraft, setSheetUrlDraft] = useState<string>(liveSheetUrl);
+
+  useEffect(() => {
+    if (liveSheetUrl) {
+      setSheetUrlDraft(liveSheetUrl);
+    }
+  }, [liveSheetUrl]);
 
   const sortedCycles = useMemo(
     () => [...cycles].sort((a, b) => a.monthIndex - b.monthIndex),
@@ -149,6 +175,23 @@ export function WorkshopErpBiPanel({
       sortedCycles[0]
     );
   }, [selectedTab, sortedCycles]);
+
+  const activeOverheadList = useMemo(() => {
+    const cleaned = sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown);
+    if (cleaned.length > 0) {
+      return cleaned;
+    }
+    return LATAKIA_OVERHEAD_BREAKDOWN;
+  }, [activeCycle]);
+
+  const activeOverheadTotalUsd = useMemo(() => {
+    const sumFromList =
+      Math.round(activeOverheadList.reduce((s, o) => s + o.amountUsd, 0) * 100) / 100;
+    return sumFromList > 0 ? sumFromList : 1466.36;
+  }, [activeOverheadList]);
+
+  const activeEmployeeCount = activeCycle?.employeeCount ?? 5;
+  const effectiveSyncTimestamp = lastSheetSyncAt || activeCycle?.lastSyncedAt;
 
   const exchangeRate = activeCycle?.exchangeRateSyp ?? 15833;
   const fmt = (usd: number) =>
@@ -332,22 +375,28 @@ export function WorkshopErpBiPanel({
     reader.readAsText(file, 'utf-8');
   };
 
-  // SVG Donut Geometry for Latakia Fixed Overhead
+  // SVG Donut Geometry for Latakia Fixed Overhead (dynamic from activeOverheadList)
   const donutSegments = useMemo(() => {
     const radius = 52;
     const circumference = 2 * Math.PI * radius;
+    const totalPct = activeOverheadList.reduce(
+      (s, seg) => s + Math.max(0, seg.percentage),
+      0
+    );
+    const divisor = totalPct > 0 ? totalPct : 100;
     let accumulatedPct = 0;
-    return LATAKIA_OVERHEAD_BREAKDOWN.map((seg) => {
-      const dash = (seg.percentage / 100) * circumference;
+    return activeOverheadList.map((seg) => {
+      const normalizedPct = (Math.max(0, seg.percentage) / divisor) * 100;
+      const dash = (normalizedPct / 100) * circumference;
       const offset = -((accumulatedPct / 100) * circumference);
-      accumulatedPct += seg.percentage;
+      accumulatedPct += normalizedPct;
       return {
         ...seg,
-        dashArray: `${dash} ${circumference - dash}`,
+        dashArray: `${dash} ${Math.max(0, circumference - dash)}`,
         dashOffset: offset,
       };
     });
-  }, []);
+  }, [activeOverheadList]);
 
   const maxLineProduced = Math.max(
     1,
@@ -422,6 +471,35 @@ export function WorkshopErpBiPanel({
         </div>
 
         <div className="erp-actions-strip">
+          {onSyncNow && (
+            <button
+              type="button"
+              className="btn btn-primary erp-btn-sm"
+              disabled={isBusy || isSyncingSheet}
+              onClick={() => {
+                const candidate = sheetUrlDraft.trim();
+                if (candidate && !isValidGoogleSheetsInput(candidate)) {
+                  setLocalNotice(
+                    isAr
+                      ? 'الرابط المدخل ليس رابط Google Sheets صالحاً (مثال: https://docs.google.com/spreadsheets/d/...). يرجى لصق رابط الجدول الفعلي.'
+                      : 'The pasted URL is not a valid Google Sheets URL (e.g. https://docs.google.com/spreadsheets/d/...).'
+                  );
+                  return;
+                }
+                setLocalNotice(null);
+                onSyncNow(candidate || undefined);
+              }}
+            >
+              {isSyncingSheet
+                ? isAr
+                  ? 'جارٍ تحديث الجدول...'
+                  : 'Syncing Sheet...'
+                : isAr
+                  ? 'تحديث البيانات من الجدول (Sync Now)'
+                  : 'Sync Now from Sheets'}
+            </button>
+          )}
+
           <label
             className={`btn btn-secondary erp-btn-sm${
               selectedTab === 'annual' ? ' is-disabled' : ''
@@ -448,7 +526,7 @@ export function WorkshopErpBiPanel({
 
           <button
             type="button"
-            className="btn btn-primary erp-btn-sm"
+            className="btn btn-gold-outline erp-btn-sm"
             onClick={onSyncAllToFirebase}
             disabled={isBusy || !isAdminUser}
             title={
@@ -479,6 +557,39 @@ export function WorkshopErpBiPanel({
             {isAr ? 'استعادة البيانات الرسمية' : 'Reset Seed Data'}
           </button>
         </div>
+
+        {onSyncNow && (
+          <div className="erp-sync-strip">
+            <input
+              type="url"
+              className="sheets-input"
+              dir="ltr"
+              value={sheetUrlDraft}
+              onChange={(e) => {
+                setSheetUrlDraft(e.target.value);
+                onLiveSheetUrlChange?.(e.target.value);
+              }}
+              placeholder="https://docs.google.com/spreadsheets/d/..."
+              aria-label={
+                isAr
+                  ? 'رابط جدول Google Sheets المباشر'
+                  : 'Live Google Sheets URL'
+              }
+            />
+            <span className="erp-employee-pill tabular-nums">
+              {isAr
+                ? `عدد الموظفين: ${activeEmployeeCount}`
+                : `Employees: ${activeEmployeeCount}`}
+            </span>
+            {effectiveSyncTimestamp && (
+              <span className="erp-sync-stamp tabular-nums">
+                {isAr
+                  ? `متزامن: ${new Date(effectiveSyncTimestamp).toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit' })}`
+                  : `Synced: ${new Date(effectiveSyncTimestamp).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`}
+              </span>
+            )}
+          </div>
+        )}
 
         {localNotice && (
           <div className="sheets-notice" role="status">
@@ -566,15 +677,15 @@ export function WorkshopErpBiPanel({
 
         <div className="erp-kpi-card">
           <span className="erp-kpi-label">
-            {isAr ? 'الذمم غير المحصّلة' : 'Uncollected Receivables'}
+            {isAr ? 'الذمم والمصاريف الثابتة' : 'Receivables & Fixed Overhead'}
           </span>
           <strong className="erp-kpi-val tabular-nums is-amber">
             {fmt(totals.uncollectedUsd)}
           </strong>
           <span className="erp-kpi-sub">
             {isAr
-              ? `مصاريف ثابتة: ${fmt(totals.fixedOverheadUsd)}`
-              : `Fixed overhead: ${fmt(totals.fixedOverheadUsd)}`}
+              ? `ثابتة: ${fmt(selectedTab !== 'annual' && sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown).length > 0 ? activeOverheadTotalUsd : totals.fixedOverheadUsd > 0 ? totals.fixedOverheadUsd : activeOverheadTotalUsd)} · عدد الموظفين: ${activeEmployeeCount}`
+              : `Overhead: ${fmt(selectedTab !== 'annual' && sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown).length > 0 ? activeOverheadTotalUsd : totals.fixedOverheadUsd > 0 ? totals.fixedOverheadUsd : activeOverheadTotalUsd)} · ${activeEmployeeCount} staff`}
           </span>
         </div>
 
@@ -782,15 +893,18 @@ export function WorkshopErpBiPanel({
           </div>
         </article>
 
-        {/* Chart 2: Latakia Overhead Donut Chart ($1,466.36) */}
+        {/* Chart 2: Dynamic Latakia Overhead & Staff Structure Donut Chart */}
         <article className="sheets-section-card bi-chart-card">
           <div className="bi-chart-head">
             <h4 className="sheets-section-title">
               {isAr
-                ? 'توزيع المصاريف الثابتة لمشغل اللاذقية'
-                : 'Latakia Fixed Overhead Structure'}
+                ? 'توزيع المصاريف الثابتة وعدد الموظفين'
+                : 'Fixed Overhead & Staff Structure'}
             </h4>
-            <span className="bi-chart-caption">{fmt(1466.36)}</span>
+            <span className="bi-chart-caption tabular-nums">
+              {fmt(activeOverheadTotalUsd)} ·{' '}
+              {isAr ? `${activeEmployeeCount} موظفين` : `${activeEmployeeCount} staff`}
+            </span>
           </div>
 
           <div className="bi-donut-layout">
@@ -826,24 +940,24 @@ export function WorkshopErpBiPanel({
                 textAnchor="middle"
                 fontSize="12"
                 fontWeight="700"
-                fill="#1B1918"
+                fill="currentColor"
               >
                 {hoveredOverheadId
-                  ? `${LATAKIA_OVERHEAD_BREAKDOWN.find((s) => s.id === hoveredOverheadId)?.percentage}%`
-                  : '100%'}
+                  ? `${activeOverheadList.find((s) => s.id === hoveredOverheadId)?.percentage ?? 0}%`
+                  : `${activeEmployeeCount} ${isAr ? 'موظف' : 'Staff'}`}
               </text>
               <text
                 x="75"
                 y="88"
                 textAnchor="middle"
                 fontSize="9"
-                fill="#6C6660"
+                fill="#7D756D"
               >
                 {hoveredOverheadId
                   ? fmt(
-                      LATAKIA_OVERHEAD_BREAKDOWN.find(
+                      activeOverheadList.find(
                         (s) => s.id === hoveredOverheadId
-                      )?.amountUsd ?? 1466.36
+                      )?.amountUsd ?? activeOverheadTotalUsd
                     )
                   : isAr
                     ? 'شهرياً'
@@ -852,7 +966,7 @@ export function WorkshopErpBiPanel({
             </svg>
 
             <ul className="bi-overhead-list">
-              {LATAKIA_OVERHEAD_BREAKDOWN.map((seg) => (
+              {activeOverheadList.map((seg) => (
                 <li
                   key={seg.id}
                   className={hoveredOverheadId === seg.id ? 'is-active' : undefined}
@@ -866,7 +980,9 @@ export function WorkshopErpBiPanel({
                   <span className="bi-oh-name">
                     {isAr ? seg.labelAr : seg.labelEn}
                   </span>
-                  <strong className="tabular-nums">{seg.percentage}%</strong>
+                  <strong className="tabular-nums">
+                    {seg.percentage}% · {fmt(seg.amountUsd)}
+                  </strong>
                 </li>
               ))}
             </ul>

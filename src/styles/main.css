@@ -6126,6 +6126,49 @@ html[dir="rtl"] .erp-rate-title strong {
   color: var(--bronze-deep);
 }
 
+.erp-sync-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.erp-sync-strip .sheets-input {
+  flex: 1 1 280px;
+  min-width: 220px;
+}
+
+.erp-employee-pill,
+.erp-sync-stamp {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-gold);
+  background: var(--card-bg);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.erp-sync-stamp {
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.ds-live-metrics-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+html.dark .ds-metric-pill,
+html.dark .erp-employee-pill {
+  color: var(--gold);
+}
+
 .looker-iframe-box {
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -8396,8 +8439,9 @@ html.dark .rbac-badge-pending {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(14px, 3vw, 32px);
-  padding-inline: 26px;
+  gap: clamp(18px, 3.2vw, 38px);
+  padding-inline-start: 20px;
+  padding-inline-end: 44px;
 }
 
 .deck-side-arrow {
@@ -8405,7 +8449,7 @@ html.dark .rbac-badge-pending {
   height: 44px;
   border-radius: 50%;
   border: 1px solid var(--border-gold);
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: var(--bronze-deep);
@@ -8419,8 +8463,8 @@ html.dark .rbac-badge-pending {
 }
 
 html.dark .deck-side-arrow {
-  background: rgba(25, 22, 34, 0.78);
-  border-color: rgba(216, 183, 120, 0.34);
+  background: rgba(25, 22, 34, 0.82);
+  border-color: rgba(216, 183, 120, 0.38);
   color: var(--gold-light);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
 }
@@ -8440,19 +8484,19 @@ html.dark .deck-side-arrow {
 .deck-cards-stage {
   position: relative;
   width: 100%;
-  max-width: 396px;
+  max-width: 512px;
   margin-inline: auto;
-  padding-bottom: 12px;
+  padding-bottom: 26px;
 }
 
 .deck-glass-card {
   border-radius: 16px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.65);
-  background: rgba(255, 255, 255, 0.74);
+  border: 1.5px solid rgba(168, 162, 158, 0.78);
+  background: rgba(255, 255, 255, 0.82);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 22px 46px rgba(42, 31, 23, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  box-shadow: 0 14px 30px -6px rgba(42, 31, 23, 0.16), 0 4px 10px rgba(42, 31, 23, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.76);
   display: flex;
   flex-direction: column;
   user-select: none;
@@ -8460,9 +8504,9 @@ html.dark .deck-side-arrow {
 }
 
 html.dark .deck-glass-card {
-  background: rgba(24, 21, 33, 0.80);
-  border-color: rgba(216, 183, 120, 0.32);
-  box-shadow: 0 24px 52px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: rgba(24, 21, 33, 0.86);
+  border-color: rgba(216, 183, 120, 0.42);
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .deck-glass-card.is-front {
@@ -8481,9 +8525,19 @@ html.dark .deck-glass-card {
   top: 0;
   left: 0;
   right: 0;
-  bottom: 12px;
+  bottom: 26px;
+  background: rgba(252, 249, 243, 0.94);
+  border: 1.5px solid rgba(168, 162, 158, 0.85);
+  box-shadow: 0 10px 22px -4px rgba(42, 31, 23, 0.16), 0 3px 8px rgba(42, 31, 23, 0.09);
   cursor: pointer;
   pointer-events: auto;
+}
+
+html.dark .deck-glass-card.is-depth-1,
+html.dark .deck-glass-card.is-depth-2 {
+  background: rgba(30, 26, 42, 0.94);
+  border-color: rgba(216, 183, 120, 0.50);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.52);
 }
 
 .deck-glass-card.is-depth-1 *,
@@ -8491,11 +8545,36 @@ html.dark .deck-glass-card {
   pointer-events: none;
 }
 
+.deck-back-corner-sku {
+  position: absolute;
+  top: 52px;
+  inset-inline-end: 6px;
+  z-index: 8;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  padding: 5px 3px;
+  border-radius: 6px;
+  border: 1px solid rgba(168, 162, 158, 0.65);
+  background: rgba(255, 252, 246, 0.90);
+  color: var(--bronze-deep);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  box-shadow: 0 2px 6px rgba(42, 31, 23, 0.12);
+}
+
+html.dark .deck-back-corner-sku {
+  background: rgba(21, 18, 30, 0.92);
+  border-color: rgba(216, 183, 120, 0.45);
+  color: var(--gold-light);
+}
+
 /* Top Visual Frame */
 .deck-card-visual {
   position: relative;
   width: 100%;
-  height: clamp(196px, 34dvh, 272px);
+  height: clamp(268px, 38dvh, 304px);
   background: var(--surface);
   overflow: hidden;
   border-bottom: 1px solid rgba(198, 156, 83, 0.24);
@@ -8526,11 +8605,11 @@ html.dark .deck-glass-card {
 }
 
 .deck-icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.65);
-  background: rgba(255, 252, 246, 0.78);
+  background: rgba(255, 252, 246, 0.80);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   color: var(--bronze-deep);
@@ -8542,8 +8621,8 @@ html.dark .deck-glass-card {
 }
 
 html.dark .deck-icon-btn {
-  background: rgba(21, 18, 30, 0.78);
-  border-color: rgba(216, 183, 120, 0.34);
+  background: rgba(21, 18, 30, 0.80);
+  border-color: rgba(216, 183, 120, 0.36);
   color: var(--gold-light);
 }
 
@@ -8567,15 +8646,15 @@ html.dark .deck-icon-btn {
   align-items: center;
   gap: 6px;
   min-height: 28px;
-  max-width: calc(100% - 104px);
-  padding: 4px 10px;
+  max-width: calc(100% - 108px);
+  padding: 4px 11px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.65);
-  background: rgba(255, 252, 246, 0.80);
+  background: rgba(255, 252, 246, 0.84);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -8583,8 +8662,8 @@ html.dark .deck-icon-btn {
 }
 
 html.dark .deck-color-badge {
-  background: rgba(21, 18, 30, 0.80);
-  border-color: rgba(216, 183, 120, 0.34);
+  background: rgba(21, 18, 30, 0.82);
+  border-color: rgba(216, 183, 120, 0.36);
   color: var(--text-primary);
 }
 
@@ -8607,10 +8686,10 @@ html.dark .deck-color-badge {
 
 /* Compact Glass Info Body */
 .deck-card-body {
-  padding: 12px 14px 14px;
+  padding: 13px 16px 15px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
   cursor: default;
 }
 
@@ -8627,7 +8706,7 @@ html.dark .deck-color-badge {
   flex-wrap: nowrap;
   gap: 5px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -8642,7 +8721,7 @@ html.dark .deck-color-badge {
 }
 
 .deck-price-wrap .gallery-price {
-  font-size: 15.5px;
+  font-size: 16.5px;
   font-weight: 700;
 }
 
@@ -8662,7 +8741,7 @@ html.dark .deck-color-badge {
   padding: 0;
   cursor: pointer;
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 600;
   line-height: 1.24;
   color: var(--text-primary);
@@ -8675,7 +8754,7 @@ html.dark .deck-color-badge {
 
 html[dir="rtl"] .deck-title-trigger {
   font-family: var(--font-display-ar);
-  font-size: 18.5px;
+  font-size: 19.5px;
   line-height: 1.32;
 }
 
@@ -8691,8 +8770,8 @@ html[dir="rtl"] .deck-title-trigger {
 }
 
 .deck-color-dot-btn {
-  width: 20px;
-  height: 20px;
+  width: 21px;
+  height: 21px;
   border-radius: 50%;
   padding: 2px;
   border: 1.5px solid transparent;
@@ -8725,7 +8804,7 @@ html.dark .deck-color-dot-btn.is-active {
 
 .deck-sizes-row {
   display: grid;
-  gap: 5px;
+  gap: 6px;
 }
 
 .deck-sizes-row.is-one {
@@ -8757,14 +8836,14 @@ html.dark .deck-color-dot-btn.is-active {
 }
 
 .deck-size-chip {
-  min-height: 28px;
+  min-height: 30px;
   padding: 3px 4px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border-strong);
-  background: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.60);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -8794,14 +8873,14 @@ html.dark .deck-size-chip {
 
 .deck-add-bag-btn,
 .deck-whatsapp-btn {
-  min-height: 36px;
-  padding: 6px 10px;
+  min-height: 38px;
+  padding: 6px 12px;
   border-radius: var(--radius-control);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -8820,7 +8899,7 @@ html.dark .deck-size-chip {
 
 .deck-whatsapp-btn {
   border: 1px solid var(--border-strong);
-  background: rgba(255, 255, 255, 0.62);
+  background: rgba(255, 255, 255, 0.65);
   color: var(--bronze-deep);
 }
 
@@ -8837,23 +8916,23 @@ html.dark .deck-whatsapp-btn {
 /* Bottom Navigation + Numeric Indicator (1 / N) */
 .deck-bottom-nav {
   width: 100%;
-  max-width: 396px;
+  max-width: 512px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 9px 14px;
   border-radius: 12px;
   border: 1px solid var(--border-gold);
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 10px 24px rgba(42, 31, 23, 0.08);
 }
 
 html.dark .deck-bottom-nav {
-  background: rgba(24, 21, 33, 0.78);
-  border-color: rgba(216, 183, 120, 0.34);
+  background: rgba(24, 21, 33, 0.82);
+  border-color: rgba(216, 183, 120, 0.36);
 }
 
 .deck-nav-btn {
@@ -8904,53 +8983,65 @@ html.dark .deck-bottom-nav {
   white-space: nowrap;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 768px) {
   .deck-side-arrow {
     display: none;
   }
 
   .deck-stage-row {
-    padding-inline: 22px;
+    padding-inline-start: 10px;
+    padding-inline-end: 34px;
   }
 
   .deck-cards-stage {
-    max-width: 344px;
+    max-width: 448px;
+    padding-bottom: 24px;
+  }
+
+  .deck-glass-card.is-depth-1,
+  .deck-glass-card.is-depth-2 {
+    bottom: 24px;
   }
 
   .deck-card-visual {
-    height: clamp(180px, 31dvh, 224px);
+    height: clamp(244px, 34dvh, 272px);
   }
 
   .deck-card-body {
-    padding: 10px 12px 12px;
+    padding: 11px 13px 13px;
     gap: 8px;
   }
 
   .deck-title-trigger {
-    font-size: 16.5px;
+    font-size: 17.5px;
   }
 
   html[dir="rtl"] .deck-title-trigger {
-    font-size: 17px;
+    font-size: 18px;
   }
 
   .deck-bottom-nav {
-    max-width: 344px;
+    max-width: 448px;
   }
 }
 
-@media (max-width: 420px) {
+@media (max-width: 460px) {
   .deck-stage-row {
-    padding-inline: 14px;
+    padding-inline-start: 4px;
+    padding-inline-end: 28px;
   }
 
   .deck-cards-stage {
-    max-width: 316px;
+    max-width: 448px;
+  }
+
+  .deck-card-visual {
+    height: 256px;
   }
 
   .deck-bottom-nav {
-    max-width: 316px;
-    padding: 7px 10px;
+    max-width: 448px;
+    padding: 8px 11px;
   }
 
   .deck-swipe-hint {

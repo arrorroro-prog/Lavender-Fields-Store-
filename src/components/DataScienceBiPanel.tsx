@@ -1,19 +1,26 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Language } from '../data/capsule';
 import {
   buildTidyDataRows,
   ErpConnectorConfig,
   ErpMonthCycle,
+  formatCurrencyAmount,
+  sanitizeOverheadBreakdown,
   tidyRowsToCsv,
   triggerFileDownload,
 } from '../data/erpSystem';
+import { isValidGoogleSheetsInput } from '../data/sheetsCatalog';
 
 interface DataScienceBiPanelProps {
   lang: Language;
   cycles: ErpMonthCycle[];
   connectorConfig: ErpConnectorConfig;
   isBusy: boolean;
+  isSyncingSheet?: boolean;
+  lastSheetSyncAt?: string;
+  livePricesCount?: number;
   onSaveConnectorConfig: (next: ErpConnectorConfig) => Promise<void>;
+  onSyncNow?: (overrideUrl?: string) => Promise<void>;
 }
 
 const TIDY_HEADERS = [
@@ -36,31 +43,101 @@ export function DataScienceBiPanel({
   cycles,
   connectorConfig,
   isBusy,
+  isSyncingSheet = false,
+  lastSheetSyncAt,
+  livePricesCount = 0,
   onSaveConnectorConfig,
+  onSyncNow,
 }: DataScienceBiPanelProps) {
   const isAr = lang === 'ar';
 
+  const [liveSheetUrl, setLiveSheetUrl] = useState<string>(
+    connectorConfig.liveSheetUrl ?? ''
+  );
   const [githubUrl, setGithubUrl] = useState<string>(connectorConfig.githubUrl);
   const [lookerUrl, setLookerUrl] = useState<string>(
     connectorConfig.lookerStudioUrl
   );
   const [lookerOpen, setLookerOpen] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusIsError, setStatusIsError] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (connectorConfig.liveSheetUrl) {
+      setLiveSheetUrl(connectorConfig.liveSheetUrl);
+    }
+  }, [connectorConfig.liveSheetUrl]);
 
   const tidyRows = useMemo(() => buildTidyDataRows(cycles), [cycles]);
 
+  const liveMetrics = useMemo(() => {
+    const activeCycle =
+      cycles.find((c) => c.isActiveCycle) ??
+      cycles.find((c) => c.monthIndex === 11) ??
+      cycles[0];
+    const monthlySalesUsd =
+      activeCycle?.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0) ?? 0;
+    const cleanedOverhead = sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown);
+    const fixedOverheadUsd =
+      cleanedOverhead.length > 0
+        ? Math.round(cleanedOverhead.reduce((s, o) => s + o.amountUsd, 0) * 100) / 100
+        : (activeCycle?.fixedOverheadTotalUsd ?? 1466.36);
+    const employeeCount =
+      activeCycle?.employeeCount ?? connectorConfig.syncedEmployeeCount ?? 5;
+    const syncStamp = lastSheetSyncAt || connectorConfig.lastSyncedAt || activeCycle?.lastSyncedAt;
+    return {
+      monthlySalesUsd,
+      fixedOverheadUsd,
+      employeeCount,
+      syncStamp,
+      exchangeRate: activeCycle?.exchangeRateSyp ?? 15833,
+      monthKey: activeCycle?.monthKey ?? '2026-11',
+    };
+  }, [cycles, connectorConfig, lastSheetSyncAt]);
+
+  const handleSyncSheetFromPanel = async () => {
+    const candidate = liveSheetUrl.trim();
+    if (candidate && !isValidGoogleSheetsInput(candidate)) {
+      setStatusIsError(true);
+      setStatusMsg(
+        isAr
+          ? 'الرابط المدخل ليس رابط Google Sheets صالحاً (مثال: https://docs.google.com/spreadsheets/d/...). يرجى لصق رابط الجدول الفعلي.'
+          : 'The entered URL is not a valid Google Sheets URL (e.g. https://docs.google.com/spreadsheets/d/...). Please paste the actual spreadsheet URL.'
+      );
+      return;
+    }
+    setStatusIsError(false);
+    if (onSyncNow) {
+      await onSyncNow(candidate || undefined);
+    }
+  };
+
   const handleSaveLinks = async (formatHint?: string) => {
+    const trimmedSheet = liveSheetUrl.trim();
+    if (trimmedSheet && !isValidGoogleSheetsInput(trimmedSheet)) {
+      setStatusIsError(true);
+      setStatusMsg(
+        isAr
+          ? 'يرجى إدخال رابط Google Sheets صالح بصيغة https://docs.google.com/spreadsheets/d/... قبل الحفظ.'
+          : 'Please enter a valid Google Sheets URL (https://docs.google.com/spreadsheets/d/...) before saving.'
+      );
+      return;
+    }
+
     const next: ErpConnectorConfig = {
+      ...connectorConfig,
       id: 'default',
+      liveSheetUrl: trimmedSheet || connectorConfig.liveSheetUrl,
       githubUrl: githubUrl.trim(),
       lookerStudioUrl: lookerUrl.trim(),
       lastExportFormat: formatHint ?? connectorConfig.lastExportFormat ?? 'CSV',
     };
     await onSaveConnectorConfig(next);
+    setStatusIsError(false);
     setStatusMsg(
       isAr
-        ? 'تم حفظ روابط المنظومة السحابية (GitHub & Looker Studio) بنجاح.'
-        : 'Saved cloud connector endpoints (GitHub & Looker Studio).'
+        ? 'تم حفظ روابط المنظومة السحابية (Google Sheets & GitHub & Looker Studio) بنجاح.'
+        : 'Saved cloud connector endpoints (Google Sheets, GitHub & Looker Studio).'
     );
   };
 
@@ -71,6 +148,7 @@ export function DataScienceBiPanel({
       csv,
       'text/csv;charset=utf-8'
     );
+    setStatusIsError(false);
     setStatusMsg(
       isAr
         ? `تم تصدير ${tidyRows.length} صفاً نظيفاً (Tidy CSV) جاهزاً مباشرة لـ Python / Google Colab.`
@@ -96,6 +174,7 @@ export function DataScienceBiPanel({
       payload,
       'application/json;charset=utf-8'
     );
+    setStatusIsError(false);
     setStatusMsg(
       isAr
         ? `تم تصدير حزمة JSON التحليلية (${tidyRows.length} سجل) لنماذج التنبؤ في Google Colab.`
@@ -110,6 +189,7 @@ export function DataScienceBiPanel({
       csv,
       'text/csv;charset=utf-8'
     );
+    setStatusIsError(false);
     setStatusMsg(
       isAr
         ? `تم تصدير جدول Tableau Desktop (.csv) منسقاً بالعلاقات والأعمدة القياسية.`
@@ -120,21 +200,118 @@ export function DataScienceBiPanel({
   return (
     <div className="erp-panel">
       <div className="erp-toolbar-card">
-        <div className="erp-rate-title">
-          <strong>
+        <div className="erp-rate-strip">
+          <div className="erp-rate-title">
+            <strong>
+              {isAr
+                ? 'منظومة البيانات والتحليلات المتقدمة · Data Science & BI Ecosystem'
+                : 'Data Science & BI Cloud Ecosystem'}
+            </strong>
+            <span>
+              {isAr
+                ? 'مزامنة حية مع أوراق Google Sheets (واجهة المتجر · حساب المبيعات · المصاريف) وحزم Tidy Data لـ Colab و Tableau.'
+                : 'Live sync with Google Sheets tabs (Storefront, Sales, Expenses) plus cloud connectors for Looker Studio, Colab ML & Tableau.'}
+            </span>
+          </div>
+
+          {onSyncNow && (
+            <button
+              type="button"
+              className="btn btn-primary erp-btn-sm"
+              disabled={isBusy || isSyncingSheet}
+              onClick={handleSyncSheetFromPanel}
+            >
+              {isSyncingSheet
+                ? isAr
+                  ? 'جارٍ التحديث من الجدول...'
+                  : 'Syncing Sheet...'
+                : isAr
+                  ? 'تحديث البيانات من الجدول (Sync Now)'
+                  : 'Sync Now from Google Sheets'}
+            </button>
+          )}
+        </div>
+
+        {/* Live 3-Tab Google Sheets URL & Real-Time Metrics */}
+        <div className="erp-sync-strip">
+          <input
+            type="url"
+            className="sheets-input"
+            dir="ltr"
+            value={liveSheetUrl}
+            onChange={(e) => setLiveSheetUrl(e.target.value)}
+            placeholder="https://docs.google.com/spreadsheets/d/..."
+            aria-label={
+              isAr
+                ? 'رابط ملف Google Sheets الحي'
+                : 'Live Google Sheets Workbook URL'
+            }
+          />
+          <button
+            type="button"
+            className="btn btn-gold-outline erp-btn-sm"
+            disabled={isBusy}
+            onClick={() => handleSaveLinks('Sheets')}
+          >
+            {isAr ? 'حفظ رابط الجدول' : 'Save Sheet URL'}
+          </button>
+        </div>
+
+        <div className="ds-live-metrics-row">
+          <div className="ds-metric-pill tabular-nums">
             {isAr
-              ? 'منظومة البيانات والتحليلات المتقدمة · Data Science & BI Ecosystem'
-              : 'Data Science & BI Cloud Ecosystem'}
-          </strong>
-          <span>
+              ? `أسعار المتجر المتزامنة: ${livePricesCount} موديل`
+              : `Synced Storefront SKUs: ${livePricesCount}`}
+          </div>
+          <div className="ds-metric-pill tabular-nums">
             {isAr
-              ? 'ربط مباشر مع GitHub، لوحات Google Looker Studio للمستثمرين، وحزم Tidy Data لـ Python/Colab و Tableau.'
-              : 'Direct cloud connectors for GitHub CI/CD, Google Looker Studio investor dashboards, Python/Colab ML, and Tableau Desktop.'}
-          </span>
+              ? `مبيعات (${liveMetrics.monthKey}): ${formatCurrencyAmount(
+                  liveMetrics.monthlySalesUsd,
+                  'USD',
+                  lang,
+                  liveMetrics.exchangeRate
+                )}`
+              : `Sales (${liveMetrics.monthKey}): ${formatCurrencyAmount(
+                  liveMetrics.monthlySalesUsd,
+                  'USD',
+                  lang,
+                  liveMetrics.exchangeRate
+                )}`}
+          </div>
+          <div className="ds-metric-pill tabular-nums">
+            {isAr
+              ? `المصاريف الثابتة: ${formatCurrencyAmount(
+                  liveMetrics.fixedOverheadUsd,
+                  'USD',
+                  lang,
+                  liveMetrics.exchangeRate
+                )}`
+              : `Fixed Overhead: ${formatCurrencyAmount(
+                  liveMetrics.fixedOverheadUsd,
+                  'USD',
+                  lang,
+                  liveMetrics.exchangeRate
+                )}`}
+          </div>
+          <div className="ds-metric-pill tabular-nums">
+            {isAr
+              ? `عدد الموظفين: ${liveMetrics.employeeCount}`
+              : `Employees: ${liveMetrics.employeeCount}`}
+          </div>
+          {liveMetrics.syncStamp && (
+            <div className="ds-metric-pill tabular-nums">
+              {isAr
+                ? `آخر تحديث: ${new Date(liveMetrics.syncStamp).toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit' })}`
+                : `Synced: ${new Date(liveMetrics.syncStamp).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`}
+            </div>
+          )}
         </div>
 
         {statusMsg && (
-          <div className="sheets-notice" role="status">
+          <div
+            className={`sheets-notice${statusIsError ? ' is-error' : ''}`}
+            role="status"
+          >
             {statusMsg}
           </div>
         )}
