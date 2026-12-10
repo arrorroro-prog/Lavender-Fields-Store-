@@ -12,6 +12,7 @@ import {
   LATAKIA_OVERHEAD_BREAKDOWN,
   LOW_STOCK_THRESHOLD,
   parseCsvToMonthUpdates,
+  SalesModelSlice,
   sanitizeOverheadBreakdown,
   sypToUsd,
 } from '../data/erpSystem';
@@ -87,6 +88,15 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
         existing.producedUnits += item.producedUnits;
         existing.soldUnits += item.soldUnits;
         existing.uncollectedUsd += item.uncollectedUsd;
+        if (item.soldAmountUsd !== undefined) {
+          existing.soldAmountUsd = Math.round(((existing.soldAmountUsd ?? 0) + item.soldAmountUsd) * 100) / 100;
+        }
+        if (item.netProfitUsd !== undefined) {
+          existing.netProfitUsd = Math.round(((existing.netProfitUsd ?? 0) + item.netProfitUsd) * 100) / 100;
+        }
+        if (item.saleDate) {
+          existing.saleDate = item.saleDate;
+        }
       }
     }
   }
@@ -109,13 +119,39 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
       : m;
   });
 
+  const summarySalesCycles = sorted.filter((c) => c.monthlySummarySalesUsd !== undefined);
+  const summaryProfitCycles = sorted.filter((c) => c.monthlySummaryProfitUsd !== undefined);
+  const summaryVisitorsCycles = sorted.filter((c) => c.monthlySummaryVisitors !== undefined);
+  const summaryOrdersCycles = sorted.filter((c) => c.monthlySummaryOrders !== undefined);
+  const summaryRepeatCycles = sorted.filter((c) => c.monthlySummaryRepeatCustomers !== undefined);
+  const summarySyncedSoldCycles = sorted.filter((c) => c.monthlySyncedSoldUnits !== undefined);
+
+  const donutColors = ['#4A3945', '#A6947A', '#7A6888', '#3E5573', '#7D4F2A', '#6E4C66', '#5B7065', '#8F7AA3'];
+  const exRate = nov?.exchangeRateSyp ?? 15833;
+  const salesByModelBreakdown: SalesModelSlice[] = mergedModels
+    .filter((m) => m.soldUnits > 0)
+    .sort((a, b) => b.soldUnits - a.soldUnits)
+    .map((m, idx) => ({
+      sku: m.sku,
+      nameAr: m.nameAr,
+      nameEn: m.nameEn,
+      soldUnits: m.soldUnits,
+      totalSalesUsd:
+        m.soldAmountUsd ??
+        Math.round(sypToUsd(m.retailPriceSyp, exRate) * m.soldUnits * 100) / 100,
+      netProfitUsd:
+        m.netProfitUsd ??
+        Math.round(sypToUsd(m.retailPriceSyp - m.unitCostSyp, exRate) * m.soldUnits * 100) / 100,
+      colorHex: donutColors[idx % donutColors.length],
+    }));
+
   return {
     id: 'annual-2026',
     monthKey: '2026-ALL',
     monthIndex: 0,
     year: nov?.year ?? 2026,
     isActiveCycle: true,
-    exchangeRateSyp: nov?.exchangeRateSyp ?? 15833,
+    exchangeRateSyp: exRate,
     wholesaleMarginPct: nov?.wholesaleMarginPct ?? 15,
     retailMarginPct: nov?.retailMarginPct ?? 30,
     fixedOverheadTotalUsd: sorted.reduce(
@@ -124,12 +160,52 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
     ),
     employeeCount: nov?.employeeCount,
     overheadBreakdown: nov?.overheadBreakdown,
+    monthlySummarySalesUsd:
+      summarySalesCycles.length > 0
+        ? Math.round(summarySalesCycles.reduce((s, c) => s + (c.monthlySummarySalesUsd ?? 0), 0) * 100) / 100
+        : undefined,
+    monthlySummaryProfitUsd:
+      summaryProfitCycles.length > 0
+        ? Math.round(summaryProfitCycles.reduce((s, c) => s + (c.monthlySummaryProfitUsd ?? 0), 0) * 100) / 100
+        : undefined,
+    monthlySummaryVisitors:
+      summaryVisitorsCycles.length > 0
+        ? summaryVisitorsCycles.reduce((s, c) => s + (c.monthlySummaryVisitors ?? 0), 0)
+        : undefined,
+    monthlySummaryOrders:
+      summaryOrdersCycles.length > 0
+        ? summaryOrdersCycles.reduce((s, c) => s + (c.monthlySummaryOrders ?? 0), 0)
+        : undefined,
+    monthlySummaryRepeatCustomers:
+      summaryRepeatCycles.length > 0
+        ? summaryRepeatCycles.reduce((s, c) => s + (c.monthlySummaryRepeatCustomers ?? 0), 0)
+        : undefined,
+    monthlySyncedSoldUnits:
+      summarySyncedSoldCycles.length > 0
+        ? summarySyncedSoldCycles.reduce((s, c) => s + (c.monthlySyncedSoldUnits ?? 0), 0)
+        : undefined,
+    salesByModelBreakdown,
     syncedSourceLabel: nov?.syncedSourceLabel,
     lastSyncedAt: nov?.lastSyncedAt,
     linesSummary: LINE_ORDER.map((id) => linesMap.get(id)!),
     modelsInventory: mergedModels,
   };
 }
+
+const ARABIC_DONUT_MONTH_NAMES: Record<number, string> = {
+  1: 'يناير',
+  2: 'فبراير',
+  3: 'مارس',
+  4: 'أبريل',
+  5: 'مايو',
+  6: 'يونيو',
+  7: 'يوليو',
+  8: 'أغسطس',
+  9: 'سبتمبر',
+  10: 'أكتوبر',
+  11: 'نوفمبر',
+  12: 'ديسمبر',
+};
 
 export function WorkshopErpBiPanel({
   lang,
@@ -148,7 +224,9 @@ export function WorkshopErpBiPanel({
   const isAr = lang === 'ar';
   const [selectedTab, setSelectedTab] = useState<'annual' | number>(11); // Highlight Nov 2026 active cycle first
   const [currency, setCurrency] = useState<ErpCurrency>('USD');
+  const [donutMode, setDonutMode] = useState<'sales' | 'overhead'>('sales');
   const [hoveredOverheadId, setHoveredOverheadId] = useState<string | null>(null);
+  const [hoveredSalesSku, setHoveredSalesSku] = useState<string | null>(null);
   const [hoveredModelSku, setHoveredModelSku] = useState<string | null>(null);
   const [hoveredLineMonth, setHoveredLineMonth] = useState<number | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -185,10 +263,20 @@ export function WorkshopErpBiPanel({
   }, [activeCycle]);
 
   const activeOverheadTotalUsd = useMemo(() => {
+    if (
+      selectedTab !== 'annual' &&
+      activeCycle?.fixedOverheadTotalUsd &&
+      activeCycle.fixedOverheadTotalUsd > 0
+    ) {
+      return Math.round(activeCycle.fixedOverheadTotalUsd * 100) / 100;
+    }
+    if (selectedTab === 'annual' && activeCycle?.fixedOverheadTotalUsd && activeCycle.fixedOverheadTotalUsd > 0) {
+      return Math.round(activeCycle.fixedOverheadTotalUsd * 100) / 100;
+    }
     const sumFromList =
       Math.round(activeOverheadList.reduce((s, o) => s + o.amountUsd, 0) * 100) / 100;
     return sumFromList > 0 ? sumFromList : 1466.36;
-  }, [activeOverheadList]);
+  }, [activeCycle, activeOverheadList, selectedTab]);
 
   const activeEmployeeCount = activeCycle?.employeeCount ?? 5;
   const effectiveSyncTimestamp = lastSheetSyncAt || activeCycle?.lastSyncedAt;
@@ -202,15 +290,25 @@ export function WorkshopErpBiPanel({
     const lines = activeCycle?.linesSummary ?? [];
     const models = activeCycle?.modelsInventory ?? [];
     const producedUnits = lines.reduce((s, l) => s + l.producedUnits, 0);
-    const soldUnits = lines.reduce((s, l) => s + l.soldUnits, 0);
+    const soldUnitsFromModels = models.reduce((s, m) => s + m.soldUnits, 0);
+    const soldUnitsFromLines = lines.reduce((s, l) => s + l.soldUnits, 0);
+    const soldUnits =
+      activeCycle?.salesByModelBreakdown && activeCycle.salesByModelBreakdown.length > 0
+        ? activeCycle.salesByModelBreakdown.reduce((s, m) => s + m.soldUnits, 0)
+        : soldUnitsFromModels > 0
+          ? soldUnitsFromModels
+          : soldUnitsFromLines;
     const rolls = lines.reduce((s, l) => s + l.rolls, 0);
     const meters = lines.reduce((s, l) => s + l.meters, 0);
     const directCostUsd = lines.reduce((s, l) => s + l.directCostUsd, 0);
     const fixedOverheadUsd = lines.reduce((s, l) => s + l.fixedOverheadUsd, 0);
-    const realizedSalesUsd = lines.reduce((s, l) => s + l.realizedSalesUsd, 0);
-    const uncollectedUsd = lines.reduce((s, l) => s + l.uncollectedUsd, 0);
-    const remainingStockValueUsd = lines.reduce(
-      (s, l) => s + l.remainingStockValueUsd,
+    const lineSalesUsd = lines.reduce((s, l) => s + l.realizedSalesUsd, 0);
+    const realizedSalesUsd =
+      activeCycle?.monthlySummarySalesUsd !== undefined
+        ? activeCycle.monthlySummarySalesUsd
+        : lineSalesUsd;
+    const syncedModelsProfitUsd = models.reduce(
+      (s, m) => s + (m.netProfitUsd ?? 0),
       0
     );
     const targetWholesaleProfitUsd = lines.reduce(
@@ -219,6 +317,17 @@ export function WorkshopErpBiPanel({
     );
     const targetRetailProfitUsd = lines.reduce(
       (s, l) => s + l.targetRetailProfitUsd,
+      0
+    );
+    const realizedProfitUsd =
+      activeCycle?.monthlySummaryProfitUsd !== undefined
+        ? activeCycle.monthlySummaryProfitUsd
+        : syncedModelsProfitUsd > 0
+          ? Math.round(syncedModelsProfitUsd * 100) / 100
+          : targetRetailProfitUsd;
+    const uncollectedUsd = lines.reduce((s, l) => s + l.uncollectedUsd, 0);
+    const remainingStockValueUsd = lines.reduce(
+      (s, l) => s + l.remainingStockValueUsd,
       0
     );
     const lowStockCount = models.filter(
@@ -233,6 +342,7 @@ export function WorkshopErpBiPanel({
       directCostUsd,
       fixedOverheadUsd,
       realizedSalesUsd,
+      realizedProfitUsd,
       uncollectedUsd,
       remainingStockValueUsd,
       targetWholesaleProfitUsd,
@@ -245,11 +355,21 @@ export function WorkshopErpBiPanel({
   const chartModels = useMemo(() => {
     const list = (activeCycle?.modelsInventory ?? []).slice(0, 9);
     return list.map((m) => {
-      const unitCostUsd = sypToUsd(m.unitCostSyp, exchangeRate);
-      const retailUnitUsd = sypToUsd(m.retailPriceSyp, exchangeRate);
-      const totalCostUsd = unitCostUsd * m.producedUnits;
-      const totalRetailUsd = retailUnitUsd * m.producedUnits;
-      const profitUsd = Math.max(0, totalRetailUsd - totalCostUsd);
+      const unitCostUsd =
+        m.unitCostUsd ?? sypToUsd(m.unitCostSyp, exchangeRate);
+      const retailUnitUsd =
+        m.unitPriceUsd ?? sypToUsd(m.retailPriceSyp, exchangeRate);
+      const hasActualSales = (m.soldAmountUsd ?? 0) > 0 && m.soldUnits > 0;
+      const totalCostUsd = hasActualSales
+        ? unitCostUsd * m.soldUnits
+        : unitCostUsd * m.producedUnits;
+      const totalRetailUsd = hasActualSales
+        ? (m.soldAmountUsd ?? retailUnitUsd * m.soldUnits)
+        : retailUnitUsd * m.producedUnits;
+      const profitUsd =
+        m.netProfitUsd !== undefined
+          ? Math.max(0, m.netProfitUsd)
+          : Math.max(0, totalRetailUsd - totalCostUsd);
       return {
         sku: m.sku,
         label: isAr ? m.nameAr : m.nameEn,
@@ -280,10 +400,9 @@ export function WorkshopErpBiPanel({
           (s, l) => s + l.producedUnits,
           0
         );
-        const salesUsd = c.linesSummary.reduce(
-          (s, l) => s + l.realizedSalesUsd,
-          0
-        );
+        const salesUsd =
+          c.monthlySummarySalesUsd ??
+          c.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0);
         return {
           monthIndex: c.monthIndex,
           shortLabel: isAr ? (meta?.ar ?? c.monthKey) : (meta?.shortEn ?? c.monthKey),
@@ -375,7 +494,7 @@ export function WorkshopErpBiPanel({
     reader.readAsText(file, 'utf-8');
   };
 
-  // SVG Donut Geometry for Latakia Fixed Overhead (dynamic from activeOverheadList)
+  // SVG Donut Geometry for Fixed Overhead Breakdown
   const donutSegments = useMemo(() => {
     const radius = 52;
     const circumference = 2 * Math.PI * radius;
@@ -397,6 +516,64 @@ export function WorkshopErpBiPanel({
       };
     });
   }, [activeOverheadList]);
+
+  // SVG Donut Geometry for Sold Units Distribution by Model (default bottom donut chart)
+  const salesDonutSlices = useMemo(() => {
+    const palette = ['#4A3945', '#A6947A', '#7A6888', '#3E5573', '#7D4F2A', '#6E4C66', '#5B7065', '#8F7AA3'];
+    const rawSlices: SalesModelSlice[] =
+      activeCycle?.salesByModelBreakdown && activeCycle.salesByModelBreakdown.length > 0
+        ? activeCycle.salesByModelBreakdown
+        : (activeCycle?.modelsInventory ?? [])
+            .filter((m) => m.soldUnits > 0)
+            .sort((a, b) => b.soldUnits - a.soldUnits)
+            .map((m, idx) => ({
+              sku: m.sku,
+              nameAr: m.nameAr,
+              nameEn: m.nameEn,
+              soldUnits: m.soldUnits,
+              totalSalesUsd:
+                m.soldAmountUsd ??
+                Math.round(sypToUsd(m.retailPriceSyp, exchangeRate) * m.soldUnits * 100) / 100,
+              netProfitUsd:
+                m.netProfitUsd ??
+                Math.round(
+                  sypToUsd(m.retailPriceSyp - m.unitCostSyp, exchangeRate) * m.soldUnits * 100
+                ) / 100,
+              colorHex: palette[idx % palette.length],
+            }));
+
+    const totalSold = rawSlices.reduce((s, item) => s + Math.max(0, item.soldUnits), 0);
+    const radius = 52;
+    const circumference = 2 * Math.PI * radius;
+    let accumulatedPct = 0;
+
+    return {
+      totalSold,
+      segments: rawSlices.map((item, idx) => {
+        const pct = totalSold > 0 ? Math.round((item.soldUnits / totalSold) * 1000) / 10 : 0;
+        const normalizedPct = totalSold > 0 ? (item.soldUnits / totalSold) * 100 : 0;
+        const dash = (normalizedPct / 100) * circumference;
+        const offset = -((accumulatedPct / 100) * circumference);
+        accumulatedPct += normalizedPct;
+        return {
+          ...item,
+          colorHex: item.colorHex || palette[idx % palette.length],
+          percentage: pct,
+          dashArray: `${dash} ${Math.max(0, circumference - dash)}`,
+          dashOffset: offset,
+        };
+      }),
+    };
+  }, [activeCycle, exchangeRate]);
+
+  const activeDonutMonthTitleAr =
+    selectedTab === 'annual'
+      ? 'السنوي'
+      : ARABIC_DONUT_MONTH_NAMES[activeCycle.monthIndex] ?? activeCycle.monthKey;
+  const activeDonutMonthTitleEn =
+    selectedTab === 'annual'
+      ? '2026'
+      : ERP_MONTH_LABELS.find((m) => m.monthIndex === activeCycle.monthIndex)?.en ?? activeCycle.monthKey;
 
   const maxLineProduced = Math.max(
     1,
@@ -648,44 +825,66 @@ export function WorkshopErpBiPanel({
       <div className="erp-kpi-grid">
         <div className="erp-kpi-card">
           <span className="erp-kpi-label">
-            {isAr ? 'القطع المنتجة بالمشغل' : 'Produced Workshop Units'}
+            {isAr ? 'القطع المنتجة والمباعة' : 'Produced & Sold Units'}
           </span>
           <strong className="erp-kpi-val tabular-nums">
-            {totals.producedUnits.toLocaleString('en-US')}{' '}
-            <small>{isAr ? 'قطعة' : 'pcs'}</small>
+            {totals.soldUnits.toLocaleString('en-US')}{' '}
+            <small>{isAr ? 'قطعة مباعة' : 'sold'}</small>
           </strong>
           <span className="erp-kpi-sub">
             {isAr
-              ? `${totals.rolls} رول · ${totals.meters.toLocaleString('en-US')} م أقمشة`
-              : `${totals.rolls} rolls · ${totals.meters.toLocaleString('en-US')} m fabric`}
+              ? `الإنتاج: ${totals.producedUnits.toLocaleString('en-US')} قطعة · ${totals.rolls} رول`
+              : `Produced: ${totals.producedUnits.toLocaleString('en-US')} pcs · ${totals.rolls} rolls`}
           </span>
         </div>
 
         <div className="erp-kpi-card">
           <span className="erp-kpi-label">
-            {isAr ? 'المبيعات المحققة فعلياً' : 'Realized Sales'}
+            {isAr ? 'المبيعات المحققة فعلياً' : 'Realized Monthly Sales'}
           </span>
           <strong className="erp-kpi-val tabular-nums">
             {fmt(totals.realizedSalesUsd)}
           </strong>
           <span className="erp-kpi-sub">
-            {isAr
-              ? `${totals.soldUnits} قطعة مباعة · ربح جملة مستهدف ${fmt(totals.targetWholesaleProfitUsd)}`
-              : `${totals.soldUnits} sold units · Target retail profit ${fmt(totals.targetRetailProfitUsd)}`}
+            {activeCycle.monthlySummarySalesUsd !== undefined
+              ? isAr
+                ? `ملخص ${activeDonutMonthTitleAr} (${activeCycle.monthlySummarySourceMonth ?? activeCycle.monthKey}) · ${totals.soldUnits} قطعة`
+                : `${activeDonutMonthTitleEn} summary (${activeCycle.monthlySummarySourceMonth ?? activeCycle.monthKey}) · ${totals.soldUnits} pcs`
+              : isAr
+                ? `${totals.soldUnits} قطعة مباعة · عائد مستهدف`
+                : `${totals.soldUnits} sold units · realized total`}
           </span>
         </div>
 
         <div className="erp-kpi-card">
           <span className="erp-kpi-label">
-            {isAr ? 'الذمم والمصاريف الثابتة' : 'Receivables & Fixed Overhead'}
+            {isAr ? 'صافي الربح المحقق' : 'Realized Net Profit'}
+          </span>
+          <strong className="erp-kpi-val tabular-nums is-profit">
+            {fmt(totals.realizedProfitUsd)}
+          </strong>
+          <span className="erp-kpi-sub">
+            {activeCycle.monthlySummaryProfitUsd !== undefined
+              ? isAr
+                ? `صافي أرباح ${activeDonutMonthTitleAr} بعد المصاريف والتكاليف`
+                : `${activeDonutMonthTitleEn} net profit (Col N)`
+              : isAr
+                ? `ربح المفرق المتوقع: ${fmt(totals.targetRetailProfitUsd)}`
+                : `Target retail profit: ${fmt(totals.targetRetailProfitUsd)}`}
+          </span>
+        </div>
+
+        <div className="erp-kpi-card">
+          <span className="erp-kpi-label">
+            {isAr ? 'المصاريف الثابتة وعدد الموظفين' : 'Fixed Overhead & Staff'}
           </span>
           <strong className="erp-kpi-val tabular-nums is-amber">
-            {fmt(totals.uncollectedUsd)}
+            {fmt(activeOverheadTotalUsd)}
           </strong>
           <span className="erp-kpi-sub">
             {isAr
-              ? `ثابتة: ${fmt(selectedTab !== 'annual' && sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown).length > 0 ? activeOverheadTotalUsd : totals.fixedOverheadUsd > 0 ? totals.fixedOverheadUsd : activeOverheadTotalUsd)} · عدد الموظفين: ${activeEmployeeCount}`
-              : `Overhead: ${fmt(selectedTab !== 'annual' && sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown).length > 0 ? activeOverheadTotalUsd : totals.fixedOverheadUsd > 0 ? totals.fixedOverheadUsd : activeOverheadTotalUsd)} · ${activeEmployeeCount} staff`}
+              ? `عدد الموظفين: ${activeEmployeeCount} · ذمم: ${fmt(totals.uncollectedUsd)}`
+              : `Staff: ${activeEmployeeCount} · Receivables: ${fmt(totals.uncollectedUsd)}`}
           </span>
         </div>
 
@@ -893,100 +1092,193 @@ export function WorkshopErpBiPanel({
           </div>
         </article>
 
-        {/* Chart 2: Dynamic Latakia Overhead & Staff Structure Donut Chart */}
+        {/* Chart 2: Dynamic Sales Distribution by Model Donut Chart (with Overhead toggle) */}
         <article className="sheets-section-card bi-chart-card">
           <div className="bi-chart-head">
             <h4 className="sheets-section-title">
-              {isAr
-                ? 'توزيع المصاريف الثابتة وعدد الموظفين'
-                : 'Fixed Overhead & Staff Structure'}
+              {donutMode === 'sales'
+                ? isAr
+                  ? `توزيع مبيعات ${activeDonutMonthTitleAr} حسب الموديل - ${salesDonutSlices.totalSold.toLocaleString('en-US')} قطعة`
+                  : `${activeDonutMonthTitleEn} Sales by Model - ${salesDonutSlices.totalSold.toLocaleString('en-US')} Units`
+                : isAr
+                  ? 'توزيع المصاريف الثابتة وعدد الموظفين'
+                  : 'Fixed Overhead & Staff Structure'}
             </h4>
-            <span className="bi-chart-caption tabular-nums">
-              {fmt(activeOverheadTotalUsd)} ·{' '}
-              {isAr ? `${activeEmployeeCount} موظفين` : `${activeEmployeeCount} staff`}
-            </span>
+            <div className="bi-mode-toggle" role="group" aria-label={isAr ? 'نوع الرسم الدائري' : 'Donut chart mode'}>
+              <button
+                type="button"
+                className={`bi-mode-btn${donutMode === 'sales' ? ' is-active' : ''}`}
+                onClick={() => setDonutMode('sales')}
+              >
+                {isAr ? 'حسب الموديل' : 'By Model'}
+              </button>
+              <button
+                type="button"
+                className={`bi-mode-btn${donutMode === 'overhead' ? ' is-active' : ''}`}
+                onClick={() => setDonutMode('overhead')}
+              >
+                {isAr ? 'المصاريف الثابتة' : 'Overhead'}
+              </button>
+            </div>
           </div>
 
-          <div className="bi-donut-layout">
-            <svg viewBox="0 0 150 150" className="bi-donut-svg">
-              <circle
-                cx="75"
-                cy="75"
-                r="52"
-                fill="none"
-                stroke="#EFECE6"
-                strokeWidth="22"
-              />
-              {donutSegments.map((seg) => (
+          {donutMode === 'sales' ? (
+            <div className="bi-donut-layout">
+              <svg viewBox="0 0 150 150" className="bi-donut-svg">
                 <circle
-                  key={seg.id}
                   cx="75"
                   cy="75"
                   r="52"
                   fill="none"
-                  stroke={seg.colorHex}
-                  strokeWidth={hoveredOverheadId === seg.id ? 26 : 22}
-                  strokeDasharray={seg.dashArray}
-                  strokeDashoffset={seg.dashOffset}
-                  transform="rotate(-90 75 75)"
-                  onMouseEnter={() => setHoveredOverheadId(seg.id)}
-                  onMouseLeave={() => setHoveredOverheadId(null)}
-                  style={{ cursor: 'pointer', transition: 'stroke-width 150ms' }}
+                  stroke="#EFECE6"
+                  strokeWidth="22"
                 />
-              ))}
-              <text
-                x="75"
-                y="72"
-                textAnchor="middle"
-                fontSize="12"
-                fontWeight="700"
-                fill="currentColor"
-              >
-                {hoveredOverheadId
-                  ? `${activeOverheadList.find((s) => s.id === hoveredOverheadId)?.percentage ?? 0}%`
-                  : `${activeEmployeeCount} ${isAr ? 'موظف' : 'Staff'}`}
-              </text>
-              <text
-                x="75"
-                y="88"
-                textAnchor="middle"
-                fontSize="9"
-                fill="#7D756D"
-              >
-                {hoveredOverheadId
-                  ? fmt(
-                      activeOverheadList.find(
-                        (s) => s.id === hoveredOverheadId
-                      )?.amountUsd ?? activeOverheadTotalUsd
-                    )
-                  : isAr
-                    ? 'شهرياً'
-                    : 'Monthly'}
-              </text>
-            </svg>
-
-            <ul className="bi-overhead-list">
-              {activeOverheadList.map((seg) => (
-                <li
-                  key={seg.id}
-                  className={hoveredOverheadId === seg.id ? 'is-active' : undefined}
-                  onMouseEnter={() => setHoveredOverheadId(seg.id)}
-                  onMouseLeave={() => setHoveredOverheadId(null)}
-                >
-                  <span
-                    className="bi-legend-dot"
-                    style={{ backgroundColor: seg.colorHex }}
+                {salesDonutSlices.segments.map((seg) => (
+                  <circle
+                    key={seg.sku}
+                    cx="75"
+                    cy="75"
+                    r="52"
+                    fill="none"
+                    stroke={seg.colorHex}
+                    strokeWidth={hoveredSalesSku === seg.sku ? 26 : 22}
+                    strokeDasharray={seg.dashArray}
+                    strokeDashoffset={seg.dashOffset}
+                    transform="rotate(-90 75 75)"
+                    onMouseEnter={() => setHoveredSalesSku(seg.sku)}
+                    onMouseLeave={() => setHoveredSalesSku(null)}
+                    style={{ cursor: 'pointer', transition: 'stroke-width 150ms' }}
                   />
-                  <span className="bi-oh-name">
-                    {isAr ? seg.labelAr : seg.labelEn}
-                  </span>
-                  <strong className="tabular-nums">
-                    {seg.percentage}% · {fmt(seg.amountUsd)}
-                  </strong>
-                </li>
-              ))}
-            </ul>
-          </div>
+                ))}
+                <text
+                  x="75"
+                  y="71"
+                  textAnchor="middle"
+                  fontSize="13"
+                  fontWeight="700"
+                  fill="currentColor"
+                >
+                  {hoveredSalesSku
+                    ? `${salesDonutSlices.segments.find((s) => s.sku === hoveredSalesSku)?.percentage ?? 0}%`
+                    : `${salesDonutSlices.totalSold}`}
+                </text>
+                <text
+                  x="75"
+                  y="88"
+                  textAnchor="middle"
+                  fontSize="9"
+                  fill="#7D756D"
+                >
+                  {hoveredSalesSku
+                    ? `${salesDonutSlices.segments.find((s) => s.sku === hoveredSalesSku)?.soldUnits ?? 0} ${isAr ? 'قطعة' : 'pcs'}`
+                    : isAr
+                      ? 'قطعة مباعة'
+                      : 'Sold Units'}
+                </text>
+              </svg>
+
+              <ul className="bi-overhead-list">
+                {salesDonutSlices.segments.map((seg) => (
+                  <li
+                    key={seg.sku}
+                    className={hoveredSalesSku === seg.sku ? 'is-active' : undefined}
+                    onMouseEnter={() => setHoveredSalesSku(seg.sku)}
+                    onMouseLeave={() => setHoveredSalesSku(null)}
+                  >
+                    <span
+                      className="bi-legend-dot"
+                      style={{ backgroundColor: seg.colorHex }}
+                    />
+                    <span className="bi-oh-name">
+                      {isAr ? seg.nameAr : seg.nameEn}
+                    </span>
+                    <strong className="tabular-nums">
+                      {seg.soldUnits} {isAr ? 'قطعة' : 'pcs'} ({seg.percentage}%) · {fmt(seg.totalSalesUsd)}
+                    </strong>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <div className="bi-donut-layout">
+              <svg viewBox="0 0 150 150" className="bi-donut-svg">
+                <circle
+                  cx="75"
+                  cy="75"
+                  r="52"
+                  fill="none"
+                  stroke="#EFECE6"
+                  strokeWidth="22"
+                />
+                {donutSegments.map((seg) => (
+                  <circle
+                    key={seg.id}
+                    cx="75"
+                    cy="75"
+                    r="52"
+                    fill="none"
+                    stroke={seg.colorHex}
+                    strokeWidth={hoveredOverheadId === seg.id ? 26 : 22}
+                    strokeDasharray={seg.dashArray}
+                    strokeDashoffset={seg.dashOffset}
+                    transform="rotate(-90 75 75)"
+                    onMouseEnter={() => setHoveredOverheadId(seg.id)}
+                    onMouseLeave={() => setHoveredOverheadId(null)}
+                    style={{ cursor: 'pointer', transition: 'stroke-width 150ms' }}
+                  />
+                ))}
+                <text
+                  x="75"
+                  y="72"
+                  textAnchor="middle"
+                  fontSize="12"
+                  fontWeight="700"
+                  fill="currentColor"
+                >
+                  {hoveredOverheadId
+                    ? `${activeOverheadList.find((s) => s.id === hoveredOverheadId)?.percentage ?? 0}%`
+                    : `${activeEmployeeCount} ${isAr ? 'موظف' : 'Staff'}`}
+                </text>
+                <text
+                  x="75"
+                  y="88"
+                  textAnchor="middle"
+                  fontSize="9"
+                  fill="#7D756D"
+                >
+                  {hoveredOverheadId
+                    ? fmt(
+                        activeOverheadList.find(
+                          (s) => s.id === hoveredOverheadId
+                        )?.amountUsd ?? activeOverheadTotalUsd
+                      )
+                    : fmt(activeOverheadTotalUsd)}
+                </text>
+              </svg>
+
+              <ul className="bi-overhead-list">
+                {activeOverheadList.map((seg) => (
+                  <li
+                    key={seg.id}
+                    className={hoveredOverheadId === seg.id ? 'is-active' : undefined}
+                    onMouseEnter={() => setHoveredOverheadId(seg.id)}
+                    onMouseLeave={() => setHoveredOverheadId(null)}
+                  >
+                    <span
+                      className="bi-legend-dot"
+                      style={{ backgroundColor: seg.colorHex }}
+                    />
+                    <span className="bi-oh-name">
+                      {isAr ? seg.labelAr : seg.labelEn}
+                    </span>
+                    <strong className="tabular-nums">
+                      {seg.percentage}% · {fmt(seg.amountUsd)}
+                    </strong>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </article>
 
         {/* Chart 3: 12-Month Growth Trajectory Line Chart */}
@@ -1116,12 +1408,14 @@ export function WorkshopErpBiPanel({
           <table className="erp-data-table">
             <thead>
               <tr>
-                <th>SKU</th>
-                <th>{isAr ? 'الموديل والقماش' : 'Model & Fabric'}</th>
-                <th>{isAr ? 'التكلفة / قطعة' : 'Unit Cost'}</th>
-                <th>{isAr ? 'سعر المفرق' : 'Retail Price'}</th>
+                <th>{isAr ? 'الكود' : 'SKU'}</th>
+                <th>{isAr ? 'اسم المنتج والتاريخ' : 'Product & Date'}</th>
+                <th>{isAr ? 'التكلفة' : 'Cost'}</th>
+                <th>{isAr ? 'سعر البيع' : 'Sell Price'}</th>
                 <th>{isAr ? 'المنتج' : 'Produced'}</th>
                 <th>{isAr ? 'المباع' : 'Sold'}</th>
+                <th>{isAr ? 'إجمالي المبيعات' : 'Total Sales'}</th>
+                <th>{isAr ? 'صافي الربح' : 'Net Profit'}</th>
                 <th>{isAr ? 'المتبقي' : 'Remaining'}</th>
                 <th>{isAr ? 'حالة المخزون' : 'Stock Status'}</th>
               </tr>
@@ -1133,6 +1427,17 @@ export function WorkshopErpBiPanel({
                   item.producedUnits - item.soldUnits
                 );
                 const isLow = remaining < LOW_STOCK_THRESHOLD;
+                const unitCostUsd =
+                  item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRate);
+                const sellPriceUsd =
+                  item.unitPriceUsd ?? sypToUsd(item.retailPriceSyp, exchangeRate);
+                const rowSalesUsd =
+                  item.soldAmountUsd ??
+                  Math.round(sellPriceUsd * item.soldUnits * 100) / 100;
+                const rowProfitUsd =
+                  item.netProfitUsd ??
+                  Math.round((sellPriceUsd - unitCostUsd) * item.soldUnits * 100) / 100;
+
                 return (
                   <tr
                     key={item.sku}
@@ -1145,15 +1450,16 @@ export function WorkshopErpBiPanel({
                       <div className="erp-sku-cell">
                         <strong>{isAr ? item.nameAr : item.nameEn}</strong>
                         <span>
+                          {item.saleDate ? `${item.saleDate} · ` : ''}
                           {isAr ? item.fabricAr : item.fabricEn} · {item.sizeSummary}
                         </span>
                       </div>
                     </td>
                     <td className="tabular-nums">
-                      {fmt(sypToUsd(item.unitCostSyp, exchangeRate))}
+                      {fmt(unitCostUsd)}
                     </td>
                     <td className="tabular-nums">
-                      {fmt(sypToUsd(item.retailPriceSyp, exchangeRate))}
+                      {fmt(sellPriceUsd)}
                     </td>
                     <td>
                       {selectedTab === 'annual' ? (
@@ -1196,6 +1502,12 @@ export function WorkshopErpBiPanel({
                           }
                         />
                       )}
+                    </td>
+                    <td className="tabular-nums">
+                      <strong>{fmt(rowSalesUsd)}</strong>
+                    </td>
+                    <td className="tabular-nums">
+                      <span className="erp-profit-pair">{fmt(rowProfitUsd)}</span>
                     </td>
                     <td className="tabular-nums">
                       <strong>{remaining}</strong>

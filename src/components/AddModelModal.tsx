@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useState } from 'react';
+import { ChangeEvent, FormEvent, useMemo, useState } from 'react';
 import {
   ALL_SIZES,
   CATEGORY_FILTERS,
@@ -41,9 +41,11 @@ interface AddModelModalProps {
   initialSeason?: SeasonId;
   initialOccasion?: OccasionId;
   editingPiece?: CapsulePiece | null;
+  existingPieces?: CapsulePiece[];
   onClose: () => void;
   onAddPiece: (piece: CapsulePiece) => void;
   onDeletePiece?: (pieceId: string) => void;
+  onSelectPieceToEdit?: (piece: CapsulePiece) => void;
 }
 
 const PRODUCT_CATEGORIES = CATEGORY_FILTERS.filter(
@@ -62,13 +64,17 @@ export function AddModelModal({
   initialSeason = 'winter',
   initialOccasion = 'work',
   editingPiece = null,
+  existingPieces = [],
   onClose,
   onAddPiece,
   onDeletePiece,
+  onSelectPieceToEdit,
 }: AddModelModalProps) {
   const isAr = lang === 'ar';
   const isEditing = Boolean(editingPiece);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const [showCatalogDrawer, setShowCatalogDrawer] = useState<boolean>(false);
+  const [catalogSearch, setCatalogSearch] = useState<string>('');
 
   const [code, setCode] = useState<string>(editingPiece?.code ?? '');
   const [arabicName, setArabicName] = useState<string>(
@@ -119,6 +125,9 @@ export function AddModelModal({
         ? ['S', 'M', 'L', 'XL']
         : ['XS', 'S', 'M', 'L', 'XL'])
   );
+  const [sizeQuantities, setSizeQuantities] = useState<
+    Partial<Record<SizeLabel, number>>
+  >(() => editingPiece?.sizeQuantities ?? {});
   const [imagePreview, setImagePreview] = useState<string>(
     editingPiece?.image ?? ''
   );
@@ -131,6 +140,36 @@ export function AddModelModal({
     editingPiece?.arabicTagline ?? ''
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const inventoryStats = useMemo(() => {
+    const total = existingPieces.length;
+    const denim = existingPieces.filter((p) => p.category === 'Denim').length;
+    const coats = existingPieces.filter((p) => p.category === 'Coats & Jackets').length;
+    const trousers = existingPieces.filter((p) => p.category === 'Fabric Trousers').length;
+    const tops = existingPieces.filter((p) => p.category === 'Shirts & Blouses').length;
+    return { total, denim, coats, trousers, tops };
+  }, [existingPieces]);
+
+  const filteredCatalogPieces = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    if (!q) return existingPieces;
+    return existingPieces.filter(
+      (p) =>
+        p.code.toLowerCase().includes(q) ||
+        p.arabicName.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        CATEGORY_LABELS[p.category].ar.toLowerCase().includes(q)
+    );
+  }, [existingPieces, catalogSearch]);
+
+  const totalProducedUnits = useMemo(
+    () =>
+      selectedSizes.reduce(
+        (sum, sz) => sum + Math.max(0, Math.round(Number(sizeQuantities[sz] ?? 0) || 0)),
+        0
+      ),
+    [selectedSizes, sizeQuantities]
+  );
 
   if (!open) return null;
 
@@ -259,6 +298,14 @@ export function AddModelModal({
     const topMeta = TOPS_SUBCATEGORIES.find((t) => t.id === topSubcategory);
     const coatMeta = COAT_SUBCATEGORIES.find((c) => c.id === coatSubcategory);
 
+    const normalizedSizeQuantities: Partial<Record<SizeLabel, number>> = {};
+    for (const sz of selectedSizes) {
+      normalizedSizeQuantities[sz] = Math.max(
+        0,
+        Math.round(Number(sizeQuantities[sz] ?? 0) || 0)
+      );
+    }
+
     const savedPiece: CapsulePiece = {
       id,
       code: cleanCode,
@@ -268,6 +315,8 @@ export function AddModelModal({
       category,
       fabricType,
       availableSizes: selectedSizes,
+      sizeQuantities: normalizedSizeQuantities,
+      totalProducedUnits,
       ...(category === 'Denim'
         ? {
             denimSubcategory,
@@ -385,6 +434,116 @@ export function AddModelModal({
             </svg>
           </button>
         </div>
+
+        {/* 1) Top Store Inventory Stats Bar + Quick Browse & Edit Toggle */}
+        <div className="add-model-stats-strip">
+          <div className="add-model-stats-chips">
+            <span className="add-model-stat-pill is-total tabular-nums">
+              {isAr
+                ? `الإجمالي: ${inventoryStats.total}`
+                : `Total: ${inventoryStats.total}`}
+            </span>
+            <span className="add-model-stat-pill tabular-nums">
+              {isAr
+                ? `الجينز: ${inventoryStats.denim}`
+                : `Denim: ${inventoryStats.denim}`}
+            </span>
+            <span className="add-model-stat-pill tabular-nums">
+              {isAr
+                ? `المعاطف: ${inventoryStats.coats}`
+                : `Coats: ${inventoryStats.coats}`}
+            </span>
+            <span className="add-model-stat-pill tabular-nums">
+              {isAr
+                ? `البناطيل: ${inventoryStats.trousers}`
+                : `Trousers: ${inventoryStats.trousers}`}
+            </span>
+            <span className="add-model-stat-pill tabular-nums">
+              {isAr
+                ? `البلوز: ${inventoryStats.tops}`
+                : `Tops: ${inventoryStats.tops}`}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            className={`btn ${showCatalogDrawer ? 'btn-primary' : 'btn-gold-outline'} add-model-browse-btn`}
+            aria-expanded={showCatalogDrawer}
+            onClick={() => setShowCatalogDrawer((prev) => !prev)}
+          >
+            {showCatalogDrawer
+              ? isAr
+                ? 'إخفاء قائمة المنتجات'
+                : 'Hide Product List'
+              : isAr
+                ? 'استعراض وتعديل المنتجات الحالية'
+                : 'Browse & Edit Current Models'}
+          </button>
+        </div>
+
+        {showCatalogDrawer && (
+          <div className="add-model-catalog-drawer">
+            <div className="add-model-catalog-search-row">
+              <input
+                type="search"
+                className="sheets-input"
+                value={catalogSearch}
+                onChange={(e) => setCatalogSearch(e.target.value)}
+                placeholder={
+                  isAr
+                    ? 'ابحثي بالكود أو الاسم (مثال: LF-01 أو جينز)...'
+                    : 'Search by SKU code or name...'
+                }
+                aria-label={isAr ? 'بحث في المنتجات الحالية' : 'Search existing models'}
+              />
+              <span className="add-model-catalog-count tabular-nums">
+                {isAr
+                  ? `${filteredCatalogPieces.length} موديل`
+                  : `${filteredCatalogPieces.length} models`}
+              </span>
+            </div>
+
+            <div className="add-model-catalog-list">
+              {filteredCatalogPieces.length === 0 ? (
+                <div className="add-model-catalog-empty">
+                  {isAr ? 'لا توجد موديلات مطابقة للبحث.' : 'No matching models found.'}
+                </div>
+              ) : (
+                filteredCatalogPieces.map((item) => (
+                  <div key={item.id} className="add-model-catalog-row">
+                    <span className="add-model-catalog-sku tabular-nums" dir="ltr">
+                      {item.code}
+                    </span>
+                    <div className="add-model-catalog-info">
+                      <strong>{isAr ? item.arabicName : item.name}</strong>
+                      <span>
+                        {CATEGORY_LABELS[item.category][lang]} · ${item.price}
+                        {typeof item.totalProducedUnits === 'number' &&
+                        item.totalProducedUnits > 0
+                          ? isAr
+                            ? ` · إنتاج: ${item.totalProducedUnits} قطعة`
+                            : ` · Qty: ${item.totalProducedUnits}`
+                          : ''}
+                      </span>
+                    </div>
+                    {onSelectPieceToEdit && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary add-model-catalog-edit-btn"
+                        onClick={() => {
+                          setShowCatalogDrawer(false);
+                          onSelectPieceToEdit(item);
+                        }}
+                      >
+                        {isAr ? 'تعديل' : 'Edit'}
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
 
         <form className="sheets-modal-body" onSubmit={handleSubmit}>
           {errorMsg && (
@@ -650,21 +809,55 @@ export function AddModelModal({
           </div>
 
           <div className="sheets-field-group">
-            <span className="sheets-field-label">
-              {isAr ? 'المقاسات المتوفرة' : 'Available Sizes'}
-            </span>
-            <div className="add-model-colors-grid">
+            <div className="add-model-sizes-header">
+              <span className="sheets-field-label">
+                {isAr ? 'المقاسات المتوفرة' : 'Available Sizes'}
+              </span>
+              <span className="add-model-total-produced tabular-nums">
+                {isAr
+                  ? `المجموع الكلي للقطع المنتجة: ${totalProducedUnits} قطعة`
+                  : `Total Produced Units: ${totalProducedUnits} pcs`}
+              </span>
+            </div>
+            <div className="add-model-sizes-qty-grid">
               {ALL_SIZES.map((sz) => {
                 const active = selectedSizes.includes(sz);
+                const qtyVal = sizeQuantities[sz];
                 return (
-                  <button
-                    key={sz}
-                    type="button"
-                    className={`add-model-color-chip tabular-nums${active ? ' is-active' : ''}`}
-                    onClick={() => toggleSize(sz)}
-                  >
-                    {sz}
-                  </button>
+                  <div key={sz} className="add-model-size-item">
+                    <button
+                      type="button"
+                      className={`add-model-color-chip tabular-nums${active ? ' is-active' : ''}`}
+                      onClick={() => toggleSize(sz)}
+                    >
+                      {sz}
+                    </button>
+                    {active && (
+                      <input
+                        type="number"
+                        min={0}
+                        max={99999}
+                        step={1}
+                        dir="ltr"
+                        className="add-model-size-qty-input tabular-nums"
+                        value={qtyVal === undefined ? '' : qtyVal}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const parsed = raw === '' ? 0 : Math.max(0, Math.round(Number(raw) || 0));
+                          setSizeQuantities((prev) => ({
+                            ...prev,
+                            [sz]: raw === '' ? undefined : parsed,
+                          }));
+                        }}
+                        placeholder={isAr ? 'الكمية' : 'Qty'}
+                        aria-label={
+                          isAr
+                            ? `الكمية المنتجة لمقاس ${sz}`
+                            : `Produced quantity for size ${sz}`
+                        }
+                      />
+                    )}
+                  </div>
                 );
               })}
             </div>

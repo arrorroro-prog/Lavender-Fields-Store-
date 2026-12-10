@@ -674,6 +674,8 @@ export interface CapsulePiece {
   season?: SeasonId;
   occasion?: OccasionId;
   availableSizes?: SizeLabel[];
+  sizeQuantities?: Partial<Record<SizeLabel, number>>;
+  totalProducedUnits?: number;
   tagline: string;
   arabicTagline: string;
   image?: string;

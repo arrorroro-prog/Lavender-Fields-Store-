@@ -166,9 +166,10 @@ export async function getSpreadsheetMetadata(
 export async function readSheetTabValues(
   accessToken: string,
   spreadsheetId: string,
-  sheetTitle: string
+  sheetTitle: string,
+  range = 'A1:Z500'
 ): Promise<string[][]> {
-  const escapedTitle = `'${sheetTitle.replace(/'/g, "''")}'`;
+  const escapedTitle = `'${sheetTitle.replace(/'/g, "''")}'!${range}`;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
   )}/values/${encodeURIComponent(escapedTitle)}`;
@@ -334,6 +335,7 @@ export interface FullWorkbookSyncResult {
     storefront?: string;
     sales?: string;
     expenses?: string;
+    pricing?: string;
   };
   storefrontPieces: CapsulePiece[];
   livePricesByCode: Record<string, StorefrontLivePriceEntry>;
@@ -403,7 +405,16 @@ export async function syncFullWorkbookWithToken(
     'expenses',
   ]);
 
-  const [storefrontRows, salesRows, expensesRows] = await Promise.all([
+  const pricingTab = findMatchingTabTitle(meta.sheetTitles, [
+    'التكاليف والتسعيرة',
+    'التكاليف والتسعير',
+    'التكاليف',
+    'التسعيرة',
+    'costs',
+    'pricing',
+  ]);
+
+  const [storefrontRows, salesRows, expensesRows, pricingRows] = await Promise.all([
     storefrontTab
       ? readSheetTabValues(accessToken, spreadsheetId, storefrontTab).catch(() => [])
       : Promise.resolve([]),
@@ -413,12 +424,24 @@ export async function syncFullWorkbookWithToken(
     expensesTab
       ? readSheetTabValues(accessToken, spreadsheetId, expensesTab).catch(() => [])
       : Promise.resolve([]),
+    pricingTab
+      ? readSheetTabValues(accessToken, spreadsheetId, pricingTab).catch(() => [])
+      : Promise.resolve([]),
   ]);
 
+  const pricingOverrides =
+    pricingRows.length > 1 ? extractPricingMetaByCode(pricingRows) : undefined;
+  const pricingTabLiveMap =
+    pricingRows.length > 1 ? extractStorefrontPricesByCode(pricingRows) : {};
+
   const storefrontPieces =
-    storefrontRows.length > 1 ? mapTableRowsToCapsulePieces(storefrontRows) : [];
-  const livePricesByCode =
-    storefrontRows.length > 1 ? extractStorefrontPricesByCode(storefrontRows) : {};
+    storefrontRows.length > 1
+      ? mapTableRowsToCapsulePieces(storefrontRows, pricingOverrides)
+      : [];
+  const livePricesByCode: Record<string, StorefrontLivePriceEntry> = {
+    ...pricingTabLiveMap,
+    ...(storefrontRows.length > 1 ? extractStorefrontPricesByCode(storefrontRows) : {}),
+  };
 
   let workingCycles = existingCycles;
   let updatedMonthsCount = 0;
@@ -452,6 +475,7 @@ export async function syncFullWorkbookWithToken(
       storefront: storefrontTab,
       sales: salesTab,
       expenses: expensesTab,
+      pricing: pricingTab,
     },
     storefrontPieces,
     livePricesByCode,
@@ -471,22 +495,32 @@ export async function syncFullWorkbookPublic(
   const spreadsheetId = extractSpreadsheetId(sheetUrlOrId);
   if (!spreadsheetId) return null;
 
-  const [storefrontRows, salesRows, expensesRows, fallbackPieces] = await Promise.all([
+  const [storefrontRows, salesRows, expensesRows, pricingRows, fallbackPieces] = await Promise.all([
     fetchPublicSheetTabRows(spreadsheetId, 'واجهة المتجر', signal).catch(() => []),
     fetchPublicSheetTabRows(spreadsheetId, 'حساب المبيعات', signal).catch(() => []),
     fetchPublicSheetTabRows(spreadsheetId, 'المصاريف', signal).catch(() => []),
+    fetchPublicSheetTabRows(spreadsheetId, 'التكاليف والتسعيرة', signal).catch(() => []),
     fetchGoogleSheetsCatalog(signal, sheetUrlOrId).catch(() => null),
   ]);
 
+  const pricingOverrides =
+    pricingRows.length > 1 ? extractPricingMetaByCode(pricingRows) : undefined;
+  const pricingTabLiveMap =
+    pricingRows.length > 1 ? extractStorefrontPricesByCode(pricingRows) : {};
+
   const storefrontPiecesFromTab =
-    storefrontRows.length > 1 ? mapTableRowsToCapsulePieces(storefrontRows) : [];
+    storefrontRows.length > 1
+      ? mapTableRowsToCapsulePieces(storefrontRows, pricingOverrides)
+      : [];
   const storefrontPieces =
     storefrontPiecesFromTab.length > 0
       ? storefrontPiecesFromTab
       : (fallbackPieces ?? []);
 
-  const livePricesByCode: Record<string, StorefrontLivePriceEntry> =
-    storefrontRows.length > 1 ? extractStorefrontPricesByCode(storefrontRows) : {};
+  const livePricesByCode: Record<string, StorefrontLivePriceEntry> = {
+    ...pricingTabLiveMap,
+    ...(storefrontRows.length > 1 ? extractStorefrontPricesByCode(storefrontRows) : {}),
+  };
 
   if (Object.keys(livePricesByCode).length === 0 && storefrontPieces.length > 0) {
     for (const p of storefrontPieces) {
@@ -542,6 +576,7 @@ export async function syncFullWorkbookPublic(
       storefront: storefrontRows.length > 1 ? 'واجهة المتجر' : undefined,
       sales: salesRows.length > 1 ? 'حساب المبيعات' : undefined,
       expenses: expensesRows.length > 1 ? 'المصاريف' : undefined,
+      pricing: pricingRows.length > 1 ? 'التكاليف والتسعيرة' : undefined,
     },
     storefrontPieces,
     livePricesByCode,

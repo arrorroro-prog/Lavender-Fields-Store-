@@ -6703,12 +6703,14 @@ export default function App() {
         initialSeason={addModelSeed.season}
         initialOccasion={addModelSeed.occasion}
         editingPiece={editingPiece}
+        existingPieces={allPiecesForLookup}
         onClose={() => {
           setAddModelOpen(false);
           setEditingPiece(null);
         }}
         onAddPiece={handleAddCustomPiece}
         onDeletePiece={handleDeletePiece}
+        onSelectPieceToEdit={openEditModelModal}
       />
 
       {/* CONFIDENTIAL ADMIN HUB: ERP, EXECUTIVE BI, DATA SCIENCE, DESIGNERS & SHEETS */}

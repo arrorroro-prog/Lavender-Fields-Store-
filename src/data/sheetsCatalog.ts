@@ -1755,7 +1755,7 @@ export async function fetchPublicSheetTabRows(
 ): Promise<string[][]> {
   const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
     spreadsheetId
-  )}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`;
+  )}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tabName)}&range=A1:Z500`;
   const csvText = await fetchCsvText(url, signal);
   const trimmed = csvText.trim().toLowerCase();
   if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
