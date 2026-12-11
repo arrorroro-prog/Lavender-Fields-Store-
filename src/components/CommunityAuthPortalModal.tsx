@@ -18,8 +18,6 @@ import {
   GOVERNORATE_BY_ID,
   GovernorateShippingRate,
   isValidSyrianOrIntlPhone,
-  LF_MOCK_PARTNER_REQUESTS_KEY,
-  LF_PARTNER_MOCK_MODE_KEY,
   OrderFulfillmentRecord,
   PUBLIC_PARTNER_ROLES,
   PublicPartnerRole,
@@ -45,7 +43,7 @@ import {
   loadAllCommunityUsersForAdmin,
   loadOrdersForFulfillment,
   loadPartnerStaffFromFirestore,
-  registerCommunityMemberInFirestore,
+  registerPartnerInFirestore,
   savePartnerStaffMemberToFirestore,
   saveShippingRateToFirestore,
   updateMyPartnerWorkspaceInFirestore,
@@ -53,75 +51,13 @@ import {
   verifyOrRejectPartnerInFirestore,
 } from '../firebase/firestoreStore';
 import { logout } from '../firebase/googleWorkspace';
+import {
+  loadAdminSoundEnabled,
+  playAdminNotificationChime,
+  saveAdminSoundEnabled,
+} from '../utils/adminSound';
 
 export type PortalModalTab = 'join' | 'workspace';
-
-const LF_ADMIN_SOUND_KEY = 'lf_admin_sound_enabled_v1';
-let sharedAdminAudioCtx: AudioContext | null = null;
-
-function playAdminNotificationChime(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-
-    if (!sharedAdminAudioCtx || sharedAdminAudioCtx.state === 'closed') {
-      sharedAdminAudioCtx = new AudioCtx();
-    }
-    const ctx = sharedAdminAudioCtx;
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
-
-    const now = ctx.currentTime;
-    const notes = [
-      { freq: 523.25, delay: 0, duration: 0.34, peak: 0.085 }, // C5
-      { freq: 659.25, delay: 0.11, duration: 0.38, peak: 0.095 }, // E5
-      { freq: 783.99, delay: 0.22, duration: 0.48, peak: 0.09 }, // G5
-    ];
-
-    notes.forEach(({ freq, delay, duration, peak }) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + delay);
-      gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(peak, now + delay + 0.025);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + delay);
-      osc.stop(now + delay + duration + 0.03);
-    });
-  } catch {
-    // Web Audio API unavailable or blocked by autoplay policy
-  }
-}
-
-function loadMockPartnerRequestsFromStorage(): CommunityUserProfile[] {
-  try {
-    const raw = window.localStorage.getItem(LF_MOCK_PARTNER_REQUESTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return (parsed as CommunityUserProfile[]).filter(
-      (u) => Boolean(u && typeof u === 'object' && u.uid && ROLE_METADATA[u.role])
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveMockPartnerRequestsToStorage(list: CommunityUserProfile[]): void {
-  try {
-    window.localStorage.setItem(LF_MOCK_PARTNER_REQUESTS_KEY, JSON.stringify(list));
-  } catch {
-    // Ignore storage quota issues
-  }
-}
 
 interface CommunityAuthPortalModalProps {
   open: boolean;
@@ -148,6 +84,8 @@ interface CommunityAuthPortalModalProps {
   onSaveFabricOffer: (offer: FabricSupplyOffer) => Promise<boolean>;
   onUpdateFabricOfferStatus: (offerId: string, status: FabricOfferStatus) => Promise<boolean>;
   onSendChatMessage: (text: string, senderName: string, senderRole: string) => Promise<boolean>;
+  adminSoundEnabled?: boolean;
+  onToggleAdminSound?: () => void;
 }
 
 export function CommunityAuthPortalModal({
@@ -171,26 +109,19 @@ export function CommunityAuthPortalModal({
   onSaveFabricOffer,
   onUpdateFabricOfferStatus,
   onSendChatMessage,
+  adminSoundEnabled: externalAdminSoundEnabled,
+  onToggleAdminSound,
 }: CommunityAuthPortalModalProps) {
   const isAr = lang === 'ar';
   const [activeTab, setActiveTab] = useState<PortalModalTab>(initialTab);
   const [fbUser, setFbUser] = useState<User | null>(auth.currentUser);
-  const [mockMode, setMockMode] = useState<boolean>(() => {
-    try {
-      const saved = window.localStorage.getItem(LF_PARTNER_MOCK_MODE_KEY);
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
-  const [adminSoundEnabled, setAdminSoundEnabled] = useState<boolean>(() => {
-    try {
-      const saved = window.localStorage.getItem(LF_ADMIN_SOUND_KEY);
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
+  const [internalSoundEnabled, setInternalSoundEnabled] = useState<boolean>(() =>
+    loadAdminSoundEnabled()
+  );
+  const adminSoundEnabled =
+    typeof externalAdminSoundEnabled === 'boolean'
+      ? externalAdminSoundEnabled
+      : internalSoundEnabled;
   const wasAdminQueueOpenRef = useRef<boolean>(false);
   const prevPendingCountRef = useRef<number>(0);
   const [isBusy, setIsBusy] = useState<boolean>(false);
@@ -288,14 +219,6 @@ export function CommunityAuthPortalModal({
   }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(LF_PARTNER_MOCK_MODE_KEY, String(mockMode));
-    } catch {
-      // Ignore storage quota
-    }
-  }, [mockMode]);
-
-  useEffect(() => {
     if (!open) {
       setJoinStep(1);
       setSubmittedMember(null);
@@ -374,22 +297,19 @@ export function CommunityAuthPortalModal({
     );
   }, [fbUser]);
 
-  const hasAdminWorkspaceAccess = isBootstrapSuperAdmin || quickAdminActive || mockMode;
+  const hasAdminWorkspaceAccess = isBootstrapSuperAdmin || quickAdminActive;
 
   const effectiveRole: UserRole | null = useMemo(() => {
     if (previewRole && hasAdminWorkspaceAccess) return previewRole;
     if (isBootstrapSuperAdmin || quickAdminActive) return 'super_admin';
     if (myProfile?.role && !quickAdminActive) return myProfile.role;
-    if (mockMode && activeTab === 'workspace') return 'super_admin';
     return null;
   }, [
     isBootstrapSuperAdmin,
     quickAdminActive,
     hasAdminWorkspaceAccess,
-    mockMode,
     myProfile?.role,
     previewRole,
-    activeTab,
   ]);
 
   // Initialize Mini Leaflet Map Picker only when Step 3 is active and form is not in confirmation view
@@ -475,12 +395,14 @@ export function CommunityAuthPortalModal({
   useEffect(() => {
     if (!open || activeTab !== 'workspace') return;
 
-    const storedMocks = loadMockPartnerRequestsFromStorage();
-    const mergeLocalAndMocks = (remoteList: CommunityUserProfile[] = []) => {
+    const mergeUsers = (remoteList: CommunityUserProfile[] = []) => {
       const merged = new Map<string, CommunityUserProfile>();
-      localUsers.forEach((u) => merged.set(u.uid, u));
-      storedMocks.forEach((u) => merged.set(u.uid, u));
-      remoteList.forEach((u) => merged.set(u.uid, u));
+      localUsers.forEach((u) => {
+        if (u && (u.memberId || u.uid)) merged.set(u.memberId || u.uid, u);
+      });
+      remoteList.forEach((u) => {
+        if (u && (u.memberId || u.uid)) merged.set(u.memberId || u.uid, u);
+      });
       return Array.from(merged.values());
     };
 
@@ -488,11 +410,11 @@ export function CommunityAuthPortalModal({
       if (fbUser?.emailVerified && isBootstrapSuperAdmin) {
         loadAllCommunityUsersForAdmin()
           .then((list) => {
-            setAdminUsersList(mergeLocalAndMocks(list));
+            setAdminUsersList(mergeUsers(list));
           })
-          .catch(() => setAdminUsersList(mergeLocalAndMocks()));
+          .catch(() => setAdminUsersList(mergeUsers()));
       } else {
-        setAdminUsersList(mergeLocalAndMocks());
+        setAdminUsersList(mergeUsers());
       }
     }
 
@@ -517,14 +439,15 @@ export function CommunityAuthPortalModal({
 
   const combinedAdminQueue = useMemo(() => {
     const map = new Map<string, CommunityUserProfile>();
-    loadMockPartnerRequestsFromStorage().forEach((u) => {
-      if (u && u.uid) map.set(u.uid, u);
-    });
     localUsers.forEach((u) => {
-      if (u && u.uid && ROLE_METADATA[u.role]) map.set(u.uid, u);
+      if (u && (u.memberId || u.uid) && ROLE_METADATA[u.role]) {
+        map.set(u.memberId || u.uid, u);
+      }
     });
     adminUsersList.forEach((u) => {
-      if (u && u.uid && ROLE_METADATA[u.role]) map.set(u.uid, u);
+      if (u && (u.memberId || u.uid) && ROLE_METADATA[u.role]) {
+        map.set(u.memberId || u.uid, u);
+      }
     });
 
     const priorityRank = (st: CommunityUserProfile['verificationStatus']) =>
@@ -539,7 +462,7 @@ export function CommunityAuthPortalModal({
   }, [adminUsersList, localUsers]);
 
   const visibleMeetings = useMemo(() => {
-    if ((isBootstrapSuperAdmin || quickAdminActive || mockMode) && effectiveRole === 'super_admin') {
+    if ((isBootstrapSuperAdmin || quickAdminActive) && effectiveRole === 'super_admin') {
       return liveMeetings;
     }
     const myUid = myProfile?.uid ?? fbUser?.uid ?? '';
@@ -555,19 +478,16 @@ export function CommunityAuthPortalModal({
     liveMeetings,
     isBootstrapSuperAdmin,
     quickAdminActive,
-    mockMode,
     effectiveRole,
     myProfile?.uid,
     fbUser?.uid,
   ]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(LF_ADMIN_SOUND_KEY, String(adminSoundEnabled));
-    } catch {
-      // Ignore storage quota
+    if (typeof externalAdminSoundEnabled !== 'boolean') {
+      saveAdminSoundEnabled(adminSoundEnabled);
     }
-  }, [adminSoundEnabled]);
+  }, [adminSoundEnabled, externalAdminSoundEnabled]);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -608,8 +528,13 @@ export function CommunityAuthPortalModal({
   if (!open) return null;
 
   const handleToggleAdminSound = () => {
-    setAdminSoundEnabled((prev) => {
+    if (onToggleAdminSound) {
+      onToggleAdminSound();
+      return;
+    }
+    setInternalSoundEnabled((prev) => {
       const next = !prev;
+      saveAdminSoundEnabled(next);
       if (next) {
         playAdminNotificationChime();
       }
@@ -882,11 +807,11 @@ export function CommunityAuthPortalModal({
 
   const handleStep2Next = () => {
     setNotice(null);
-    if (requiresWorkspaceAuth && !fbUser && !mockMode) {
+    if (requiresWorkspaceAuth && !fbUser) {
       setNotice({
         text: isAr
-          ? 'هذا الدور يتطلب ربط حسابك عبر Google أو البريد الإلكتروني وكلمة المرور أولاً لتفعيل لوحة الشركاء (أو فعّلي وضع التجربة الوهمية).'
-          : 'This role requires signing in via Google or Email & Password first (or enable Mock Mode).',
+          ? 'هذا الدور يتطلب ربط حسابك عبر Google أو البريد الإلكتروني وكلمة المرور أولاً لتفعيل لوحة الشركاء.'
+          : 'This role requires signing in via Google or Email & Password first to activate your partner dashboard.',
         isError: true,
       });
       return;
@@ -928,12 +853,12 @@ export function CommunityAuthPortalModal({
     e.preventDefault();
     setNotice(null);
 
-    if (requiresWorkspaceAuth && !fbUser && !mockMode) {
+    if (requiresWorkspaceAuth && !fbUser) {
       setJoinStep(2);
       setNotice({
         text: isAr
-          ? 'يرجى إتمام تسجيل الدخول عبر Google أو البريد الإلكتروني في الخطوة الثانية (أو تفعيل وضع التجربة الوهمية).'
-          : 'Please complete Google or Email authentication in Step 2 (or enable Mock Mode).',
+          ? 'يرجى إتمام تسجيل الدخول عبر Google أو البريد الإلكتروني في الخطوة الثانية.'
+          : 'Please complete Google or Email authentication in Step 2.',
         isError: true,
       });
       return;
@@ -1105,59 +1030,17 @@ export function CommunityAuthPortalModal({
           role === 'shipping_partner' ? Number(avgDeliveryFeeUsd) : undefined,
       };
 
-      let savedProfile: CommunityUserProfile;
-      const shouldUseMockPersistence = mockMode || !fbUser;
-
-      if (shouldUseMockPersistence) {
-        const now = Date.now();
-        const mockUid = `mock-${role}-${now.toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-        savedProfile = {
-          uid: mockUid,
-          memberId: `LF-MOCK-${now.toString(36).toUpperCase().slice(-5)}`,
-          email: payload.email || `${role}.mock@lavender-demo.sy`,
-          fullName: payload.fullName,
-          facilityName: payload.facilityName,
-          birthDate: payload.birthDate,
-          phone: payload.phone,
-          role,
-          verificationStatus: 'pending',
-          verified: false,
-          governorate: payload.governorate,
-          district: payload.district,
-          lat: payload.lat,
-          lng: payload.lng,
-          specialty: payload.specialty,
-          fabricFocus: payload.fabricFocus,
-          portfolioUrl: payload.portfolioUrl,
-          weeklyCapacityUnits: payload.weeklyCapacityUnits,
-          workerCount: payload.workerCount,
-          availableFabricTypes: payload.availableFabricTypes,
-          minOrderQuantity: payload.minOrderQuantity,
-          yearsOfExperience: payload.yearsOfExperience,
-          coveredGovernorates: payload.coveredGovernorates,
-          avgDeliveryFeeUsd: payload.avgDeliveryFeeUsd,
-          capacityUnitsPerMonth:
-            typeof payload.weeklyCapacityUnits === 'number'
-              ? payload.weeklyCapacityUnits * 4
-              : undefined,
-          createdAtMs: now,
-        };
-        const existingMocks = loadMockPartnerRequestsFromStorage();
-        saveMockPartnerRequestsToStorage([
-          savedProfile,
-          ...existingMocks.filter((u) => u.uid !== savedProfile.uid),
-        ]);
-      } else {
-        savedProfile = await registerCommunityMemberInFirestore(payload);
-      }
+      const savedProfile = await registerPartnerInFirestore(payload);
 
       onProfileSaved(savedProfile);
       setAdminUsersList((prev) => [
         savedProfile,
-        ...prev.filter((u) => u.uid !== savedProfile.uid),
+        ...prev.filter(
+          (u) => (u.memberId || u.uid) !== (savedProfile.memberId || savedProfile.uid)
+        ),
       ]);
       setSubmittedMember(savedProfile);
-      if (adminSoundEnabled) {
+      if (adminSoundEnabled && isBootstrapSuperAdmin) {
         playAdminNotificationChime();
       }
     } catch (err) {
@@ -1323,29 +1206,15 @@ export function CommunityAuthPortalModal({
     setIsBusy(true);
     setNotice(null);
     try {
-      if (
-        fbUser?.emailVerified &&
-        isBootstrapSuperAdmin &&
-        !partner.uid.startsWith('pending-') &&
-        !partner.uid.startsWith('mock-')
-      ) {
+      if (fbUser?.emailVerified && isBootstrapSuperAdmin) {
         await verifyOrRejectPartnerInFirestore(partner, nextStatus);
       }
       await onAdminApproveOrReject(partner, nextStatus);
 
-      const storedMocks = loadMockPartnerRequestsFromStorage();
-      const updatedMocks = storedMocks.some((u) => u.uid === partner.uid)
-        ? storedMocks.map((u) =>
-            u.uid === partner.uid
-              ? { ...u, verificationStatus: nextStatus, verified: nextStatus === 'verified' }
-              : u
-          )
-        : storedMocks;
-      saveMockPartnerRequestsToStorage(updatedMocks);
-
+      const targetKey = partner.memberId || partner.uid;
       setAdminUsersList((prev) =>
         prev.map((u) =>
-          u.uid === partner.uid
+          (u.memberId || u.uid) === targetKey
             ? { ...u, verificationStatus: nextStatus, verified: nextStatus === 'verified' }
             : u
         )
@@ -1359,6 +1228,16 @@ export function CommunityAuthPortalModal({
             : isAr
               ? `تم رفض طلب "${partner.fullName}".`
               : `Marked "${partner.fullName}" as rejected.`,
+      });
+    } catch (err) {
+      setNotice({
+        text:
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? 'تعذر تحديث حالة توثيق الشريك في Firebase Firestore.'
+              : 'Failed to update partner verification status in Firebase Firestore.',
+        isError: true,
       });
     } finally {
       setIsBusy(false);
@@ -1476,6 +1355,15 @@ export function CommunityAuthPortalModal({
     e.preventDefault();
     const clean = chatInput.trim();
     if (!clean) return;
+    if (!fbUser) {
+      setNotice({
+        text: isAr
+          ? 'لإرسال رسالة فورية عبر الماسنجر، يرجى تسجيل الدخول بحساب Google أو البريد أولاً.'
+          : 'Please sign in with Google or Email first to send real-time Firestore messages.',
+        isError: true,
+      });
+      return;
+    }
     const senderName =
       effectiveRole === 'super_admin'
         ? isAr
@@ -1485,8 +1373,33 @@ export function CommunityAuthPortalModal({
           myProfile?.fullName ||
           fbUser?.displayName ||
           (isAr ? 'شريك لافندر' : 'Lavender Partner');
-    setChatInput('');
-    await onSendChatMessage(clean, senderName, effectiveRole ?? 'workshop_manager');
+    try {
+      const sent = await onSendChatMessage(
+        clean,
+        senderName,
+        effectiveRole ?? 'workshop_manager'
+      );
+      if (sent) {
+        setChatInput('');
+      } else {
+        setNotice({
+          text: isAr
+            ? 'تعذر إرسال الرسالة إلى قاعدة البيانات حالياً.'
+            : 'Could not send message to Firestore right now.',
+          isError: true,
+        });
+      }
+    } catch (err) {
+      setNotice({
+        text:
+          err instanceof Error
+            ? err.message
+            : isAr
+              ? 'تعذر إرسال الرسالة عبر الماسنجر.'
+              : 'Failed to send messenger update.',
+        isError: true,
+      });
+    }
   };
 
   return (
@@ -1634,48 +1547,32 @@ export function CommunityAuthPortalModal({
           {/* TAB 1: SMART MULTI-STEP JOIN COMMUNITY WIZARD */}
           {activeTab === 'join' && (
             <div className="join-wizard-root">
-              <div className="join-mock-bar">
-                <div className="join-mock-bar-info">
-                  <button
-                    type="button"
-                    className={`join-mock-toggle${mockMode ? ' is-active' : ''}`}
-                    aria-pressed={mockMode}
-                    onClick={() => {
-                      setMockMode((prev) => !prev);
-                      setNotice(null);
-                    }}
-                  >
+              {isBootstrapSuperAdmin && (
+                <div className="join-mock-bar">
+                  <div className="join-mock-bar-info">
                     <span className="join-mock-pill-tag">
-                      {mockMode
-                        ? isAr
-                          ? 'وضع التجربة الوهمية (Mock Mode): مفعّل'
-                          : 'Mock Mode: Active'
-                        : isAr
-                          ? 'وضع التجربة الوهمية: متوقف'
-                          : 'Mock Mode: Off'}
+                      {isAr
+                        ? 'أداة اختبار الإدارة العليا (Super Admin)'
+                        : 'Super Admin Test Utility'}
                     </span>
-                  </button>
-                  <span className="join-mock-sub">
-                    {mockMode
-                      ? isAr
-                        ? 'تُحفظ الطلبات مؤقتاً في Local Storage وتظهر فوراً في لوحة مراجعة الإدارة دون الحاجة لـ Google Sheets أو تسجيل دخول.'
-                        : 'Submissions save locally in browser Local Storage and appear immediately in Admin Review.'
-                      : isAr
-                        ? 'الوضع المباشر يتطلب المصادقة عبر Firebase Auth.'
-                        : 'Live mode requires Firebase Auth.'}
-                  </span>
-                </div>
+                    <span className="join-mock-sub">
+                      {isAr
+                        ? 'ظاهرة للمديرة فقط — تعبئة وإرسال طلب تجريبي فوري إلى Firebase Firestore لاختبار الجرس والمراجعة.'
+                        : 'Visible to Super Admin only — prefill realistic test data and submit directly to Firebase Firestore.'}
+                    </span>
+                  </div>
 
-                <div className="join-mock-actions">
-                  <button
-                    type="button"
-                    className="btn btn-gold-outline join-autofill-btn"
-                    onClick={handleFillSampleData}
-                  >
-                    {isAr ? 'تعبئة بيانات تجريبية' : 'Fill Sample Data'}
-                  </button>
+                  <div className="join-mock-actions">
+                    <button
+                      type="button"
+                      className="btn btn-gold-outline join-autofill-btn"
+                      onClick={handleFillSampleData}
+                    >
+                      {isAr ? 'تعبئة بيانات تجريبية' : 'Fill Sample Data'}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {submittedMember ? (
                 <div className="join-confirmation-card" role="status">
@@ -1710,11 +1607,13 @@ export function CommunityAuthPortalModal({
 
                   <div className="join-confirm-bilingual">
                     <p className="join-confirm-ar" dir="rtl">
-                      تم استلام طلبك بنجاح وحفظه {mockMode ? 'مؤقتاً في ذاكرة المتصفح (Local Storage) ' : ''}وهو الآن قيد المراجعة والتوثيق في لوحة إدارة{' '}
-                      <strong>Lavender Fields</strong> ليظهر فوراً للمراجعة والاعتماد.
+                      تم استلام طلبك بنجاح وحفظه مباشرة في قاعدة بيانات{' '}
+                      <strong>Firebase Firestore</strong>، ووصل تنبيه فوري إلى لوحة إدارة{' '}
+                      <strong>Lavender Fields</strong> للمراجعة والتوثيق.
                     </p>
                     <p className="join-confirm-en" dir="ltr">
-                      Your application has been received and saved {mockMode ? 'to browser Local Storage ' : ''}for immediate review and verification inside the{' '}
+                      Your application has been saved directly to{' '}
+                      <strong>Firebase Firestore</strong> and triggered a real-time alert inside the{' '}
                       <strong>Lavender Fields</strong> Admin Review Queue.
                     </p>
                   </div>
@@ -1807,7 +1706,7 @@ export function CommunityAuthPortalModal({
                           type="button"
                           className={`join-step-item${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}`}
                           onClick={() => {
-                            if (mockMode || item.step < joinStep) {
+                            if (item.step < joinStep) {
                               setNotice(null);
                               setJoinStep(item.step);
                             }
@@ -2020,31 +1919,6 @@ export function CommunityAuthPortalModal({
                                 onClick={() => logout()}
                               >
                                 {isAr ? 'تبديل الحساب' : 'Switch Account'}
-                              </button>
-                            </div>
-                          ) : mockMode ? (
-                            <div className="join-auth-connected">
-                              <div>
-                                <span className="join-auth-status-label">
-                                  {isAr
-                                    ? '✓ وضع التجربة الوهمية (Mock Mode) نشط — لا يلزم تسجيل دخول'
-                                    : '✓ Mock Mode Active — Local Test Session Ready'}
-                                </span>
-                                <strong>
-                                  {optionalEmail || authEmail || 'partner.mock@lavender-demo.sy'}
-                                </strong>
-                                <span className="join-auth-uid">
-                                  {isAr
-                                    ? 'سيتم حفظ الطلب مؤقتاً في Local Storage وعرضه فوراً في لوحة الإدارة'
-                                    : 'Saved in browser Local Storage & shown immediately in Admin Review'}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="btn btn-gold-outline"
-                                onClick={handleGoogleSignIn}
-                              >
-                                {isAr ? 'ربط Google فعلي (اختياري)' : 'Optional Google Link'}
                               </button>
                             </div>
                           ) : (
@@ -2705,13 +2579,9 @@ export function CommunityAuthPortalModal({
                         </button>
                         <button type="submit" className="btn btn-primary" disabled={isBusy}>
                           {isBusy
-                            ? mockMode
-                              ? isAr
-                                ? 'جارٍ الحفظ محلياً...'
-                                : 'Saving locally...'
-                              : isAr
-                                ? 'جارٍ الحفظ في Firebase...'
-                                : 'Submitting to Firebase...'
+                            ? isAr
+                              ? 'جارٍ الحفظ في Firebase...'
+                              : 'Submitting to Firebase...'
                             : isAr
                               ? 'إرسال طلب الانضمام للمراجعة ✓'
                               : 'Submit Join Application ✓'}
@@ -2892,7 +2762,7 @@ export function CommunityAuthPortalModal({
                               const roleInfo =
                                 ROLE_METADATA[partner.role] ?? ROLE_METADATA.artisan;
                               return (
-                                <div key={partner.uid} className="rbac-queue-row">
+                                <div key={partner.memberId || partner.uid} className="rbac-queue-row">
                                   <div className="rbac-queue-info">
                                     <div className="rbac-queue-top">
                                       <strong>
@@ -3512,7 +3382,7 @@ export function CommunityAuthPortalModal({
                                 {combinedAdminQueue
                                   .filter((u) => u.verificationStatus === 'verified')
                                   .map((u) => (
-                                    <option key={u.uid} value={u.uid}>
+                                    <option key={u.memberId || u.uid} value={u.uid}>
                                       {u.facilityName ? `${u.facilityName} (${u.fullName})` : u.fullName}
                                     </option>
                                   ))}
@@ -3844,19 +3714,41 @@ export function CommunityAuthPortalModal({
                         )}
                       </div>
 
+                      {!fbUser && (
+                        <div className="chat-auth-banner">
+                          <span>
+                            {isAr
+                              ? 'للمشاركة في الماسنجر الفوري وحفظ الرسائل في Firestore، يلزم تسجيل الدخول بحساب Google أو البريد.'
+                              : 'Sign in with Google or Email to send real-time messages to Firestore.'}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-gold-outline"
+                            onClick={() => setActiveTab('join')}
+                          >
+                            {isAr ? 'تسجيل الدخول الآن' : 'Sign In Now'}
+                          </button>
+                        </div>
+                      )}
+
                       <form className="lightweight-chat-composer" onSubmit={handleSendChat}>
                         <input
                           type="text"
                           maxLength={500}
                           value={chatInput}
+                          disabled={!fbUser}
                           onChange={(e) => setChatInput(e.target.value)}
                           placeholder={
-                            isAr
-                              ? 'اكتب رسالة سريعة للمشغل أو الإدارة (بحد أقصى 500 حرف)...'
-                              : 'Type a quick coordination update (max 500 chars)...'
+                            !fbUser
+                              ? isAr
+                                ? 'سجّل الدخول أولاً لإرسال رسالة فورية...'
+                                : 'Sign in first to send a live message...'
+                              : isAr
+                                ? 'اكتب رسالة سريعة للمشغل أو الإدارة (بحد أقصى 500 حرف)...'
+                                : 'Type a quick coordination update (max 500 chars)...'
                           }
                         />
-                        <button type="submit" className="btn btn-primary">
+                        <button type="submit" className="btn btn-primary" disabled={!fbUser}>
                           {isAr ? 'إرسال' : 'Send'}
                         </button>
                       </form>

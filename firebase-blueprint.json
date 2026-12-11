@@ -1146,6 +1146,105 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Partner": {
+      "title": "Partner",
+      "description": "Real-time partner application and RBAC partner profile stored in /partners.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "facilityName": { "type": "string", "maxLength": 160 },
+        "birthDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "role": {
+          "type": "string",
+          "enum": ["workshop_manager", "fabric_merchant", "designer", "artisan", "shipping_partner"]
+        },
+        "status": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "verified": { "type": "boolean" },
+        "governorate": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "district": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "specialty": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fabricFocus": { "type": "string", "maxLength": 160 },
+        "portfolioUrl": { "type": "string", "maxLength": 500 },
+        "weeklyCapacityUnits": { "type": "number" },
+        "workerCount": { "type": "number" },
+        "availableFabricTypes": { "type": "array", "description": "Bounded list of up to 12 fabric types offered." },
+        "minOrderQuantity": { "type": "string", "maxLength": 80 },
+        "yearsOfExperience": { "type": "number" },
+        "coveredGovernorates": { "type": "array", "description": "Bounded list of up to 14 Syrian governorates covered." },
+        "avgDeliveryFeeUsd": { "type": "number" },
+        "verifiedBy": { "type": "string", "maxLength": 128 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "uid",
+        "fullName",
+        "birthDate",
+        "phone",
+        "role",
+        "status",
+        "verified",
+        "governorate",
+        "district",
+        "lat",
+        "lng",
+        "specialty",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Real-time Super Admin bell notification triggered by new partner registrations or internal messenger updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["new_partner", "new_message", "partner_verified", "system"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "relatedId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetRole": { "type": "string", "enum": ["super_admin"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "type",
+        "title",
+        "body",
+        "relatedId",
+        "senderName",
+        "senderUid",
+        "targetRole",
+        "read",
+        "createdAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Real-time internal messenger message between administration and verified partners (capped at 50 messages).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "senderRole": { "type": "string", "maxLength": 40 },
+        "messageText": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "channelId", "senderUid", "senderName", "senderRole", "messageText", "createdAt"]
     }
   },
   "firestore": {
@@ -1164,6 +1263,18 @@
     "/community_members/{memberId}": {
       "schema": { "$ref": "#/entities/CommunityMember" },
       "description": "Multi-step community partner applications submitted with status pending and verified false awaiting Super Admin approval."
+    },
+    "/partners/{partnerId}": {
+      "schema": { "$ref": "#/entities/Partner" },
+      "description": "Real-time partner applications and verified RBAC partner queue."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Real-time Super Admin notification bell alerts for incoming partner registrations and chat messages."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Real-time internal messenger messages between administration and supply-chain partners."
     },
     "/users/{userId}/staff/{memberId}": {
       "schema": { "$ref": "#/entities/TeamStaffMember" },

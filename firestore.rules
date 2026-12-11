@@ -317,6 +317,27 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'id', 'type', 'title', 'body', 'relatedId', 'senderName',
+          'senderUid', 'targetRole', 'read', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'type', 'title', 'body', 'relatedId', 'senderName',
+          'senderUid', 'targetRole', 'read', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.type in ['new_partner', 'new_message', 'partner_verified', 'system'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
+        isValidId(data.relatedId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 160 &&
+        isValidId(data.senderUid) &&
+        data.targetRole == 'super_admin' &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
     function isValidStaffMember(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'fullName', 'specialty', 'phone', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'ownerUid', 'fullName', 'birthDate', 'specialty', 'phone', 'createdAt', 'updatedAt']) &&
@@ -1055,6 +1076,107 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if (isAdmin() || isVerifiedPartner()) && isVerifiedEmail() && isValidId(msgId);
+    }
+
+    // Real-Time Partner Applications & RBAC Directory ("partners" collection)
+    match /partners/{partnerId} {
+      allow get: if isSignedIn() && isValidId(partnerId) &&
+        (isAdmin() || existing().uid == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(partnerId) &&
+        isValidCommunityMember(incoming()) &&
+        incoming().id == partnerId &&
+        incoming().status == 'pending' &&
+        incoming().verified == false &&
+        !('verifiedBy' in incoming()) &&
+        !('verifiedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isSignedIn() && incoming().uid == request.auth.uid) ||
+          (!isSignedIn() && incoming().role == 'artisan' && incoming().uid == partnerId)
+        );
+      allow update: if isSignedIn() && isValidId(partnerId) &&
+        isValidCommunityMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            isVerifiedEmail() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'verified', 'role', 'verifiedBy', 'verifiedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().uid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().verified == existing().verified &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'fullName', 'facilityName', 'birthDate', 'phone',
+              'governorate', 'district', 'lat', 'lng', 'specialty', 'fabricFocus',
+              'portfolioUrl', 'weeklyCapacityUnits', 'workerCount',
+              'availableFabricTypes', 'minOrderQuantity', 'yearsOfExperience',
+              'coveredGovernorates', 'avgDeliveryFeeUsd', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(partnerId);
+    }
+
+    // Real-Time Super Admin Bell Notifications ("notifications" collection)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().id == notificationId &&
+        incoming().read == false &&
+        incoming().createdAt == request.time &&
+        (
+          (
+            isSignedIn() &&
+            incoming().senderUid == request.auth.uid &&
+            (
+              isAdmin() ||
+              (incoming().type == 'new_partner' &&
+                existsAfter(/databases/$(database)/documents/partners/$(incoming().relatedId))) ||
+              (incoming().type == 'new_message' &&
+                existsAfter(/databases/$(database)/documents/messages/$(incoming().relatedId)))
+            )
+          ) ||
+          (
+            !isSignedIn() &&
+            incoming().type == 'new_partner' &&
+            incoming().senderUid == incoming().relatedId &&
+            existsAfter(/databases/$(database)/documents/partners/$(incoming().relatedId))
+          )
+        );
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().type == existing().type &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(notificationId);
+    }
+
+    // Real-Time Internal Messenger ("messages" collection, latest 50 capped)
+    match /messages/{messageId} {
+      allow get: if isValidId(messageId) && (isAdmin() || isSignedIn());
+      allow list: if isAdmin() || isSignedIn();
+      allow create: if isSignedIn() && isValidId(messageId) &&
+        isValidChatMessage(incoming()) &&
+        incoming().id == messageId &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if (isAdmin() || (isSignedIn() && existing().senderUid == request.auth.uid)) &&
+        isValidId(messageId);
     }
   }
 }

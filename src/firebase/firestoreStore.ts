@@ -17,6 +17,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AdminNotification,
   capChatMessagesTo50,
   ChallengeSubmission,
   computeWorkshopSpeedScore,
@@ -25,6 +26,7 @@ import {
   isValidGoogleMeetUrl,
   LiveMeetingSession,
   normalizeGoogleMeetUrl,
+  NotificationType,
   SUPPLY_CHAT_MAX_MESSAGES,
   SupplyChatMessage,
   WorkshopSpeedRating,
@@ -1363,10 +1365,39 @@ export async function loadMyCommunityProfile(
   if (!VALID_ID_RE.test(uid)) return null;
   const userPath = `users/${uid}`;
   try {
-    const [userSnap, memberSnap] = await Promise.all([
+    const [userSnap, memberSnap, partnersSnap] = await Promise.all([
       getDoc(doc(db, 'users', uid)).catch(() => null),
       getDoc(doc(db, 'community_members', uid)).catch(() => null),
+      getDocs(query(collection(db, 'partners'), where('uid', '==', uid), limit(5))).catch(
+        () => null
+      ),
     ]);
+
+    const partnerDoc = partnersSnap?.docs?.[0];
+    if (partnerDoc && partnerDoc.exists()) {
+      const partnerProfile = mapDocToCommunityUser(
+        uid,
+        partnerDoc.data() as Record<string, unknown>,
+        partnerDoc.id
+      );
+      if (userSnap && userSnap.exists()) {
+        const uProfile = mapDocToCommunityUser(
+          uid,
+          userSnap.data() as Record<string, unknown>
+        );
+        if (uProfile.role === 'super_admin') {
+          return uProfile;
+        }
+        return {
+          ...partnerProfile,
+          ...uProfile,
+          memberId: partnerDoc.id,
+          verificationStatus: partnerProfile.verificationStatus,
+          verified: partnerProfile.verified,
+        };
+      }
+      return partnerProfile;
+    }
 
     if (memberSnap && memberSnap.exists()) {
       const memberProfile = mapDocToCommunityUser(
@@ -1427,7 +1458,7 @@ export interface RegisterPartnerInput {
   avgDeliveryFeeUsd?: number;
 }
 
-export async function registerCommunityMemberInFirestore(
+export async function registerPartnerInFirestore(
   input: RegisterPartnerInput
 ): Promise<CommunityUserProfile> {
   const user = auth.currentUser;
@@ -1436,13 +1467,23 @@ export async function registerCommunityMemberInFirestore(
     : 'artisan';
 
   if (!user && safeRole !== 'artisan') {
-    throw new Error('Authentication (Google or Email/Password) is required for partner workspaces.');
+    throw new Error(
+      'Authentication (Google or Email/Password) is required for partner workspaces.'
+    );
   }
 
-  const memberId = user
-    ? sanitizeDocId(user.uid, 'member')
-    : sanitizeDocId(`artisan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, 'artisan');
-  const uid = memberId;
+  const isAdmUser = user ? await isStoreAdmin(user).catch(() => false) : false;
+  const randSuffix = Math.random().toString(36).slice(2, 6);
+  const uniquePartnerId = sanitizeDocId(
+    `partner-${Date.now().toString(36)}-${randSuffix}`,
+    'partner'
+  );
+  const partnerId = user
+    ? isAdmUser
+      ? uniquePartnerId
+      : sanitizeDocId(user.uid, 'partner')
+    : sanitizeDocId(`artisan-${Date.now().toString(36)}-${randSuffix}`, 'artisan');
+  const uid = user ? user.uid : partnerId;
   const { lat, lng } = clampLatLng(input.lat, input.lng);
 
   const sanitizedEmail = (input.email?.trim() || user?.email?.trim() || '').slice(0, 160);
@@ -1466,12 +1507,21 @@ export async function registerCommunityMemberInFirestore(
   };
 
   if (sanitizedEmail) memberCore.email = sanitizedEmail;
-  if (input.facilityName?.trim()) memberCore.facilityName = input.facilityName.trim().slice(0, 160);
-  if (input.fabricFocus?.trim()) memberCore.fabricFocus = input.fabricFocus.trim().slice(0, 160);
-  if (input.portfolioUrl?.trim()) memberCore.portfolioUrl = input.portfolioUrl.trim().slice(0, 500);
+  if (input.facilityName?.trim()) {
+    memberCore.facilityName = input.facilityName.trim().slice(0, 160);
+  }
+  if (input.fabricFocus?.trim()) {
+    memberCore.fabricFocus = input.fabricFocus.trim().slice(0, 160);
+  }
+  if (input.portfolioUrl?.trim()) {
+    memberCore.portfolioUrl = input.portfolioUrl.trim().slice(0, 500);
+  }
 
   if (typeof input.weeklyCapacityUnits === 'number' && Number.isFinite(input.weeklyCapacityUnits)) {
-    memberCore.weeklyCapacityUnits = Math.max(0, Math.min(100000, Math.round(input.weeklyCapacityUnits)));
+    memberCore.weeklyCapacityUnits = Math.max(
+      0,
+      Math.min(100000, Math.round(input.weeklyCapacityUnits))
+    );
   }
   if (typeof input.workerCount === 'number' && Number.isFinite(input.workerCount)) {
     memberCore.workerCount = Math.max(0, Math.min(5000, Math.round(input.workerCount)));
@@ -1485,7 +1535,10 @@ export async function registerCommunityMemberInFirestore(
     memberCore.minOrderQuantity = input.minOrderQuantity.trim().slice(0, 80);
   }
   if (typeof input.yearsOfExperience === 'number' && Number.isFinite(input.yearsOfExperience)) {
-    memberCore.yearsOfExperience = Math.max(0, Math.min(80, Math.round(input.yearsOfExperience)));
+    memberCore.yearsOfExperience = Math.max(
+      0,
+      Math.min(80, Math.round(input.yearsOfExperience))
+    );
   }
   if (Array.isArray(input.coveredGovernorates) && input.coveredGovernorates.length > 0) {
     memberCore.coveredGovernorates = Array.from(
@@ -1493,33 +1546,70 @@ export async function registerCommunityMemberInFirestore(
     ).slice(0, 14);
   }
   if (typeof input.avgDeliveryFeeUsd === 'number' && Number.isFinite(input.avgDeliveryFeeUsd)) {
-    memberCore.avgDeliveryFeeUsd = Math.max(0, Math.min(500, Math.round(input.avgDeliveryFeeUsd * 100) / 100));
+    memberCore.avgDeliveryFeeUsd = Math.max(
+      0,
+      Math.min(500, Math.round(input.avgDeliveryFeeUsd * 100) / 100)
+    );
   }
 
-  const memberRef = doc(db, 'community_members', memberId);
+  const partnerRef = doc(db, 'partners', partnerId);
+  const memberRef = doc(db, 'community_members', partnerId);
+  const notifId = sanitizeDocId(
+    `notif-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    'notif'
+  );
+  const notifRef = doc(db, 'notifications', notifId);
+  const govLabel = GOVERNORATE_BY_ID[governorate]?.nameAr ?? governorate;
+  const senderDisplay =
+    (typeof memberCore.facilityName === 'string' && memberCore.facilityName) || fullName;
+
   try {
-    let existingMember = false;
-    if (user) {
-      const snap = await getDoc(memberRef).catch(() => null);
-      existingMember = Boolean(snap && snap.exists());
+    let existingPartner = false;
+    if (user && !isAdmUser) {
+      const snap = await getDoc(partnerRef).catch(() => null);
+      existingPartner = Boolean(snap && snap.exists());
     }
 
-    if (existingMember) {
-      await updateDoc(memberRef, memberCore);
+    if (existingPartner) {
+      await updateDoc(partnerRef, memberCore);
+      const legacySnap = await getDoc(memberRef).catch(() => null);
+      if (legacySnap && legacySnap.exists()) {
+        await updateDoc(memberRef, memberCore).catch(() => {});
+      }
     } else {
-      await setDoc(memberRef, {
-        id: memberId,
+      const newDocPayload = {
+        id: partnerId,
         uid,
         role: safeRole,
         status: 'pending' as VerificationStatus,
         verified: false,
         ...memberCore,
         createdAt: serverTimestamp(),
+      };
+      const batch = writeBatch(db);
+      batch.set(partnerRef, newDocPayload);
+      batch.set(memberRef, newDocPayload);
+      batch.set(notifRef, {
+        id: notifId,
+        type: 'new_partner' as NotificationType,
+        title: clampStr(`طلب انضمام شريك جديد: ${senderDisplay}`, 'New Partner Request', 160),
+        body: clampStr(
+          `${fullName} (${govLabel}) — ${specialty}`,
+          'New partner registration awaiting verification',
+          400
+        ),
+        relatedId: partnerId,
+        senderName: clampStr(senderDisplay, 'Lavender Partner', 160),
+        senderUid: uid,
+        targetRole: 'super_admin',
+        read: false,
+        createdAt: serverTimestamp(),
       });
+      await batch.commit();
     }
 
-    // Mirror verified-email accounts into users/{uid} so existing RBAC sub-collections work seamlessly
-    if (user && user.emailVerified && user.email) {
+    // Mirror verified non-admin email accounts into users/{uid} so RBAC sub-collections work seamlessly
+    if (user && !isAdmUser && user.emailVerified && user.email) {
       const userRef = doc(db, 'users', user.uid);
       const userSnap = await getDoc(userRef).catch(() => null);
       const userCore: Record<string, unknown> = {
@@ -1556,7 +1646,7 @@ export async function registerCommunityMemberInFirestore(
 
     return {
       uid,
-      memberId,
+      memberId: partnerId,
       email: sanitizedEmail,
       fullName,
       facilityName: memberCore.facilityName as string | undefined,
@@ -1586,11 +1676,12 @@ export async function registerCommunityMemberInFirestore(
       createdAtMs: Date.now(),
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `community_members/${memberId}`);
+    handleFirestoreError(error, OperationType.WRITE, `partners/${partnerId}`);
   }
 }
 
-export const registerCommunityPartnerInFirestore = registerCommunityMemberInFirestore;
+export const registerCommunityMemberInFirestore = registerPartnerInFirestore;
+export const registerCommunityPartnerInFirestore = registerPartnerInFirestore;
 
 export async function updateMyPartnerWorkspaceInFirestore(
   patch: Partial<
@@ -1717,27 +1808,37 @@ export async function loadAllCommunityUsersForAdmin(): Promise<CommunityUserProf
   if (!admin) return [];
 
   try {
-    const [usersSnap, membersSnap] = await Promise.all([
+    const [usersSnap, membersSnap, partnersSnap] = await Promise.all([
       getDocs(query(collection(db, 'users'), limit(100))).catch(() => null),
       getDocs(query(collection(db, 'community_members'), limit(100))).catch(() => null),
+      getDocs(query(collection(db, 'partners'), limit(100))).catch(() => null),
     ]);
 
     const merged = new Map<string, CommunityUserProfile>();
     usersSnap?.docs.forEach((d) => {
       const mapped = mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>);
-      merged.set(mapped.uid, mapped);
+      if (mapped.role !== 'super_admin') {
+        merged.set(mapped.memberId || mapped.uid, mapped);
+      }
     });
     membersSnap?.docs.forEach((d) => {
       const mapped = mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>, d.id);
-      const existing = merged.get(mapped.uid);
-      merged.set(mapped.uid, existing ? { ...existing, ...mapped, memberId: d.id } : mapped);
+      const key = mapped.memberId || d.id;
+      const existing = merged.get(key);
+      merged.set(key, existing ? { ...existing, ...mapped, memberId: d.id } : mapped);
+    });
+    partnersSnap?.docs.forEach((d) => {
+      const mapped = mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>, d.id);
+      const key = mapped.memberId || d.id;
+      const existing = merged.get(key);
+      merged.set(key, existing ? { ...existing, ...mapped, memberId: d.id } : mapped);
     });
 
     return Array.from(merged.values()).sort(
       (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
     );
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'community_members');
+    handleFirestoreError(error, OperationType.LIST, 'partners');
   }
 }
 
@@ -1752,20 +1853,30 @@ export async function verifyOrRejectPartnerInFirestore(
   if (!admin) return false;
 
   const targetUid = sanitizeDocId(partner.uid, 'user');
-  const targetMemberId = sanitizeDocId(partner.memberId || partner.uid, 'member');
+  const targetDocId = sanitizeDocId(partner.memberId || partner.uid, 'partner');
   const nextRole: UserRole =
     overrideRole && VALID_ROLES_SET.has(overrideRole) ? overrideRole : partner.role;
 
   const batch = writeBatch(db);
   const userRef = doc(db, 'users', targetUid);
-  const memberRef = doc(db, 'community_members', targetMemberId);
+  const memberRef = doc(db, 'community_members', targetDocId);
+  const partnerRef = doc(db, 'partners', targetDocId);
 
-  const [existingUserSnap, existingMemberSnap] = await Promise.all([
-    getDoc(userRef).catch(() => null),
-    getDoc(memberRef).catch(() => null),
-  ]);
+  const [existingUserSnap, existingMemberSnap, existingPartnerSnap, relatedNotifsSnap] =
+    await Promise.all([
+      targetUid !== user.uid ? getDoc(userRef).catch(() => null) : Promise.resolve(null),
+      getDoc(memberRef).catch(() => null),
+      getDoc(partnerRef).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'notifications'),
+          where('relatedId', '==', targetDocId),
+          limit(10)
+        )
+      ).catch(() => null),
+    ]);
 
-  if (existingUserSnap && existingUserSnap.exists()) {
+  if (existingUserSnap && existingUserSnap.exists() && targetUid !== user.uid) {
     batch.update(userRef, {
       verificationStatus: nextStatus,
       role: nextRole,
@@ -1786,7 +1897,24 @@ export async function verifyOrRejectPartnerInFirestore(
     });
   }
 
-  const dirRef = doc(db, 'communityDirectory', targetUid);
+  if (existingPartnerSnap && existingPartnerSnap.exists() && nextRole !== 'super_admin') {
+    batch.update(partnerRef, {
+      status: nextStatus,
+      verified: nextStatus === 'verified',
+      role: nextRole,
+      verifiedBy: user.uid,
+      verifiedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  relatedNotifsSnap?.docs.forEach((nDoc) => {
+    if (nDoc.data()?.read === false) {
+      batch.update(nDoc.ref, { read: true });
+    }
+  });
+
+  const dirRef = doc(db, 'communityDirectory', targetDocId);
   if (nextStatus === 'verified' && VALID_PUBLIC_ROLES_SET.has(nextRole)) {
     const existingDir = await getDoc(dirRef);
     const displayName = clampStr(
@@ -1796,7 +1924,7 @@ export async function verifyOrRejectPartnerInFirestore(
     );
     const safeCoords = clampLatLng(partner.lat, partner.lng);
     const dirPayload: Record<string, unknown> = {
-      id: targetUid,
+      id: targetDocId,
       uid: targetUid,
       displayName,
       arabicDisplayName: displayName,
@@ -1809,8 +1937,12 @@ export async function verifyOrRejectPartnerInFirestore(
       updatedAt: serverTimestamp(),
     };
     if (partner.district?.trim()) dirPayload.district = partner.district.trim().slice(0, 120);
-    if (partner.fabricFocus?.trim()) dirPayload.fabricFocus = partner.fabricFocus.trim().slice(0, 160);
-    if (partner.portfolioUrl?.trim()) dirPayload.portfolioUrl = partner.portfolioUrl.trim().slice(0, 500);
+    if (partner.fabricFocus?.trim()) {
+      dirPayload.fabricFocus = partner.fabricFocus.trim().slice(0, 160);
+    }
+    if (partner.portfolioUrl?.trim()) {
+      dirPayload.portfolioUrl = partner.portfolioUrl.trim().slice(0, 500);
+    }
     const capUnits =
       typeof partner.capacityUnitsPerMonth === 'number'
         ? partner.capacityUnitsPerMonth
@@ -1846,7 +1978,7 @@ export async function verifyOrRejectPartnerInFirestore(
     await batch.commit();
     return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `community_members/${targetMemberId}`);
+    handleFirestoreError(error, OperationType.WRITE, `partners/${targetDocId}`);
   }
 }
 
@@ -1930,6 +2062,49 @@ export async function deletePartnerStaffMemberFromFirestore(
   }
 }
 
+function mapDocToPublicDirectoryPin(
+  id: string,
+  data: Record<string, unknown>
+): PublicPartnerPin {
+  const roleRaw =
+    typeof data.role === 'string' && VALID_PUBLIC_ROLES_SET.has(data.role)
+      ? (data.role as PublicPartnerRole)
+      : 'artisan';
+  const safeCoords = clampLatLng(
+    typeof data.lat === 'number' ? data.lat : 35.5317,
+    typeof data.lng === 'number' ? data.lng : 35.7915
+  );
+  return {
+    id: typeof data.id === 'string' ? data.id : id,
+    uid: typeof data.uid === 'string' ? data.uid : id,
+    displayName: typeof data.displayName === 'string' ? data.displayName : id,
+    arabicDisplayName:
+      typeof data.arabicDisplayName === 'string'
+        ? data.arabicDisplayName
+        : typeof data.displayName === 'string'
+          ? data.displayName
+          : id,
+    role: roleRaw,
+    isVerified: Boolean(data.isVerified),
+    governorate: typeof data.governorate === 'string' ? data.governorate : 'latakia',
+    district: typeof data.district === 'string' ? data.district : undefined,
+    lat: safeCoords.lat,
+    lng: safeCoords.lng,
+    specialty: typeof data.specialty === 'string' ? data.specialty : '',
+    fabricFocus: typeof data.fabricFocus === 'string' ? data.fabricFocus : undefined,
+    portfolioUrl: typeof data.portfolioUrl === 'string' ? data.portfolioUrl : undefined,
+    capacityUnitsPerMonth:
+      typeof data.capacityUnitsPerMonth === 'number'
+        ? data.capacityUnitsPerMonth
+        : undefined,
+    availableStockUnits:
+      typeof data.availableStockUnits === 'number'
+        ? data.availableStockUnits
+        : undefined,
+    capacityNotes: typeof data.capacityNotes === 'string' ? data.capacityNotes : undefined,
+  };
+}
+
 export async function loadVerifiedPublicDirectory(): Promise<PublicPartnerPin[]> {
   const path = 'communityDirectory';
   try {
@@ -1939,49 +2114,37 @@ export async function loadVerifiedPublicDirectory(): Promise<PublicPartnerPin[]>
       limit(120)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const roleRaw =
-        typeof data.role === 'string' && VALID_PUBLIC_ROLES_SET.has(data.role)
-          ? (data.role as PublicPartnerRole)
-          : 'artisan';
-      const safeCoords = clampLatLng(
-        typeof data.lat === 'number' ? data.lat : 35.5317,
-        typeof data.lng === 'number' ? data.lng : 35.7915
-      );
-      return {
-        id: typeof data.id === 'string' ? data.id : d.id,
-        uid: typeof data.uid === 'string' ? data.uid : d.id,
-        displayName: typeof data.displayName === 'string' ? data.displayName : d.id,
-        arabicDisplayName:
-          typeof data.arabicDisplayName === 'string'
-            ? data.arabicDisplayName
-            : typeof data.displayName === 'string'
-              ? data.displayName
-              : d.id,
-        role: roleRaw,
-        isVerified: Boolean(data.isVerified),
-        governorate: typeof data.governorate === 'string' ? data.governorate : 'latakia',
-        district: typeof data.district === 'string' ? data.district : undefined,
-        lat: safeCoords.lat,
-        lng: safeCoords.lng,
-        specialty: typeof data.specialty === 'string' ? data.specialty : '',
-        fabricFocus: typeof data.fabricFocus === 'string' ? data.fabricFocus : undefined,
-        portfolioUrl: typeof data.portfolioUrl === 'string' ? data.portfolioUrl : undefined,
-        capacityUnitsPerMonth:
-          typeof data.capacityUnitsPerMonth === 'number'
-            ? data.capacityUnitsPerMonth
-            : undefined,
-        availableStockUnits:
-          typeof data.availableStockUnits === 'number'
-            ? data.availableStockUnits
-            : undefined,
-        capacityNotes: typeof data.capacityNotes === 'string' ? data.capacityNotes : undefined,
-      };
-    });
+    return snap.docs.map((d) =>
+      mapDocToPublicDirectoryPin(d.id, d.data() as Record<string, unknown>)
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeVerifiedPublicDirectory(
+  onUpdate: (pins: PublicPartnerPin[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'communityDirectory';
+  const q = query(collection(db, path), where('isVerified', '==', true), limit(120));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) =>
+          mapDocToPublicDirectoryPin(d.id, d.data() as Record<string, unknown>)
+        )
+      );
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
 }
 
 export async function loadShippingRatesFromFirestore(): Promise<GovernorateShippingRate[]> {
@@ -2480,15 +2643,181 @@ export async function updateFabricOfferStatusInFirestore(
   }
 }
 
-export function subscribeSupplyChatMessages(
-  onUpdate: (messages: SupplyChatMessage[]) => void,
+export function subscribePartnersForAdmin(
+  onUpdate: (
+    partners: CommunityUserProfile[],
+    newlyAddedPending: CommunityUserProfile[]
+  ) => void,
   onError?: (err: Error) => void
 ): () => void {
+  const path = 'partners';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
+  let isInitialSnapshot = true;
+  const seenIds = new Set<string>();
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        mapDocToCommunityUser(d.id, d.data() as Record<string, unknown>, d.id)
+      );
+      const newlyAddedPending: CommunityUserProfile[] = [];
+      list.forEach((item) => {
+        const key = item.memberId || item.uid;
+        if (!isInitialSnapshot && !seenIds.has(key) && item.verificationStatus === 'pending') {
+          newlyAddedPending.push(item);
+        }
+        seenIds.add(key);
+      });
+      isInitialSnapshot = false;
+      onUpdate(list, newlyAddedPending);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export function subscribeMyPartnerApplications(
+  uid: string,
+  onUpdate: (profiles: CommunityUserProfile[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!VALID_ID_RE.test(uid)) {
+    return () => {};
+  }
+  const path = 'partners';
+  const q = query(collection(db, path), where('uid', '==', uid), limit(10));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const profiles = snap.docs
+        .map((d) => mapDocToCommunityUser(uid, d.data() as Record<string, unknown>, d.id))
+        .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+      onUpdate(profiles);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export function subscribeNotificationsForAdmin(
+  onUpdate: (
+    notifications: AdminNotification[],
+    newlyArrivedUnread: AdminNotification[]
+  ) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'notifications';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(40));
+  let isInitialSnapshot = true;
+  const seenIds = new Set<string>();
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AdminNotification[] = snap.docs.map((d) => {
+        const data = d.data();
+        const ts = data.createdAt as Timestamp | undefined;
+        const typeRaw = data.type as NotificationType;
+        const validType: NotificationType =
+          typeRaw === 'new_partner' ||
+          typeRaw === 'new_message' ||
+          typeRaw === 'partner_verified'
+            ? typeRaw
+            : 'system';
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          type: validType,
+          title: typeof data.title === 'string' ? data.title : 'Notification',
+          body: typeof data.body === 'string' ? data.body : '',
+          relatedId: typeof data.relatedId === 'string' ? data.relatedId : d.id,
+          senderName: typeof data.senderName === 'string' ? data.senderName : 'Partner',
+          senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+          targetRole: 'super_admin',
+          read: Boolean(data.read),
+          createdAtMs: ts?.toMillis ? ts.toMillis() : Date.now(),
+        };
+      });
+
+      const newlyArrivedUnread: AdminNotification[] = [];
+      items.forEach((item) => {
+        if (!isInitialSnapshot && !seenIds.has(item.id) && !item.read) {
+          newlyArrivedUnread.push(item);
+        }
+        seenIds.add(item.id);
+      });
+      isInitialSnapshot = false;
+      onUpdate(items, newlyArrivedUnread);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function markNotificationReadInFirestore(
+  notificationId: string
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const safeId = sanitizeDocId(notificationId, 'notif');
+  try {
+    await updateDoc(doc(db, 'notifications', safeId), { read: true });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `notifications/${safeId}`);
+  }
+}
+
+export async function markAllNotificationsReadInFirestore(
+  notificationIds: string[]
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || notificationIds.length === 0) return false;
+  const capped = notificationIds.slice(0, 40);
+  const batch = writeBatch(db);
+  capped.forEach((id) => {
+    const safeId = sanitizeDocId(id, 'notif');
+    batch.update(doc(db, 'notifications', safeId), { read: true });
+  });
+  try {
+    await batch.commit();
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'notifications');
+  }
+}
+
+export function subscribeMessagesRealtime(
+  onUpdate: (
+    messages: SupplyChatMessage[],
+    newlyArrived: SupplyChatMessage[]
+  ) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'messages';
   const q = query(
-    collection(db, 'supplyChatMessages'),
+    collection(db, path),
     orderBy('createdAt', 'desc'),
     limit(SUPPLY_CHAT_MAX_MESSAGES)
   );
+  let isInitialSnapshot = true;
+  const seenIds = new Set<string>();
+
   return onSnapshot(
     q,
     (snap) => {
@@ -2500,60 +2829,111 @@ export function subscribeSupplyChatMessages(
           channelId: typeof data.channelId === 'string' ? data.channelId : 'supply-general',
           senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
           senderName: typeof data.senderName === 'string' ? data.senderName : 'Partner',
-          senderRole: typeof data.senderRole === 'string' ? data.senderRole : 'workshop_manager',
+          senderRole:
+            typeof data.senderRole === 'string' ? data.senderRole : 'workshop_manager',
           messageText: typeof data.messageText === 'string' ? data.messageText : '',
           createdAtMs: ts?.toMillis ? ts.toMillis() : Date.now(),
         };
       });
-      onUpdate(capChatMessagesTo50(items));
+
+      const newlyArrived: SupplyChatMessage[] = [];
+      items.forEach((m) => {
+        if (!isInitialSnapshot && !seenIds.has(m.id)) {
+          newlyArrived.push(m);
+        }
+        seenIds.add(m.id);
+      });
+      isInitialSnapshot = false;
+      onUpdate(capChatMessagesTo50(items), newlyArrived);
     },
     (error) => {
-      if (onError) onError(error);
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
     }
   );
 }
 
-export async function sendSupplyChatMessageToFirestore(input: {
+export const subscribeSupplyChatMessages = subscribeMessagesRealtime;
+
+export async function sendMessageToFirestore(input: {
   senderName: string;
   senderRole: string;
   messageText: string;
   channelId?: string;
 }): Promise<boolean> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return false;
+  if (!user) {
+    throw new Error('Please sign in with Google or Email to send real-time messages.');
+  }
 
   const cleanMsg = input.messageText.trim().slice(0, 500);
   if (!cleanMsg) return false;
 
-  const msgId = `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const ref = doc(db, 'supplyChatMessages', msgId);
+  const rand = Math.random().toString(36).slice(2, 6);
+  const msgId = sanitizeDocId(`msg-${Date.now().toString(36)}-${rand}`, 'msg');
+  const msgRef = doc(db, 'messages', msgId);
+  const senderDisplay = clampStr(
+    input.senderName,
+    user.displayName || 'Lavender Partner',
+    160
+  );
+  const senderRoleSafe = clampStr(input.senderRole, 'workshop_manager', 40);
 
   try {
-    await setDoc(ref, {
+    const batch = writeBatch(db);
+    batch.set(msgRef, {
       id: msgId,
       channelId: clampStr(input.channelId, 'supply-general', 64),
       senderUid: user.uid,
-      senderName: clampStr(input.senderName, user.displayName || 'Lavender Partner', 160),
-      senderRole: clampStr(input.senderRole, 'workshop_manager', 40),
+      senderName: senderDisplay,
+      senderRole: senderRoleSafe,
       messageText: cleanMsg,
       createdAt: serverTimestamp(),
     });
 
-    // Hard database cap: physically prune any messages beyond the latest 50
+    const isAdmUser = await isStoreAdmin(user).catch(() => false);
+    if (senderRoleSafe !== 'super_admin' || !isAdmUser) {
+      const notifId = sanitizeDocId(`notif-${Date.now().toString(36)}-${rand}`, 'notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        type: 'new_message' as NotificationType,
+        title: clampStr(`رسالة جديدة من ${senderDisplay}`, 'New Partner Message', 160),
+        body: clampStr(cleanMsg, 'New message in internal messenger', 400),
+        relatedId: msgId,
+        senderName: senderDisplay,
+        senderUid: user.uid,
+        targetRole: 'super_admin',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+
+    // Best-effort cap pruning of older messages beyond 50 (only allowed for own/admin docs)
     const allSnap = await getDocs(
-      query(collection(db, 'supplyChatMessages'), orderBy('createdAt', 'desc'), limit(80))
-    );
-    if (allSnap.docs.length > SUPPLY_CHAT_MAX_MESSAGES) {
-      const overflowDocs = allSnap.docs.slice(SUPPLY_CHAT_MAX_MESSAGES);
-      const batch = writeBatch(db);
-      for (const oldDoc of overflowDocs) {
-        batch.delete(oldDoc.ref);
+      query(collection(db, 'messages'), orderBy('createdAt', 'desc'), limit(80))
+    ).catch(() => null);
+    if (allSnap && allSnap.docs.length > SUPPLY_CHAT_MAX_MESSAGES) {
+      const overflowDocs = allSnap.docs
+        .slice(SUPPLY_CHAT_MAX_MESSAGES)
+        .filter((d) => isAdmUser || d.data()?.senderUid === user.uid);
+      if (overflowDocs.length > 0) {
+        const pruneBatch = writeBatch(db);
+        for (const oldDoc of overflowDocs) {
+          pruneBatch.delete(oldDoc.ref);
+        }
+        await pruneBatch.commit().catch(() => {});
       }
-      await batch.commit();
     }
     return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `supplyChatMessages/${msgId}`);
+    handleFirestoreError(error, OperationType.WRITE, `messages/${msgId}`);
   }
 }
+
+export const sendSupplyChatMessageToFirestore = sendMessageToFirestore;
 

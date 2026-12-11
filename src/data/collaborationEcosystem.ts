@@ -81,6 +81,25 @@ export interface SupplyChatMessage {
   createdAtMs: number;
 }
 
+export type NotificationType =
+  | 'new_partner'
+  | 'new_message'
+  | 'partner_verified'
+  | 'system';
+
+export interface AdminNotification {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  relatedId: string;
+  senderName: string;
+  senderUid: string;
+  targetRole: 'super_admin';
+  read: boolean;
+  createdAtMs: number;
+}
+
 export const ACTIVE_CHALLENGE_CYCLE = {
   cycleMonth: '2026-12',
   titleAr: 'كبسولة شتاء 2026 — تحدي الدانتيل والجوخ الدمشقي',

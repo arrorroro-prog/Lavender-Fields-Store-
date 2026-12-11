@@ -101,6 +101,7 @@ import {
   PortalModalTab,
 } from './components/CommunityAuthPortalModal';
 import {
+  AdminNotification,
   capChatMessagesTo50,
   ChallengeSubmission,
   FabricOfferStatus,
@@ -130,7 +131,6 @@ import {
   GovernorateShippingRate,
   LF_COMMUNITY_DIR_KEY,
   LF_COMMUNITY_USERS_KEY,
-  LF_MOCK_PARTNER_REQUESTS_KEY,
   LF_SELECTED_GOV_KEY,
   LF_SHIPPING_RATES_KEY,
   PublicPartnerPin,
@@ -140,7 +140,7 @@ import {
   SYRIAN_GOVERNORATES,
   UserRole,
 } from './data/communitySupplyChain';
-import { subscribeFirebaseAuth } from './firebase/client';
+import { ADMIN_EMAIL, subscribeFirebaseAuth } from './firebase/client';
 import {
   deleteLiveMeetingFromFirestore,
   deleteProductFromFirestore,
@@ -158,6 +158,8 @@ import {
   loadUserWishlist,
   loadVerifiedPublicDirectory,
   loadWorkshopRatingsFromFirestore,
+  markAllNotificationsReadInFirestore,
+  markNotificationReadInFirestore,
   saveErpConnectorConfig,
   saveErpCycleToFirestore,
   saveFabricSupplyOfferToFirestore,
@@ -165,13 +167,22 @@ import {
   saveOrderToFirestore,
   saveUserWishlist,
   saveWorkshopRatingToFirestore,
-  sendSupplyChatMessageToFirestore,
+  sendMessageToFirestore,
   submitDesignChallengeEntry,
-  subscribeSupplyChatMessages,
+  subscribeMessagesRealtime,
+  subscribeMyPartnerApplications,
+  subscribeNotificationsForAdmin,
+  subscribePartnersForAdmin,
+  subscribeVerifiedPublicDirectory,
   updateFabricOfferStatusInFirestore,
   upsertSingleProductInFirestore,
   voteForChallengeInFirestore,
 } from './firebase/firestoreStore';
+import {
+  loadAdminSoundEnabled,
+  playAdminNotificationChime,
+  saveAdminSoundEnabled,
+} from './utils/adminSound';
 
 // Official Lavender Fields WhatsApp Business Contact
 const WHATSAPP_NUMBER = '0982131554';
@@ -337,11 +348,20 @@ export default function App() {
   const [adminMode, setAdminMode] = useState<boolean>(false);
   const [adminStatusNote, setAdminStatusNote] = useState<string | null>(null);
 
-  // RBAC Community Portal, Verified Map Directory & Dynamic Governorate Shipping Rates
+  // RBAC Community Portal, Real-Time Notifications Bell, Verified Map Directory & Shipping Rates
   const [communityPortalOpen, setCommunityPortalOpen] = useState<boolean>(false);
   const [communityPortalTab, setCommunityPortalTab] = useState<PortalModalTab>('join');
   const [myCommunityProfile, setMyCommunityProfile] =
     useState<CommunityUserProfile | null>(null);
+  const [adminNotifications, setAdminNotifications] = useState<AdminNotification[]>([]);
+  const [adminSoundEnabled, setAdminSoundEnabled] = useState<boolean>(() =>
+    loadAdminSoundEnabled()
+  );
+  const adminSoundEnabledRef = useRef<boolean>(adminSoundEnabled);
+  adminSoundEnabledRef.current = adminSoundEnabled;
+  const [bellMenuOpen, setBellMenuOpen] = useState<boolean>(false);
+  const bellDropdownRef = useRef<HTMLDivElement | null>(null);
+
   const [localCommunityUsers, setLocalCommunityUsers] = useState<
     CommunityUserProfile[]
   >(() => {
@@ -352,19 +372,14 @@ export default function App() {
         const parsed = JSON.parse(savedUsers);
         if (Array.isArray(parsed)) {
           (parsed as CommunityUserProfile[]).forEach((u) => {
-            if (u && typeof u === 'object' && u.uid && ROLE_METADATA[u.role]) {
-              merged.set(u.uid, u);
-            }
-          });
-        }
-      }
-      const savedMocks = window.localStorage.getItem(LF_MOCK_PARTNER_REQUESTS_KEY);
-      if (savedMocks) {
-        const parsedMocks = JSON.parse(savedMocks);
-        if (Array.isArray(parsedMocks)) {
-          (parsedMocks as CommunityUserProfile[]).forEach((u) => {
-            if (u && typeof u === 'object' && u.uid && ROLE_METADATA[u.role]) {
-              merged.set(u.uid, u);
+            if (
+              u &&
+              typeof u === 'object' &&
+              u.uid &&
+              !u.uid.startsWith('mock-') &&
+              ROLE_METADATA[u.role]
+            ) {
+              merged.set(u.memberId || u.uid, u);
             }
           });
         }
@@ -704,72 +719,167 @@ export default function App() {
     };
   }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
 
+  const isBootstrapFirebaseAdmin = useMemo(
+    () =>
+      Boolean(
+        firebaseUser?.emailVerified &&
+          firebaseUser?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+      ),
+    [firebaseUser]
+  );
+
   useEffect(() => {
-    if (!authReady || !firebaseUser?.uid || !firebaseUser.emailVerified) return;
+    const unsubscribeDir = subscribeVerifiedPublicDirectory(
+      (remotePins) => {
+        setCommunityPins(() => {
+          const map = new Map<string, PublicPartnerPin>();
+          SEED_PUBLIC_PARTNER_PINS.forEach((p) => map.set(p.id, p));
+          remotePins.forEach((p) => {
+            if (p.isVerified) map.set(p.id, p);
+          });
+          return Array.from(map.values());
+        });
+      },
+      () => {
+        // Keep cached/seed map pins if offline or unavailable
+      }
+    );
+    return () => unsubscribeDir();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid) {
+      setAdminNotifications([]);
+      return;
+    }
     let active = true;
-    isStoreAdmin(firebaseUser)
-      .then((isAdm) => {
-        if (!active || !isAdm) return;
-        loadErpCyclesFromFirestore()
-          .then((remoteCycles) => {
-            if (active && remoteCycles && remoteCycles.length > 0) {
-              setErpCycles(remoteCycles);
-            }
-          })
-          .catch(() => {});
-        loadErpConnectorConfig()
-          .then((remoteCfg) => {
-            if (active && remoteCfg) {
-              setConnectorConfig(remoteCfg);
-            }
-          })
-          .catch(() => {});
-      })
-      .catch(() => {});
-
-    loadMyCommunityProfile(firebaseUser.uid)
-      .then((prof) => {
-        if (active && prof) {
-          setMyCommunityProfile(prof);
-        }
-      })
-      .catch(() => {});
-
-    // Load role-gated Live Meetings, Fabric Supply Offers & Real-Time 50-Message Capped Chat
     let unsubChat: (() => void) | undefined;
+    let unsubPartners: (() => void) | undefined;
+    let unsubNotifs: (() => void) | undefined;
+    let unsubMyPartner: (() => void) | undefined;
+
+    // Live real-time listener on /messages (available to any authenticated user)
+    unsubChat = subscribeMessagesRealtime(
+      (remoteMsgs, newlyArrived) => {
+        if (!active) return;
+        if (remoteMsgs.length > 0) {
+          setSupplyChatMessages(capChatMessagesTo50(remoteMsgs));
+        }
+        const hasIncomingFromOther = newlyArrived.some(
+          (m) => m.senderUid !== firebaseUser.uid
+        );
+        if (hasIncomingFromOther && adminSoundEnabledRef.current) {
+          playAdminNotificationChime();
+        }
+      },
+      () => {}
+    );
+
+    if (firebaseUser.emailVerified) {
+      loadMyCommunityProfile(firebaseUser.uid)
+        .then((prof) => {
+          if (active && prof) {
+            setMyCommunityProfile(prof);
+          }
+        })
+        .catch(() => {});
+    }
+
     isStoreAdmin(firebaseUser)
       .then((isAdm) => {
         if (!active) return;
-        const canAccessSupplyCollab = isAdm || myCommunityProfile?.verificationStatus === 'verified';
-        if (!canAccessSupplyCollab) return;
+        if (isAdm) {
+          loadErpCyclesFromFirestore()
+            .then((remoteCycles) => {
+              if (active && remoteCycles && remoteCycles.length > 0) {
+                setErpCycles(remoteCycles);
+              }
+            })
+            .catch(() => {});
+          loadErpConnectorConfig()
+            .then((remoteCfg) => {
+              if (active && remoteCfg) {
+                setConnectorConfig(remoteCfg);
+              }
+            })
+            .catch(() => {});
 
-        loadLiveMeetingsFromFirestore(isAdm, firebaseUser.uid)
-          .then((remoteMeets) => {
-            if (active && remoteMeets.length > 0) {
-              setLiveMeetings(remoteMeets);
-            }
-          })
-          .catch(() => {});
+          unsubPartners = subscribePartnersForAdmin(
+            (remotePartners, newlyAddedPending) => {
+              if (!active) return;
+              setLocalCommunityUsers((prev) => {
+                const map = new Map<string, CommunityUserProfile>();
+                prev.forEach((u) => {
+                  if (u && u.uid && !u.uid.startsWith('mock-')) {
+                    map.set(u.memberId || u.uid, u);
+                  }
+                });
+                remotePartners.forEach((u) => {
+                  map.set(u.memberId || u.uid, u);
+                });
+                return Array.from(map.values()).sort(
+                  (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
+                );
+              });
+              if (newlyAddedPending.length > 0 && adminSoundEnabledRef.current) {
+                playAdminNotificationChime();
+              }
+            },
+            () => {}
+          );
 
-        loadFabricSupplyOffersFromFirestore()
-          .then((remoteOffers) => {
-            if (active && remoteOffers.length > 0) {
-              setFabricOffers(remoteOffers);
-            }
-          })
-          .catch(() => {});
+          unsubNotifs = subscribeNotificationsForAdmin(
+            (remoteNotifs, newlyArrivedUnread) => {
+              if (!active) return;
+              setAdminNotifications(remoteNotifs);
+              if (newlyArrivedUnread.length > 0 && adminSoundEnabledRef.current) {
+                playAdminNotificationChime();
+              }
+            },
+            () => {}
+          );
+        } else {
+          unsubMyPartner = subscribeMyPartnerApplications(
+            firebaseUser.uid,
+            (profiles) => {
+              if (active && profiles[0]) {
+                setMyCommunityProfile(profiles[0]);
+              }
+            },
+            () => {}
+          );
+        }
 
-        unsubChat = subscribeSupplyChatMessages((remoteMsgs) => {
-          if (active && remoteMsgs.length > 0) {
-            setSupplyChatMessages(capChatMessagesTo50(remoteMsgs));
+        if (firebaseUser.emailVerified) {
+          const canAccessSupplyCollab =
+            isAdm || myCommunityProfile?.verificationStatus === 'verified';
+          if (canAccessSupplyCollab) {
+            loadLiveMeetingsFromFirestore(isAdm, firebaseUser.uid)
+              .then((remoteMeets) => {
+                if (active && remoteMeets.length > 0) {
+                  setLiveMeetings(remoteMeets);
+                }
+              })
+              .catch(() => {});
+
+            loadFabricSupplyOffersFromFirestore()
+              .then((remoteOffers) => {
+                if (active && remoteOffers.length > 0) {
+                  setFabricOffers(remoteOffers);
+                }
+              })
+              .catch(() => {});
           }
-        });
+        }
       })
       .catch(() => {});
 
     return () => {
       active = false;
       if (unsubChat) unsubChat();
+      if (unsubPartners) unsubPartners();
+      if (unsubNotifs) unsubNotifs();
+      if (unsubMyPartner) unsubMyPartner();
     };
   }, [authReady, firebaseUser, myCommunityProfile?.verificationStatus]);
 
@@ -1276,18 +1386,21 @@ export default function App() {
   }, [selectedGovernorateId]);
 
   const handleCommunityProfileSaved = (profile: CommunityUserProfile) => {
-    setMyCommunityProfile(profile);
+    const key = profile.memberId || profile.uid;
+    if (!isBootstrapFirebaseAdmin) {
+      setMyCommunityProfile(profile);
+    }
     setLocalCommunityUsers((prev) => {
-      const exists = prev.some((u) => u.uid === profile.uid);
+      const exists = prev.some((u) => (u.memberId || u.uid) === key);
       if (exists) {
-        return prev.map((u) => (u.uid === profile.uid ? profile : u));
+        return prev.map((u) => ((u.memberId || u.uid) === key ? profile : u));
       }
       return [profile, ...prev];
     });
     if (profile.verificationStatus === 'verified' && profile.role !== 'super_admin') {
       setCommunityPins((prev) => {
         const pin: PublicPartnerPin = {
-          id: profile.uid,
+          id: key,
           uid: profile.uid,
           displayName: profile.facilityName || profile.fullName,
           arabicDisplayName: profile.facilityName || profile.fullName,
@@ -1316,27 +1429,32 @@ export default function App() {
     overrideRole?: UserRole
   ) => {
     const resolvedRole = overrideRole ?? partner.role;
+    const key = partner.memberId || partner.uid;
     const updatedPartner: CommunityUserProfile = {
       ...partner,
       role: resolvedRole,
       verificationStatus: nextStatus,
+      verified: nextStatus === 'verified',
     };
 
     setLocalCommunityUsers((prev) => {
-      const exists = prev.some((u) => u.uid === partner.uid);
+      const exists = prev.some((u) => (u.memberId || u.uid) === key);
       if (exists) {
-        return prev.map((u) => (u.uid === partner.uid ? updatedPartner : u));
+        return prev.map((u) => ((u.memberId || u.uid) === key ? updatedPartner : u));
       }
       return [updatedPartner, ...prev];
     });
 
-    if (myCommunityProfile?.uid === partner.uid) {
+    if (
+      myCommunityProfile &&
+      (myCommunityProfile.memberId || myCommunityProfile.uid) === key
+    ) {
       setMyCommunityProfile(updatedPartner);
     }
 
     if (nextStatus === 'verified' && resolvedRole !== 'super_admin') {
       const newPin: PublicPartnerPin = {
-        id: partner.uid,
+        id: key,
         uid: partner.uid,
         displayName: partner.facilityName || partner.fullName,
         arabicDisplayName: partner.facilityName || partner.fullName,
@@ -1360,8 +1478,33 @@ export default function App() {
           : [newPin, ...prev];
       });
     } else {
-      setCommunityPins((prev) => prev.filter((p) => p.id !== partner.uid));
+      setCommunityPins((prev) => prev.filter((p) => p.id !== key && p.id !== partner.uid));
     }
+  };
+
+  const handleToggleAdminSound = () => {
+    setAdminSoundEnabled((prev) => {
+      const next = !prev;
+      saveAdminSoundEnabled(next);
+      if (next) {
+        playAdminNotificationChime();
+      }
+      return next;
+    });
+  };
+
+  const handleMarkNotificationRead = async (notifId: string) => {
+    setAdminNotifications((prev) =>
+      prev.map((n) => (n.id === notifId ? { ...n, read: true } : n))
+    );
+    await markNotificationReadInFirestore(notifId).catch(() => false);
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    const unreadIds = adminNotifications.filter((n) => !n.read).map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    setAdminNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    await markAllNotificationsReadInFirestore(unreadIds).catch(() => false);
   };
 
   const handleUpdateShippingRate = async (updatedRate: GovernorateShippingRate) => {
@@ -1496,23 +1639,24 @@ export default function App() {
     senderName: string,
     senderRole: string
   ): Promise<boolean> => {
+    if (!firebaseUser) {
+      return false;
+    }
     const newMsg: SupplyChatMessage = {
       id: `msg-${Date.now().toString(36)}`,
       channelId: 'supply-general',
-      senderUid: firebaseUser?.uid ?? myCommunityProfile?.uid ?? 'local-user',
+      senderUid: firebaseUser.uid,
       senderName,
       senderRole,
       messageText: messageText.trim().slice(0, 500),
       createdAtMs: Date.now(),
     };
     setSupplyChatMessages((prev) => capChatMessagesTo50([...prev, newMsg]));
-    if (firebaseUser?.emailVerified) {
-      await sendSupplyChatMessageToFirestore({
-        senderName,
-        senderRole,
-        messageText,
-      }).catch(() => {});
-    }
+    await sendMessageToFirestore({
+      senderName,
+      senderRole,
+      messageText,
+    });
     return true;
   };
 
@@ -1541,6 +1685,9 @@ export default function App() {
       if (coatsDropdownRef.current && !coatsDropdownRef.current.contains(target)) {
         setCoatsDropdownOpen(false);
       }
+      if (bellDropdownRef.current && !bellDropdownRef.current.contains(target)) {
+        setBellMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
@@ -1554,7 +1701,9 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
-        if (communityPortalOpen) {
+        if (bellMenuOpen) {
+          setBellMenuOpen(false);
+        } else if (communityPortalOpen) {
           setCommunityPortalOpen(false);
         } else if (addModelOpen) {
           setAddModelOpen(false);
@@ -1583,6 +1732,7 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [
     addModelOpen,
+    bellMenuOpen,
     coatsDropdownOpen,
     communityPortalOpen,
     denimDropdownOpen,
@@ -2806,6 +2956,12 @@ export default function App() {
     [localCommunityUsers]
   );
 
+  const unreadBellCount = useMemo(() => {
+    const unreadNotifs = adminNotifications.filter((n) => !n.read).length;
+    if (adminNotifications.length > 0) return unreadNotifs;
+    return isBootstrapFirebaseAdmin || adminMode ? pendingPartnersCount : 0;
+  }, [adminNotifications, isBootstrapFirebaseAdmin, adminMode, pendingPartnersCount]);
+
   const bentoPlatformStats = useMemo(() => {
     const verifiedPins = communityPins.filter((p) => p.isVerified);
     const verifiedWorkshopsCount = verifiedPins.filter(
@@ -3511,6 +3667,215 @@ export default function App() {
                 English
               </span>
             </button>
+
+            <div className="header-bell-wrap" ref={bellDropdownRef}>
+              <button
+                type="button"
+                className={`header-bell-btn${bellMenuOpen ? ' is-open' : ''}${
+                  unreadBellCount > 0 ? ' has-alerts' : ''
+                }`}
+                aria-expanded={bellMenuOpen}
+                aria-haspopup="menu"
+                aria-label={
+                  isAr
+                    ? `جرس الإشعارات الفورية، ${unreadBellCount} تنبيهات غير مقروءة`
+                    : `Live Notifications, ${unreadBellCount} unread alerts`
+                }
+                title={isAr ? 'إشعارات الشركاء والماسنجر الفورية' : 'Partner & Messenger Alerts'}
+                onClick={() => setBellMenuOpen((prev) => !prev)}
+              >
+                <svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M15 17H5.5a1.5 1.5 0 0 1-1.2-2.4l1.2-1.6V10a6.5 6.5 0 1 1 13 0v3l1.2 1.6A1.5 1.5 0 0 1 18.5 17H15Z"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M9.5 17a2.5 2.5 0 0 0 5 0"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                {unreadBellCount > 0 && (
+                  <span className="header-bell-badge tabular-nums">
+                    {unreadBellCount > 99 ? '99+' : unreadBellCount}
+                  </span>
+                )}
+              </button>
+
+              {bellMenuOpen && (
+                <div
+                  className="header-bell-popover"
+                  role="menu"
+                  dir={isAr ? 'rtl' : 'ltr'}
+                >
+                  <div className="header-bell-head">
+                    <div>
+                      <strong>
+                        {isAr ? 'إشعارات لافندر الفورية 🔔' : 'Live Notifications 🔔'}
+                      </strong>
+                      <span>
+                        {isAr
+                          ? 'مزامنة لحظية من Firebase Firestore'
+                          : 'Real-time Firebase Firestore feed'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`header-bell-sound-pill${adminSoundEnabled ? ' is-on' : ''}`}
+                      onClick={handleToggleAdminSound}
+                      aria-pressed={adminSoundEnabled}
+                    >
+                      {adminSoundEnabled
+                        ? isAr
+                          ? '🔊 الصوت'
+                          : '🔊 Sound'
+                        : isAr
+                          ? '🔇 مكتوم'
+                          : '🔇 Muted'}
+                    </button>
+                  </div>
+
+                  {isBootstrapFirebaseAdmin || adminMode ? (
+                    <>
+                      {adminNotifications.some((n) => !n.read) && (
+                        <div className="header-bell-toolbar">
+                          <button
+                            type="button"
+                            className="header-bell-markall"
+                            onClick={() => {
+                              void handleMarkAllNotificationsRead();
+                            }}
+                          >
+                            {isAr ? 'تحديد الكل كمقروء ✓' : 'Mark all as read ✓'}
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="header-bell-list">
+                        {adminNotifications.length > 0 ? (
+                          adminNotifications.slice(0, 12).map((notif) => (
+                            <button
+                              key={notif.id}
+                              type="button"
+                              role="menuitem"
+                              className={`header-bell-item${notif.read ? ' is-read' : ' is-unread'}`}
+                              onClick={() => {
+                                if (!notif.read) {
+                                  void handleMarkNotificationRead(notif.id);
+                                }
+                                setBellMenuOpen(false);
+                                setCommunityPortalTab('workspace');
+                                setCommunityPortalOpen(true);
+                              }}
+                            >
+                              <div className="header-bell-item-top">
+                                <span className="header-bell-item-tag">
+                                  {notif.type === 'new_partner'
+                                    ? isAr
+                                      ? 'طلب شريك'
+                                      : 'Partner'
+                                    : notif.type === 'new_message'
+                                      ? isAr
+                                        ? 'رسالة جديدة'
+                                        : 'Message'
+                                      : isAr
+                                        ? 'إشعار'
+                                        : 'Alert'}
+                                </span>
+                                <span className="header-bell-item-time tabular-nums">
+                                  {new Date(notif.createdAtMs || Date.now()).toLocaleTimeString(
+                                    isAr ? 'ar-SY' : 'en-US',
+                                    { hour: '2-digit', minute: '2-digit' }
+                                  )}
+                                </span>
+                              </div>
+                              <strong>{notif.title}</strong>
+                              <p>{notif.body}</p>
+                            </button>
+                          ))
+                        ) : pendingPartnersCount > 0 ? (
+                          localCommunityUsers
+                            .filter((u) => u.verificationStatus === 'pending')
+                            .slice(0, 8)
+                            .map((partner) => (
+                              <button
+                                key={partner.memberId || partner.uid}
+                                type="button"
+                                role="menuitem"
+                                className="header-bell-item is-unread"
+                                onClick={() => {
+                                  setBellMenuOpen(false);
+                                  setCommunityPortalTab('workspace');
+                                  setCommunityPortalOpen(true);
+                                }}
+                              >
+                                <div className="header-bell-item-top">
+                                  <span className="header-bell-item-tag">
+                                    {isAr ? 'قيد الانتظار' : 'Pending'}
+                                  </span>
+                                  <span className="header-bell-item-time">
+                                    {isAr
+                                      ? ROLE_METADATA[partner.role].shortAr
+                                      : ROLE_METADATA[partner.role].shortEn}
+                                  </span>
+                                </div>
+                                <strong>{partner.facilityName || partner.fullName}</strong>
+                                <p>
+                                  {getGovernorateLabel(partner.governorate, lang)} ·{' '}
+                                  {partner.specialty}
+                                </p>
+                              </button>
+                            ))
+                        ) : (
+                          <div className="header-bell-empty">
+                            {isAr
+                              ? 'لا توجد إشعارات جديدة — الجرس يستمع مباشرة لتنبيهات الشركاء والماسنجر ✓'
+                              : 'No new alerts — live Firestore listener active ✓'}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="header-bell-empty">
+                      {isAr
+                        ? 'إشعارات الطلبات الفورية وجرس الماسنجر تتحدث مباشرة لحساب الإدارة العليا (Super Admin) أو عند الانضمام كشريك.'
+                        : 'Live partner & messenger bell alerts sync directly for Super Admin and registered partners.'}
+                    </div>
+                  )}
+
+                  <div className="header-bell-foot">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        setBellMenuOpen(false);
+                        setCommunityPortalTab(
+                          isBootstrapFirebaseAdmin || adminMode ? 'workspace' : 'join'
+                        );
+                        setCommunityPortalOpen(true);
+                      }}
+                    >
+                      {isBootstrapFirebaseAdmin || adminMode
+                        ? isAr
+                          ? 'فتح لوحة التوثيق والماسنجر'
+                          : 'Open RBAC & Messenger'
+                        : isAr
+                          ? 'بوابة الشركاء والماسنجر'
+                          : 'Partner & Messenger Portal'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -6798,6 +7163,8 @@ export default function App() {
         shippingRates={shippingRates}
         myProfile={myCommunityProfile}
         localUsers={localCommunityUsers}
+        adminSoundEnabled={adminSoundEnabled}
+        onToggleAdminSound={handleToggleAdminSound}
         onClose={() => setCommunityPortalOpen(false)}
         onProfileSaved={handleCommunityProfileSaved}
         onAdminApproveOrReject={handleAdminApproveOrReject}
