@@ -351,6 +351,8 @@ export default function App() {
   // RBAC Community Portal, Real-Time Notifications Bell, Verified Map Directory & Shipping Rates
   const [communityPortalOpen, setCommunityPortalOpen] = useState<boolean>(false);
   const [communityPortalTab, setCommunityPortalTab] = useState<PortalModalTab>('join');
+  const [communityFocusMessenger, setCommunityFocusMessenger] = useState<number>(0);
+  const adminQuickBarRef = useRef<HTMLElement | null>(null);
   const [myCommunityProfile, setMyCommunityProfile] =
     useState<CommunityUserProfile | null>(null);
   const [adminNotifications, setAdminNotifications] = useState<AdminNotification[]>([]);
@@ -1664,7 +1666,11 @@ export default function App() {
     if (!adminMode) {
       setPendingDeleteId(null);
       setQuickPriceId(null);
+      return;
     }
+    requestAnimationFrame(() => {
+      adminQuickBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   }, [adminMode]);
 
   useEffect(() => {
@@ -3576,6 +3582,35 @@ export default function App() {
             </button>
             <button
               type="button"
+              className="client-care-nav-btn"
+              onClick={() => {
+                setBellMenuOpen(false);
+                setCommunityPortalTab('workspace');
+                setCommunityFocusMessenger((n) => n + 1);
+                setCommunityPortalOpen(true);
+              }}
+              aria-label={isAr ? 'خدمة العملاء والماسنجر الداخلي' : 'Client Care & Internal Messenger'}
+              title={isAr ? 'فتح الماسنجر الداخلي وخدمة العملاء' : 'Open Client Care Messenger'}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>{isAr ? 'خدمة العملاء' : 'Client Care'}</span>
+            </button>
+            <button
+              type="button"
               className="theme-toggle-btn"
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               aria-label={
@@ -3774,6 +3809,9 @@ export default function App() {
                                 }
                                 setBellMenuOpen(false);
                                 setCommunityPortalTab('workspace');
+                                if (notif.type === 'new_message') {
+                                  setCommunityFocusMessenger((n) => n + 1);
+                                }
                                 setCommunityPortalOpen(true);
                               }}
                             >
@@ -4211,6 +4249,19 @@ export default function App() {
             }}
           >
             {isAr ? 'شارك معنا / انضم للمجتمع' : 'Join Our Community'}
+          </button>
+          <button
+            type="button"
+            className="nav-link"
+            style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
+            onClick={() => {
+              setMobileNavOpen(false);
+              setCommunityPortalTab('workspace');
+              setCommunityFocusMessenger((n) => n + 1);
+              setCommunityPortalOpen(true);
+            }}
+          >
+            {isAr ? 'خدمة العملاء (الماسنجر الداخلي)' : 'Client Care (Messenger)'}
           </button>
           <a
             href="#boutique-story"
@@ -6467,6 +6518,7 @@ export default function App() {
 
       {adminMode && (
         <aside
+          ref={adminQuickBarRef}
           className="admin-quick-bar"
           role="region"
           aria-label={isAr ? 'لوحة الإدارة السريعة' : 'Quick Admin Panel'}
@@ -7158,6 +7210,7 @@ export default function App() {
       <CommunityAuthPortalModal
         open={communityPortalOpen}
         initialTab={communityPortalTab}
+        focusMessengerSignal={communityFocusMessenger}
         quickAdminActive={adminMode}
         lang={lang}
         shippingRates={shippingRates}

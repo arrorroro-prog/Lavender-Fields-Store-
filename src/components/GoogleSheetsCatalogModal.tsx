@@ -1467,8 +1467,8 @@ export function GoogleSheetsCatalogModal({
             </h3>
             <p className="sheets-section-desc">
               {isAr
-                ? 'احفظي المنتجات المحمّلة من Google Sheets داخل قاعدة بيانات Firebase لتبقى متاحة وسريعة لجميع الزوار، مع حفظ قائمة المفضلة والطلبات تلقائياً.'
-                : 'Persist the active Google Sheets catalog to Firebase Firestore so storefront products stay synced across sessions alongside saved wishlists and orders.'}
+                ? 'احفظي المنتجات المحمّلة من Google Sheets داخل قاعدة بيانات Firebase لتبقى متاحة وسريعة لجميع الزبائن، مع حفظ قائمة المفضلة والطلبات تلقائياً.'
+                : 'Persist the active Google Sheets catalog to Firebase Firestore so storefront products stay synced for all customers alongside saved wishlists and orders.'}
             </p>
             <div className="sheets-actions-wrap">
               <button

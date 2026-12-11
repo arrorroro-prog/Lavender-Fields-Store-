@@ -433,8 +433,8 @@ export const CapsuleChallengeSection: React.FC<CapsuleChallengeSectionProps> = (
                   </h3>
                   <p>
                     {isAr
-                      ? 'الترتيب المباشر حسب تصويت زوار ومتابعي دار لافندر'
-                      : 'Live ranking powered by community & shopper votes'}
+                      ? 'الترتيب المباشر حسب تصويت زبائن ومتابعي دار لافندر'
+                      : 'Live ranking powered by community & customer votes'}
                   </p>
                 </div>
               </div>

@@ -712,8 +712,8 @@ export function DataScienceBiPanel({
                 role="img"
                 aria-label={
                   isAr
-                    ? 'رسم بياني قمعي لزوار المتجر والسلات النشطة والقطع المباعة'
-                    : 'Conversion funnel comparing visitors, active carts, and sold units'
+                    ? 'رسم بياني قمعي لزبائن المتجر والسلات النشطة والقطع المباعة'
+                    : 'Conversion funnel comparing customers, active carts, and sold units'
                 }
               >
                 {/* Stage 1: Store Visitors (Col O) */}
@@ -736,7 +736,7 @@ export function DataScienceBiPanel({
                     fontWeight="600"
                     fill="#FAF9F6"
                   >
-                    {isAr ? 'زوار المتجر (عمود O)' : 'Store Visitors (Col O)'}
+                    {isAr ? 'زبائن المتجر (عمود O)' : 'Store Customers (Col O)'}
                   </text>
                   <text
                     x="170"
@@ -848,8 +848,8 @@ export function DataScienceBiPanel({
             <div className="global-funnel-foot tabular-nums">
               <span>
                 {isAr
-                  ? `الطلبات P (${globalKpis.ordersCount.toLocaleString('en-US')}) ÷ الزوار O (${globalKpis.storeVisitors.toLocaleString('en-US')}) = ${globalKpis.overallConversionPct}%`
-                  : `Orders P (${globalKpis.ordersCount.toLocaleString('en-US')}) ÷ Visitors O (${globalKpis.storeVisitors.toLocaleString('en-US')}) = ${globalKpis.overallConversionPct}%`}
+                  ? `الطلبات P (${globalKpis.ordersCount.toLocaleString('en-US')}) ÷ الزبائن O (${globalKpis.storeVisitors.toLocaleString('en-US')}) = ${globalKpis.overallConversionPct}%`
+                  : `Orders P (${globalKpis.ordersCount.toLocaleString('en-US')}) ÷ Customers O (${globalKpis.storeVisitors.toLocaleString('en-US')}) = ${globalKpis.overallConversionPct}%`}
               </span>
             </div>
           </div>

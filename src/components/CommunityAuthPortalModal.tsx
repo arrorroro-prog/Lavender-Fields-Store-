@@ -62,6 +62,7 @@ export type PortalModalTab = 'join' | 'workspace';
 interface CommunityAuthPortalModalProps {
   open: boolean;
   initialTab?: PortalModalTab;
+  focusMessengerSignal?: number;
   quickAdminActive?: boolean;
   lang: Language;
   shippingRates: GovernorateShippingRate[];
@@ -91,6 +92,7 @@ interface CommunityAuthPortalModalProps {
 export function CommunityAuthPortalModal({
   open,
   initialTab = 'join',
+  focusMessengerSignal = 0,
   quickAdminActive = false,
   lang,
   shippingRates,
@@ -207,9 +209,11 @@ export function CommunityAuthPortalModal({
   const [offerPriceUsd, setOfferPriceUsd] = useState<string>('8.5');
   const [offerNotes, setOfferNotes] = useState<string>('');
 
-  // Lightweight 50-msg Chat Input
+  // Lightweight 50-msg Chat Input & Modal Scroll Refs
   const [chatInput, setChatInput] = useState<string>('');
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const modalDialogRef = useRef<HTMLDivElement | null>(null);
+  const chatCardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const unsub = subscribeFirebaseAuth(({ user }) => {
@@ -524,6 +528,24 @@ export function CommunityAuthPortalModal({
       playAdminNotificationChime();
     }
   }, [open, activeTab, effectiveRole, pendingRequestsCount, adminSoundEnabled]);
+
+  // Ensure modal dialog & Client Care messenger are smoothly centered/scrolled into view
+  useEffect(() => {
+    if (!open) return;
+    const rafId = requestAnimationFrame(() => {
+      modalDialogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || focusMessengerSignal <= 0) return;
+    setActiveTab('workspace');
+    const timer = window.setTimeout(() => {
+      chatCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [open, focusMessengerSignal]);
 
   if (!open) return null;
 
@@ -1413,6 +1435,7 @@ export function CommunityAuthPortalModal({
       }}
     >
       <div
+        ref={modalDialogRef}
         className="sheets-modal is-rbac-portal"
         dir={isAr ? 'rtl' : 'ltr'}
       >
@@ -2598,32 +2621,127 @@ export function CommunityAuthPortalModal({
           {activeTab === 'workspace' && (
             <div className="rbac-workspace-root">
               {!effectiveRole ? (
-                <div className="rbac-empty-state">
-                  <h3>
-                    {isAr
-                      ? 'مرحباً بكِ في منظومة لافندر للشركاء'
-                      : 'Welcome to Lavender Partner Workspaces'}
-                  </h3>
-                  <p>
-                    {isAr
-                      ? 'قومي بتسجيل الدخول عبر Google أو تعبئة نموذج "شارك معنا" لتفعيل بوابتكِ المخصصة (مدير ورشة، تاجر أقمشة، مصمم، حرفي، أو شركة شحن).'
-                      : 'Sign in with Google or submit the Join Community form to unlock your dedicated role portal.'}
-                  </p>
-                  <div className="rbac-empty-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => setActiveTab('join')}
-                    >
-                      {isAr ? 'الانتقال لنموذج الانضمام' : 'Go to Registration'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-gold-outline"
-                      onClick={handleGoogleSignIn}
-                    >
-                      {isAr ? 'تسجيل الدخول بـ Google' : 'Sign in with Google'}
-                    </button>
+                <div className="rbac-panel-stack">
+                  <div className="rbac-empty-state">
+                    <h3>
+                      {isAr
+                        ? 'مرحباً بكِ في منظومة لافندر وخدمة العملاء'
+                        : 'Welcome to Lavender Partner Workspaces & Client Care'}
+                    </h3>
+                    <p>
+                      {isAr
+                        ? 'يمكنكِ استخدام الماسنجر الداخلي أدناه للتواصل المباشر مع الإدارة وخدمة العملاء، أو الانضمام عبر نموذج "شارك معنا" لتفعيل بوابتكِ كشريك.'
+                        : 'Use the internal messenger below to contact Client Care directly, or submit the Join Community form to unlock your dedicated partner workspace.'}
+                    </p>
+                    <div className="rbac-empty-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => setActiveTab('join')}
+                      >
+                        {isAr ? 'الانتقال لنموذج الانضمام' : 'Go to Registration'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-gold-outline"
+                        onClick={handleGoogleSignIn}
+                      >
+                        {isAr ? 'تسجيل الدخول بـ Google' : 'Sign in with Google'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Client Care / Internal Messenger accessible directly */}
+                  <div ref={chatCardRef} className="rbac-panel-card lightweight-chat-card">
+                    <div className="rbac-panel-head">
+                      <div>
+                        <h3>
+                          {isAr
+                            ? 'خدمة العملاء والماسنجر الداخلي'
+                            : 'Client Care & Internal Messenger'}
+                        </h3>
+                        <p>
+                          {isAr
+                            ? 'قناة محادثة سريعة ومباشرة مع الإدارة العليا وفريق لافندر — تحفظ آخر 50 رسالة تلقائياً.'
+                            : 'Fast direct thread with Lavender Admin & Client Care — auto-capped at the latest 50 messages.'}
+                        </p>
+                      </div>
+                      <span className="chat-cap-counter tabular-nums">
+                        {chatMessages.length} / {SUPPLY_CHAT_MAX_MESSAGES}
+                      </span>
+                    </div>
+
+                    <div className="lightweight-chat-feed" ref={chatScrollRef}>
+                      {chatMessages.length === 0 ? (
+                        <p className="section-sub">
+                          {isAr ? 'ابدأ المحادثة مع خدمة العملاء الآن...' : 'Start your Client Care conversation...'}
+                        </p>
+                      ) : (
+                        chatMessages.map((msg) => {
+                          const isSelf = Boolean(fbUser?.uid && msg.senderUid === fbUser.uid);
+                          const roleMeta =
+                            ROLE_METADATA[msg.senderRole as UserRole] ??
+                            ROLE_METADATA.workshop_manager;
+                          return (
+                            <div
+                              key={msg.id}
+                              className={`chat-bubble-row${isSelf ? ' is-self' : ''}`}
+                            >
+                              <div className="chat-bubble-meta">
+                                <strong>{msg.senderName}</strong>
+                                <span>{isAr ? roleMeta.shortAr : roleMeta.shortEn}</span>
+                                <span className="tabular-nums">
+                                  {new Date(msg.createdAtMs || Date.now()).toLocaleTimeString(
+                                    isAr ? 'ar-SY' : 'en-US',
+                                    { hour: '2-digit', minute: '2-digit' }
+                                  )}
+                                </span>
+                              </div>
+                              <div className="chat-bubble-text">{msg.messageText}</div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {!fbUser && (
+                      <div className="chat-auth-banner">
+                        <span>
+                          {isAr
+                            ? 'للمشاركة في الماسنجر الفوري وحفظ الرسائل في Firestore، يلزم تسجيل الدخول بحساب Google أو البريد.'
+                            : 'Sign in with Google or Email to send real-time messages to Firestore.'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-gold-outline"
+                          onClick={() => setActiveTab('join')}
+                        >
+                          {isAr ? 'تسجيل الدخول الآن' : 'Sign In Now'}
+                        </button>
+                      </div>
+                    )}
+
+                    <form className="lightweight-chat-composer" onSubmit={handleSendChat}>
+                      <input
+                        type="text"
+                        maxLength={500}
+                        value={chatInput}
+                        disabled={!fbUser}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder={
+                          !fbUser
+                            ? isAr
+                              ? 'سجّل الدخول أولاً لإرسال رسالة فورية...'
+                              : 'Sign in first to send a live message...'
+                            : isAr
+                              ? 'اكتب رسالة لخدمة العملاء أو الإدارة (بحد أقصى 500 حرف)...'
+                              : 'Write a message to Client Care or Admin (max 500 chars)...'
+                        }
+                      />
+                      <button type="submit" className="btn btn-primary" disabled={!fbUser}>
+                        {isAr ? 'إرسال' : 'Send'}
+                      </button>
+                    </form>
                   </div>
                 </div>
               ) : (
@@ -3659,14 +3777,14 @@ export function CommunityAuthPortalModal({
                       </div>
                     )}
 
-                    {/* LIGHTWEIGHT 50-MESSAGE CAPPED CHAT (ADMIN & WORKSHOPS / ARTISANS / PARTNERS) */}
-                    <div className="rbac-panel-card lightweight-chat-card">
+                    {/* LIGHTWEIGHT 50-MESSAGE CAPPED CHAT (ADMIN & WORKSHOPS / ARTISANS / CLIENT CARE) */}
+                    <div ref={chatCardRef} className="rbac-panel-card lightweight-chat-card">
                       <div className="rbac-panel-head">
                         <div>
                           <h3>
                             {isAr
-                              ? 'الشات الخفيف لتنسيق الإنتاج والورشة'
-                              : 'Lightweight Production & Supply Chat'}
+                              ? 'خدمة العملاء والماسنجر الداخلي'
+                              : 'Client Care & Internal Messenger'}
                           </h3>
                           <p>
                             {isAr
