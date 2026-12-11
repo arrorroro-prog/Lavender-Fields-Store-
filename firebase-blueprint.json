@@ -1208,7 +1208,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "type": { "type": "string", "enum": ["new_partner", "new_message", "partner_verified", "system"] },
+        "type": { "type": "string", "enum": ["new_partner", "new_message", "partner_verified", "client_care", "system"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "body": { "type": "string", "minLength": 1, "maxLength": 400 },
         "relatedId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -1245,6 +1245,34 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "channelId", "senderUid", "senderName", "senderRole", "messageText", "createdAt"]
+    },
+    "ClientCareMessage": {
+      "title": "ClientCareMessage",
+      "description": "Standalone Client Care inquiry thread requiring customer Full Name and mandatory WhatsApp phone before opening the chat.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "customerPhone": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "customerTag": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "senderType": { "type": "string", "enum": ["customer", "admin"] },
+        "messageText": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "replied", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "threadId",
+        "customerUid",
+        "customerName",
+        "customerPhone",
+        "senderType",
+        "messageText",
+        "status",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1275,6 +1303,10 @@
     "/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
       "description": "Real-time internal messenger messages between administration and supply-chain partners."
+    },
+    "/client_care_messages/{msgId}": {
+      "schema": { "$ref": "#/entities/ClientCareMessage" },
+      "description": "Standalone boutique customer Client Care conversations storing customer name, mandatory WhatsApp number, and messages."
     },
     "/users/{userId}/staff/{memberId}": {
       "schema": { "$ref": "#/entities/TeamStaffMember" },

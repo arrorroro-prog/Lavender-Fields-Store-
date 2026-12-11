@@ -10,6 +10,7 @@ export const LF_WORKSHOP_RATINGS_KEY = 'lf_workshop_ratings_v1';
 export const LF_MEETINGS_KEY = 'lf_live_meetings_v1';
 export const LF_FABRIC_OFFERS_KEY = 'lf_fabric_supply_offers_v1';
 export const LF_SUPPLY_CHAT_KEY = 'lf_supply_chat_messages_v1';
+export const LF_CLIENT_CARE_SESSION_KEY = 'lf_client_care_session_v1';
 export const SUPPLY_CHAT_MAX_MESSAGES = 50;
 
 export interface ChallengeSubmission {
@@ -81,10 +82,33 @@ export interface SupplyChatMessage {
   createdAtMs: number;
 }
 
+export type ClientCareStatus = 'open' | 'replied' | 'resolved';
+export type ClientCareSenderType = 'customer' | 'admin';
+
+export interface ClientCareIdentity {
+  fullName: string;
+  whatsappPhone: string;
+  threadId: string;
+}
+
+export interface ClientCareMessage {
+  id: string;
+  threadId: string;
+  customerUid: string;
+  customerName: string;
+  customerPhone: string;
+  customerTag?: string;
+  senderType: ClientCareSenderType;
+  messageText: string;
+  status: ClientCareStatus;
+  createdAtMs: number;
+}
+
 export type NotificationType =
   | 'new_partner'
   | 'new_message'
   | 'partner_verified'
+  | 'client_care'
   | 'system';
 
 export interface AdminNotification {

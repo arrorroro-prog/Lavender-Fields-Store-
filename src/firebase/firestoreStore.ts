@@ -20,6 +20,9 @@ import {
   AdminNotification,
   capChatMessagesTo50,
   ChallengeSubmission,
+  ClientCareMessage,
+  ClientCareSenderType,
+  ClientCareStatus,
   computeWorkshopSpeedScore,
   FabricOfferStatus,
   FabricSupplyOffer,
@@ -2732,7 +2735,8 @@ export function subscribeNotificationsForAdmin(
         const validType: NotificationType =
           typeRaw === 'new_partner' ||
           typeRaw === 'new_message' ||
-          typeRaw === 'partner_verified'
+          typeRaw === 'partner_verified' ||
+          typeRaw === 'client_care'
             ? typeRaw
             : 'system';
         return {
@@ -2936,4 +2940,248 @@ export async function sendMessageToFirestore(input: {
 }
 
 export const sendSupplyChatMessageToFirestore = sendMessageToFirestore;
+
+function mapDocToClientCareMessage(
+  docId: string,
+  data: Record<string, unknown>
+): ClientCareMessage {
+  const ts = data.createdAt as Timestamp | undefined;
+  const senderRaw = data.senderType;
+  const statusRaw = data.status;
+  const senderType: ClientCareSenderType =
+    senderRaw === 'admin' ? 'admin' : 'customer';
+  const status: ClientCareStatus =
+    statusRaw === 'replied' || statusRaw === 'resolved' ? statusRaw : 'open';
+  return {
+    id: typeof data.id === 'string' ? data.id : docId,
+    threadId: typeof data.threadId === 'string' ? data.threadId : docId,
+    customerUid: typeof data.customerUid === 'string' ? data.customerUid : docId,
+    customerName:
+      typeof data.customerName === 'string' ? data.customerName : 'Customer',
+    customerPhone:
+      typeof data.customerPhone === 'string' ? data.customerPhone : '',
+    customerTag:
+      typeof data.customerTag === 'string' ? data.customerTag : '[زبون]',
+    senderType,
+    messageText:
+      typeof data.messageText === 'string' ? data.messageText : '',
+    status,
+    createdAtMs: ts?.toMillis ? ts.toMillis() : Date.now(),
+  };
+}
+
+export async function sendClientCareMessageToFirestore(input: {
+  threadId: string;
+  customerName: string;
+  customerPhone: string;
+  messageText: string;
+  customerTag?: string;
+}): Promise<ClientCareMessage> {
+  const cleanName = input.customerName.trim().slice(0, 160);
+  const cleanPhone = input.customerPhone.trim().slice(0, 40);
+  const cleanMsg = input.messageText.trim().slice(0, 500);
+  const cleanTag = clampStr(input.customerTag, '[زبون]', 32);
+  if (cleanName.length < 2) {
+    throw new Error('Customer full name is required (min 2 chars).');
+  }
+  if (cleanPhone.length < 6) {
+    throw new Error('Customer WhatsApp phone is required.');
+  }
+  if (!cleanMsg) {
+    throw new Error('Message cannot be empty.');
+  }
+
+  const user = auth.currentUser;
+  const rand = Math.random().toString(36).slice(2, 7);
+  const msgId = sanitizeDocId(`cc-${Date.now().toString(36)}-${rand}`, 'cc');
+  const rawThread = sanitizeDocId(input.threadId || `thr-${Date.now().toString(36)}`, 'thr').slice(0, 64);
+  const threadIdSafe = rawThread.length >= 4 ? rawThread : `thr-${rawThread}`;
+  const customerUid =
+    user?.uid && VALID_ID_RE.test(user.uid) ? user.uid : msgId;
+  const notifId = sanitizeDocId(`notif-${Date.now().toString(36)}-${rand}`, 'notif');
+
+  const msgRef = doc(db, 'client_care_messages', msgId);
+  const notifRef = doc(db, 'notifications', notifId);
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(msgRef, {
+      id: msgId,
+      threadId: threadIdSafe,
+      customerUid,
+      customerName: cleanName,
+      customerPhone: cleanPhone,
+      customerTag: cleanTag,
+      senderType: 'customer' as ClientCareSenderType,
+      messageText: cleanMsg,
+      status: 'open' as ClientCareStatus,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(notifRef, {
+      id: notifId,
+      type: 'client_care' as NotificationType,
+      title: clampStr(`${cleanTag} خدمة العملاء · ${cleanName}`, `${cleanTag} Client Care`, 160),
+      body: clampStr(`${cleanPhone} — ${cleanMsg}`, cleanMsg, 400),
+      relatedId: msgId,
+      senderName: cleanName,
+      senderUid: customerUid,
+      targetRole: 'super_admin',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return {
+      id: msgId,
+      threadId: threadIdSafe,
+      customerUid,
+      customerName: cleanName,
+      customerPhone: cleanPhone,
+      customerTag: cleanTag,
+      senderType: 'customer',
+      messageText: cleanMsg,
+      status: 'open',
+      createdAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `client_care_messages/${msgId}`);
+  }
+}
+
+export function subscribeClientCareMessagesForAdmin(
+  onUpdate: (
+    messages: ClientCareMessage[],
+    newlyArrivedCustomerMsgs: ClientCareMessage[]
+  ) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'client_care_messages';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(120));
+  let isInitialSnapshot = true;
+  const seenIds = new Set<string>();
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapDocToClientCareMessage(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+      const newlyArrivedCustomerMsgs: ClientCareMessage[] = [];
+      items.forEach((m) => {
+        if (!isInitialSnapshot && !seenIds.has(m.id) && m.senderType === 'customer') {
+          newlyArrivedCustomerMsgs.push(m);
+        }
+        seenIds.add(m.id);
+      });
+      isInitialSnapshot = false;
+      onUpdate(items, newlyArrivedCustomerMsgs);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export function subscribeMyClientCareMessages(
+  uid: string,
+  onUpdate: (messages: ClientCareMessage[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!VALID_ID_RE.test(uid)) {
+    return () => {};
+  }
+  const path = 'client_care_messages';
+  const q = query(
+    collection(db, path),
+    where('customerUid', '==', uid),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapDocToClientCareMessage(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.createdAtMs - b.createdAtMs);
+      onUpdate(items);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function replyClientCareFromAdminInFirestore(input: {
+  threadId: string;
+  customerUid: string;
+  customerName: string;
+  customerPhone: string;
+  messageText: string;
+}): Promise<ClientCareMessage | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const cleanMsg = input.messageText.trim().slice(0, 500);
+  if (!cleanMsg) return null;
+
+  const rand = Math.random().toString(36).slice(2, 7);
+  const msgId = sanitizeDocId(`cc-adm-${Date.now().toString(36)}-${rand}`, 'cc-adm');
+  const threadIdSafe = sanitizeDocId(input.threadId, 'thr').slice(0, 64);
+  const customerUidSafe = sanitizeDocId(input.customerUid, msgId);
+  const customerNameSafe = clampStr(input.customerName, 'Customer', 160);
+  const customerPhoneSafe = clampStr(input.customerPhone, '000000', 40);
+
+  try {
+    await setDoc(doc(db, 'client_care_messages', msgId), {
+      id: msgId,
+      threadId: threadIdSafe.length >= 4 ? threadIdSafe : `thr-${threadIdSafe}`,
+      customerUid: customerUidSafe,
+      customerName: customerNameSafe,
+      customerPhone: customerPhoneSafe,
+      customerTag: '[زبون]',
+      senderType: 'admin' as ClientCareSenderType,
+      messageText: cleanMsg,
+      status: 'replied' as ClientCareStatus,
+      createdAt: serverTimestamp(),
+    });
+    return {
+      id: msgId,
+      threadId: threadIdSafe.length >= 4 ? threadIdSafe : `thr-${threadIdSafe}`,
+      customerUid: customerUidSafe,
+      customerName: customerNameSafe,
+      customerPhone: customerPhoneSafe,
+      customerTag: '[زبون]',
+      senderType: 'admin',
+      messageText: cleanMsg,
+      status: 'replied',
+      createdAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `client_care_messages/${msgId}`);
+  }
+}
+
+export async function updateClientCareStatusInFirestore(
+  msgId: string,
+  status: ClientCareStatus
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const safeId = sanitizeDocId(msgId, 'cc');
+  try {
+    await updateDoc(doc(db, 'client_care_messages', safeId), { status });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `client_care_messages/${safeId}`);
+  }
+}
 

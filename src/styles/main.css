@@ -9955,3 +9955,548 @@ html.dark .deck-bottom-nav {
   }
 }
 
+/* ==========================================================================
+   STANDALONE WELCOME GATEWAY, CLIENT CARE MODAL & ADMIN CLIENT CARE INBOX
+   ========================================================================== */
+.sheets-modal.is-client-care {
+  max-width: 510px;
+  background: #F9F6F0;
+  border: 1px solid #B08D57;
+  box-shadow: 0 28px 64px rgba(58, 42, 24, 0.24);
+}
+
+.sheets-modal.is-client-care.is-gateway-wide {
+  max-width: 720px;
+}
+
+.client-care-header {
+  padding: 20px 24px 16px;
+  background: linear-gradient(135deg, #F9F6F0 0%, #F2EBDD 100%);
+  border-bottom: 1px solid rgba(176, 141, 87, 0.35);
+}
+
+.client-care-header .eyebrow {
+  color: #A67C52;
+}
+
+.client-care-header .sheets-modal-title {
+  font-size: 24px;
+  color: #2B2118;
+}
+
+.client-care-header .sheets-modal-sub {
+  color: #63513F;
+}
+
+.client-care-body {
+  padding: 20px 24px 24px;
+  gap: 16px;
+  background: #F9F6F0;
+}
+
+.client-care-gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border-radius: var(--radius-card);
+  border: 1px solid #B08D57;
+  background: #FFFDF9;
+}
+
+.client-care-gate-intro {
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid rgba(166, 124, 82, 0.38);
+  background: #F9F6F0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.client-care-gate-intro strong {
+  font-size: 14px;
+  color: #A67C52;
+}
+
+.client-care-gate-intro p {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #5C4B3B;
+}
+
+.client-care-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.client-care-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #2B2118;
+}
+
+.client-care-field input {
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid rgba(176, 141, 87, 0.52);
+  background: #FFFFFF;
+  color: #2B2118;
+  font-size: 14px;
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+}
+
+.client-care-field input:focus {
+  outline: none;
+  border-color: #A67C52;
+  box-shadow: 0 0 0 3px rgba(176, 141, 87, 0.22);
+}
+
+.client-care-field-hint.is-invalid {
+  font-size: 11.5px;
+  color: #b91c1c;
+}
+
+.client-care-gate-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.gateway-bronze-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: var(--radius-control);
+  border: 1px solid #A67C52;
+  background: linear-gradient(135deg, #B08D57 0%, #A67C52 100%);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    filter 160ms var(--ease-out);
+}
+
+.gateway-bronze-btn.is-full {
+  width: 100%;
+}
+
+.gateway-bronze-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(166, 124, 82, 0.28);
+  filter: brightness(1.04);
+}
+
+.gateway-bronze-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.welcome-gateway-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.welcome-gateway-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.welcome-gateway-card {
+  padding: 16px;
+  border-radius: var(--radius-card);
+  border: 1px solid #B08D57;
+  background: #FFFDF9;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  transition:
+    transform 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    border-color 160ms var(--ease-out);
+}
+
+.welcome-gateway-card:hover {
+  transform: translateY(-2px);
+  border-color: #A67C52;
+  box-shadow: 0 12px 26px rgba(166, 124, 82, 0.16);
+}
+
+.welcome-gateway-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.welcome-gateway-card-copy h3 {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  color: #2B2118;
+  line-height: 1.35;
+}
+
+html[dir="rtl"] .welcome-gateway-card-copy h3 {
+  font-family: var(--font-display-ar);
+}
+
+.welcome-gateway-card-copy p {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #5C4B3B;
+}
+
+.welcome-gateway-card .gateway-bronze-btn {
+  width: 100%;
+  min-height: 40px;
+  font-size: 12.5px;
+}
+
+.client-care-chat-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.client-care-identity-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid rgba(176, 141, 87, 0.55);
+  background: #FFFDF9;
+}
+
+.client-care-identity-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #6E5A47;
+}
+
+.client-care-identity-info strong {
+  font-size: 13px;
+  color: #2B2118;
+}
+
+.client-care-identity-info span {
+  font-size: 12px;
+  color: #A67C52;
+  font-weight: 600;
+}
+
+.client-care-role-tag,
+.admin-cc-tag {
+  font-size: 12px;
+  font-weight: 700;
+  color: #A67C52;
+}
+
+.client-care-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.client-care-edit-btn {
+  border: 1px solid rgba(176, 141, 87, 0.55);
+  background: #F9F6F0;
+  color: #5C4B3B;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.client-care-edit-btn:hover {
+  border-color: #A67C52;
+  color: #2B2118;
+}
+
+.client-care-feed {
+  min-height: 200px;
+  max-height: 270px;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid rgba(176, 141, 87, 0.42);
+  background: #FFFDF9;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-bubble-row.is-admin-reply {
+  align-self: flex-start;
+  border-color: rgba(176, 141, 87, 0.55);
+  background: #F9F6F0;
+}
+
+.chat-bubble-row.is-auto-assistant {
+  max-width: 96%;
+  border: 1px solid #B08D57;
+  background: linear-gradient(135deg, #F9F6F0 0%, #F4ECDD 100%);
+}
+
+.client-care-composer {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.client-care-composer input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid rgba(176, 141, 87, 0.52);
+  background: #FFFFFF;
+  color: #2B2118;
+  font-size: 13.5px;
+}
+
+.client-care-composer input:focus {
+  outline: none;
+  border-color: #A67C52;
+}
+
+.client-care-whatsapp-handoff {
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid rgba(15, 118, 110, 0.28);
+  background: rgba(15, 118, 110, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.client-care-whatsapp-handoff span {
+  font-size: 12px;
+  color: #5C4B3B;
+}
+
+.client-care-wa-btn,
+.client-care-wa-mini-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 150ms var(--ease-out);
+}
+
+.client-care-wa-btn:hover,
+.client-care-wa-mini-link:hover {
+  background: #0d5e57;
+}
+
+.client-care-wa-mini-link {
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+.admin-client-care-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.admin-client-care-thread {
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-client-care-thread-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.admin-client-care-thread-head > div:first-child {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-cc-phone {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--bronze-deep);
+}
+
+.admin-cc-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-cc-head-actions .btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+.admin-client-care-msgs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--card-solid);
+  border: 1px solid var(--border);
+}
+
+.admin-cc-msg-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+
+.admin-cc-msg-line.is-admin {
+  color: var(--bronze-deep);
+}
+
+.admin-cc-sender {
+  font-weight: 700;
+}
+
+.admin-cc-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-inline-start: auto;
+}
+
+html.dark .sheets-modal.is-client-care {
+  background: #1C1814;
+  border-color: #B08D57;
+}
+
+html.dark .client-care-header {
+  background: linear-gradient(135deg, #211C17 0%, #191511 100%);
+}
+
+html.dark .client-care-body {
+  background: #1C1814;
+}
+
+html.dark .client-care-header .sheets-modal-title,
+html.dark .client-care-field label,
+html.dark .welcome-gateway-card-copy h3,
+html.dark .client-care-identity-info strong {
+  color: #F9F6F0;
+}
+
+html.dark .client-care-header .sheets-modal-sub,
+html.dark .client-care-gate-intro p,
+html.dark .welcome-gateway-card-copy p,
+html.dark .client-care-whatsapp-handoff span {
+  color: #D5C8B8;
+}
+
+html.dark .client-care-gate-form,
+html.dark .welcome-gateway-card,
+html.dark .client-care-identity-bar,
+html.dark .client-care-feed {
+  background: #251F1A;
+  border-color: rgba(176, 141, 87, 0.55);
+}
+
+html.dark .client-care-gate-intro,
+html.dark .client-care-edit-btn,
+html.dark .chat-bubble-row.is-admin-reply,
+html.dark .chat-bubble-row.is-auto-assistant {
+  background: #1B1713;
+  color: #F9F6F0;
+}
+
+html.dark .client-care-field input,
+html.dark .client-care-composer input {
+  background: #14110E;
+  color: #F9F6F0;
+  border-color: rgba(176, 141, 87, 0.5);
+}
+
+html.dark .client-care-gate-intro strong,
+html.dark .client-care-identity-info span,
+html.dark .client-care-role-tag,
+html.dark .admin-cc-tag,
+html.dark .admin-cc-phone {
+  color: #D4B47C;
+}
+
+html.dark .client-care-field-hint.is-invalid {
+  color: #fca5a5;
+}
+
+@media (max-width: 680px) {
+  .welcome-gateway-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .client-care-header {
+    padding: 16px 16px 12px;
+  }
+
+  .client-care-body {
+    padding: 14px 16px 18px;
+  }
+
+  .client-care-whatsapp-handoff {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .client-care-wa-btn {
+    width: 100%;
+  }
+}
+
+
+

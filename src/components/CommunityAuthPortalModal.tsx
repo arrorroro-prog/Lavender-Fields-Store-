@@ -29,6 +29,8 @@ import {
   WORKSHOP_SPECIALTY_OPTIONS,
 } from '../data/communitySupplyChain';
 import {
+  ClientCareMessage,
+  ClientCareStatus,
   FabricOfferStatus,
   FabricSupplyOffer,
   isValidGoogleMeetUrl,
@@ -63,6 +65,15 @@ interface CommunityAuthPortalModalProps {
   open: boolean;
   initialTab?: PortalModalTab;
   focusMessengerSignal?: number;
+  focusClientCareSignal?: number;
+  gatewayPrefill?: {
+    roles: PublicPartnerRole[];
+    defaultRole: PublicPartnerRole;
+    step: 1 | 2;
+    fullName: string;
+    phone: string;
+    nonce: number;
+  } | null;
   quickAdminActive?: boolean;
   lang: Language;
   shippingRates: GovernorateShippingRate[];
@@ -80,11 +91,20 @@ interface CommunityAuthPortalModalProps {
   liveMeetings: LiveMeetingSession[];
   fabricOffers: FabricSupplyOffer[];
   chatMessages: SupplyChatMessage[];
+  clientCareMessages?: ClientCareMessage[];
   onSaveMeeting: (meeting: LiveMeetingSession) => Promise<boolean>;
   onDeleteMeeting: (meetingId: string) => Promise<boolean>;
   onSaveFabricOffer: (offer: FabricSupplyOffer) => Promise<boolean>;
   onUpdateFabricOfferStatus: (offerId: string, status: FabricOfferStatus) => Promise<boolean>;
   onSendChatMessage: (text: string, senderName: string, senderRole: string) => Promise<boolean>;
+  onReplyClientCare?: (input: {
+    threadId: string;
+    customerUid: string;
+    customerName: string;
+    customerPhone: string;
+    messageText: string;
+  }) => Promise<boolean>;
+  onUpdateClientCareStatus?: (msgId: string, status: ClientCareStatus) => Promise<void>;
   adminSoundEnabled?: boolean;
   onToggleAdminSound?: () => void;
 }
@@ -93,6 +113,8 @@ export function CommunityAuthPortalModal({
   open,
   initialTab = 'join',
   focusMessengerSignal = 0,
+  focusClientCareSignal = 0,
+  gatewayPrefill = null,
   quickAdminActive = false,
   lang,
   shippingRates,
@@ -106,11 +128,14 @@ export function CommunityAuthPortalModal({
   liveMeetings,
   fabricOffers,
   chatMessages,
+  clientCareMessages = [],
   onSaveMeeting,
   onDeleteMeeting,
   onSaveFabricOffer,
   onUpdateFabricOfferStatus,
   onSendChatMessage,
+  onReplyClientCare,
+  onUpdateClientCareStatus,
   adminSoundEnabled: externalAdminSoundEnabled,
   onToggleAdminSound,
 }: CommunityAuthPortalModalProps) {
@@ -135,6 +160,7 @@ export function CommunityAuthPortalModal({
   const [joinStep, setJoinStep] = useState<1 | 2 | 3>(1);
   const [submittedMember, setSubmittedMember] = useState<CommunityUserProfile | null>(null);
   const [role, setRole] = useState<PublicPartnerRole>('workshop_manager');
+  const [gatewayRoleFilter, setGatewayRoleFilter] = useState<PublicPartnerRole[] | null>(null);
 
   // Smart Auth State (Email/Password + Google)
   const [authMode, setAuthMode] = useState<'signup' | 'signin'>('signup');
@@ -211,9 +237,11 @@ export function CommunityAuthPortalModal({
 
   // Lightweight 50-msg Chat Input & Modal Scroll Refs
   const [chatInput, setChatInput] = useState<string>('');
+  const [clientCareReplyDrafts, setClientCareReplyDrafts] = useState<Record<string, string>>({});
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const modalDialogRef = useRef<HTMLDivElement | null>(null);
   const chatCardRef = useRef<HTMLDivElement | null>(null);
+  const clientCareAdminCardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const unsub = subscribeFirebaseAuth(({ user }) => {
@@ -228,6 +256,7 @@ export function CommunityAuthPortalModal({
       setSubmittedMember(null);
       setAuthHelpError(null);
       setNotice(null);
+      setGatewayRoleFilter(null);
       return;
     }
     setActiveTab(initialTab);
@@ -546,6 +575,78 @@ export function CommunityAuthPortalModal({
     }, 90);
     return () => window.clearTimeout(timer);
   }, [open, focusMessengerSignal]);
+
+  useEffect(() => {
+    if (!open || focusClientCareSignal <= 0) return;
+    setActiveTab('workspace');
+    const timer = window.setTimeout(() => {
+      clientCareAdminCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [open, focusClientCareSignal]);
+
+  useEffect(() => {
+    if (!open || !gatewayPrefill) return;
+    setActiveTab('join');
+    setSubmittedMember(null);
+    setNotice(null);
+    setRole(gatewayPrefill.defaultRole);
+    if (gatewayPrefill.fullName.trim()) {
+      setFullName(gatewayPrefill.fullName.trim());
+    }
+    if (gatewayPrefill.phone.trim()) {
+      setPhone(gatewayPrefill.phone.trim());
+    }
+    setJoinStep(gatewayPrefill.step);
+    setGatewayRoleFilter(gatewayPrefill.roles.length > 0 ? gatewayPrefill.roles : null);
+  }, [open, gatewayPrefill]);
+
+  const groupedClientCareThreads = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        threadId: string;
+        customerUid: string;
+        customerName: string;
+        customerPhone: string;
+        customerTag: string;
+        latestStatus: ClientCareStatus;
+        latestCreatedAtMs: number;
+        messages: ClientCareMessage[];
+      }
+    >();
+    clientCareMessages.forEach((msg) => {
+      if (!msg || !msg.threadId) return;
+      const existingThread = map.get(msg.threadId);
+      if (!existingThread) {
+        map.set(msg.threadId, {
+          threadId: msg.threadId,
+          customerUid: msg.customerUid,
+          customerName: msg.customerName,
+          customerPhone: msg.customerPhone,
+          customerTag: msg.customerTag || '[زبون]',
+          latestStatus: msg.status,
+          latestCreatedAtMs: msg.createdAtMs,
+          messages: [msg],
+        });
+      } else {
+        existingThread.messages.push(msg);
+        if (msg.createdAtMs >= existingThread.latestCreatedAtMs) {
+          existingThread.latestCreatedAtMs = msg.createdAtMs;
+          existingThread.latestStatus = msg.status;
+          existingThread.customerName = msg.customerName || existingThread.customerName;
+          existingThread.customerPhone = msg.customerPhone || existingThread.customerPhone;
+          existingThread.customerTag = msg.customerTag || existingThread.customerTag;
+        }
+      }
+    });
+    return Array.from(map.values())
+      .map((t) => ({
+        ...t,
+        messages: [...t.messages].sort((a, b) => a.createdAtMs - b.createdAtMs),
+      }))
+      .sort((a, b) => b.latestCreatedAtMs - a.latestCreatedAtMs);
+  }, [clientCareMessages]);
 
   if (!open) return null;
 
@@ -1844,7 +1945,9 @@ export function CommunityAuthPortalModal({
                               </svg>
                             ),
                           },
-                        ].map((card) => {
+                        ].filter(
+                          (card) => !gatewayRoleFilter || gatewayRoleFilter.includes(card.id)
+                        ).map((card) => {
                           const isSelected = role === card.id;
                           const roleColor = ROLE_METADATA[card.id].markerColor;
                           return (
@@ -1877,6 +1980,18 @@ export function CommunityAuthPortalModal({
                           );
                         })}
                       </div>
+
+                      {gatewayRoleFilter && (
+                        <div style={{ marginTop: 10 }}>
+                          <button
+                            type="button"
+                            className="client-care-edit-btn"
+                            onClick={() => setGatewayRoleFilter(null)}
+                          >
+                            {isAr ? 'عرض جميع أدوار الشركاء' : 'Show All Partner Roles'}
+                          </button>
+                        </div>
+                      )}
 
                       <div className="join-step-nav">
                         <span className="join-step-hint">
@@ -2621,127 +2736,32 @@ export function CommunityAuthPortalModal({
           {activeTab === 'workspace' && (
             <div className="rbac-workspace-root">
               {!effectiveRole ? (
-                <div className="rbac-panel-stack">
-                  <div className="rbac-empty-state">
-                    <h3>
-                      {isAr
-                        ? 'مرحباً بكِ في منظومة لافندر وخدمة العملاء'
-                        : 'Welcome to Lavender Partner Workspaces & Client Care'}
-                    </h3>
-                    <p>
-                      {isAr
-                        ? 'يمكنكِ استخدام الماسنجر الداخلي أدناه للتواصل المباشر مع الإدارة وخدمة العملاء، أو الانضمام عبر نموذج "شارك معنا" لتفعيل بوابتكِ كشريك.'
-                        : 'Use the internal messenger below to contact Client Care directly, or submit the Join Community form to unlock your dedicated partner workspace.'}
-                    </p>
-                    <div className="rbac-empty-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => setActiveTab('join')}
-                      >
-                        {isAr ? 'الانتقال لنموذج الانضمام' : 'Go to Registration'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-gold-outline"
-                        onClick={handleGoogleSignIn}
-                      >
-                        {isAr ? 'تسجيل الدخول بـ Google' : 'Sign in with Google'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Client Care / Internal Messenger accessible directly */}
-                  <div ref={chatCardRef} className="rbac-panel-card lightweight-chat-card">
-                    <div className="rbac-panel-head">
-                      <div>
-                        <h3>
-                          {isAr
-                            ? 'خدمة العملاء والماسنجر الداخلي'
-                            : 'Client Care & Internal Messenger'}
-                        </h3>
-                        <p>
-                          {isAr
-                            ? 'قناة محادثة سريعة ومباشرة مع الإدارة العليا وفريق لافندر — تحفظ آخر 50 رسالة تلقائياً.'
-                            : 'Fast direct thread with Lavender Admin & Client Care — auto-capped at the latest 50 messages.'}
-                        </p>
-                      </div>
-                      <span className="chat-cap-counter tabular-nums">
-                        {chatMessages.length} / {SUPPLY_CHAT_MAX_MESSAGES}
-                      </span>
-                    </div>
-
-                    <div className="lightweight-chat-feed" ref={chatScrollRef}>
-                      {chatMessages.length === 0 ? (
-                        <p className="section-sub">
-                          {isAr ? 'ابدأ المحادثة مع خدمة العملاء الآن...' : 'Start your Client Care conversation...'}
-                        </p>
-                      ) : (
-                        chatMessages.map((msg) => {
-                          const isSelf = Boolean(fbUser?.uid && msg.senderUid === fbUser.uid);
-                          const roleMeta =
-                            ROLE_METADATA[msg.senderRole as UserRole] ??
-                            ROLE_METADATA.workshop_manager;
-                          return (
-                            <div
-                              key={msg.id}
-                              className={`chat-bubble-row${isSelf ? ' is-self' : ''}`}
-                            >
-                              <div className="chat-bubble-meta">
-                                <strong>{msg.senderName}</strong>
-                                <span>{isAr ? roleMeta.shortAr : roleMeta.shortEn}</span>
-                                <span className="tabular-nums">
-                                  {new Date(msg.createdAtMs || Date.now()).toLocaleTimeString(
-                                    isAr ? 'ar-SY' : 'en-US',
-                                    { hour: '2-digit', minute: '2-digit' }
-                                  )}
-                                </span>
-                              </div>
-                              <div className="chat-bubble-text">{msg.messageText}</div>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-
-                    {!fbUser && (
-                      <div className="chat-auth-banner">
-                        <span>
-                          {isAr
-                            ? 'للمشاركة في الماسنجر الفوري وحفظ الرسائل في Firestore، يلزم تسجيل الدخول بحساب Google أو البريد.'
-                            : 'Sign in with Google or Email to send real-time messages to Firestore.'}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-gold-outline"
-                          onClick={() => setActiveTab('join')}
-                        >
-                          {isAr ? 'تسجيل الدخول الآن' : 'Sign In Now'}
-                        </button>
-                      </div>
-                    )}
-
-                    <form className="lightweight-chat-composer" onSubmit={handleSendChat}>
-                      <input
-                        type="text"
-                        maxLength={500}
-                        value={chatInput}
-                        disabled={!fbUser}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        placeholder={
-                          !fbUser
-                            ? isAr
-                              ? 'سجّل الدخول أولاً لإرسال رسالة فورية...'
-                              : 'Sign in first to send a live message...'
-                            : isAr
-                              ? 'اكتب رسالة لخدمة العملاء أو الإدارة (بحد أقصى 500 حرف)...'
-                              : 'Write a message to Client Care or Admin (max 500 chars)...'
-                        }
-                      />
-                      <button type="submit" className="btn btn-primary" disabled={!fbUser}>
-                        {isAr ? 'إرسال' : 'Send'}
-                      </button>
-                    </form>
+                <div className="rbac-empty-state">
+                  <h3>
+                    {isAr
+                      ? 'مرحباً بك في بوابات لافندر الذكية'
+                      : 'Welcome to Lavender Partner Workspaces'}
+                  </h3>
+                  <p>
+                    {isAr
+                      ? 'سجّل الدخول بحسابك أو أرسل طلب انضمام عبر تبويب "شارك معنا" ليتم تفعيل بيئة عملك المخصصة تلقائياً حسب دورك.'
+                      : 'Sign in or submit the Join Community form to unlock your dedicated role-based workspace.'}
+                  </p>
+                  <div className="rbac-empty-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => setActiveTab('join')}
+                    >
+                      {isAr ? 'الانتقال لنموذج الانضمام' : 'Go to Registration'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-gold-outline"
+                      onClick={handleGoogleSignIn}
+                    >
+                      {isAr ? 'تسجيل الدخول بـ Google' : 'Sign in with Google'}
+                    </button>
                   </div>
                 </div>
               ) : (
@@ -2977,6 +2997,183 @@ export function CommunityAuthPortalModal({
                                       </button>
                                     )}
                                   </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* SUPER ADMIN CLIENT CARE INQUIRIES INBOX */}
+                      <div ref={clientCareAdminCardRef} className="rbac-panel-card">
+                        <div className="rbac-panel-head">
+                          <div>
+                            <h3>
+                              {isAr
+                                ? 'صندوق رسائل خدمة العملاء (الزبائن)'
+                                : 'Customer Client Care Inbox'}
+                            </h3>
+                            <p>
+                              {isAr
+                                ? 'رسائل الزبائن الواردة من نافذة "خدمة عملاء لافندر فيلدز" مع الاسم الكامل ورقم الواتساب الموثق.'
+                                : 'Customer messages sent from the standalone Client Care modal with Full Name and WhatsApp number.'}
+                            </p>
+                          </div>
+                          <span className="chat-cap-counter tabular-nums">
+                            {groupedClientCareThreads.length}{' '}
+                            {isAr ? 'محادثات' : 'threads'}
+                          </span>
+                        </div>
+
+                        {groupedClientCareThreads.length === 0 ? (
+                          <p className="section-sub" style={{ marginTop: 10 }}>
+                            {isAr
+                              ? 'لا توجد استفسارات خدمة عملاء جديدة حالياً.'
+                              : 'No customer Client Care inquiries yet.'}
+                          </p>
+                        ) : (
+                          <div className="admin-client-care-list">
+                            {groupedClientCareThreads.map((thread) => {
+                              const firstCustomerMsg = thread.messages.find(
+                                (m) => m.senderType === 'customer'
+                              );
+                              const cleanWa = thread.customerPhone.replace(/[^\d]/g, '');
+                              const waDirect = cleanWa
+                                ? `https://wa.me/${cleanWa.startsWith('09') ? `963${cleanWa.slice(1)}` : cleanWa}`
+                                : null;
+                              const draftText = clientCareReplyDrafts[thread.threadId] ?? '';
+
+                              return (
+                                <div key={thread.threadId} className="admin-client-care-thread">
+                                  <div className="admin-client-care-thread-head">
+                                    <div>
+                                      <span className="admin-cc-tag">
+                                        {thread.customerTag}
+                                      </span>
+                                      <strong>{thread.customerName}</strong>
+                                      <span dir="ltr" className="admin-cc-phone tabular-nums">
+                                        {thread.customerPhone}
+                                      </span>
+                                    </div>
+                                    <div className="admin-cc-head-actions">
+                                      <span
+                                        className={`rbac-badge-${thread.latestStatus === 'resolved' ? 'verified' : 'pending'}`}
+                                      >
+                                        {thread.latestStatus === 'resolved'
+                                          ? isAr
+                                            ? 'تمت المعالجة ✓'
+                                            : 'Resolved ✓'
+                                          : thread.latestStatus === 'replied'
+                                            ? isAr
+                                              ? 'تم الرد'
+                                              : 'Replied'
+                                            : isAr
+                                              ? 'بانتظار الرد'
+                                              : 'Open'}
+                                      </span>
+                                      {waDirect && (
+                                        <a
+                                          href={waDirect}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="client-care-wa-mini-link"
+                                        >
+                                          {isAr ? 'رد واتساب ↗' : 'WhatsApp ↗'}
+                                        </a>
+                                      )}
+                                      {firstCustomerMsg &&
+                                        thread.latestStatus !== 'resolved' &&
+                                        onUpdateClientCareStatus && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-secondary"
+                                            disabled={isBusy}
+                                            onClick={() => {
+                                              void onUpdateClientCareStatus(
+                                                firstCustomerMsg.id,
+                                                'resolved'
+                                              );
+                                            }}
+                                          >
+                                            {isAr ? 'إغلاق الاستفسار ✓' : 'Resolve ✓'}
+                                          </button>
+                                        )}
+                                    </div>
+                                  </div>
+
+                                  <div className="admin-client-care-msgs">
+                                    {thread.messages.map((m) => (
+                                      <div
+                                        key={m.id}
+                                        className={`admin-cc-msg-line${m.senderType === 'admin' ? ' is-admin' : ''}`}
+                                      >
+                                        <span className="admin-cc-sender">
+                                          {m.senderType === 'admin'
+                                            ? isAr
+                                              ? 'الإدارة:'
+                                              : 'Admin:'
+                                            : `${m.customerName}:`}
+                                        </span>
+                                        <span>{m.messageText}</span>
+                                        <span className="admin-cc-time tabular-nums">
+                                          {new Date(m.createdAtMs || Date.now()).toLocaleTimeString(
+                                            isAr ? 'ar-SY' : 'en-US',
+                                            { hour: '2-digit', minute: '2-digit' }
+                                          )}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  {onReplyClientCare && (
+                                    <form
+                                      className="lightweight-chat-composer"
+                                      onSubmit={async (e) => {
+                                        e.preventDefault();
+                                        const text = draftText.trim();
+                                        if (!text) return;
+                                        setIsBusy(true);
+                                        const ok = await onReplyClientCare({
+                                          threadId: thread.threadId,
+                                          customerUid: thread.customerUid,
+                                          customerName: thread.customerName,
+                                          customerPhone: thread.customerPhone,
+                                          messageText: text,
+                                        });
+                                        setIsBusy(false);
+                                        if (ok) {
+                                          setClientCareReplyDrafts((prev) => ({
+                                            ...prev,
+                                            [thread.threadId]: '',
+                                          }));
+                                        }
+                                      }}
+                                    >
+                                      <input
+                                        type="text"
+                                        maxLength={500}
+                                        value={draftText}
+                                        onChange={(e) =>
+                                          setClientCareReplyDrafts((prev) => ({
+                                            ...prev,
+                                            [thread.threadId]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder={
+                                          isAr
+                                            ? `إرسال رد إلى ${thread.customerName}...`
+                                            : `Reply to ${thread.customerName}...`
+                                        }
+                                      />
+                                      <button
+                                        type="submit"
+                                        className="btn btn-primary"
+                                        disabled={isBusy || !draftText.trim()}
+                                      >
+                                        {isAr ? 'إرسال رد' : 'Reply'}
+                                      </button>
+                                    </form>
+                                  )}
                                 </div>
                               );
                             })}
@@ -3777,14 +3974,14 @@ export function CommunityAuthPortalModal({
                       </div>
                     )}
 
-                    {/* LIGHTWEIGHT 50-MESSAGE CAPPED CHAT (ADMIN & WORKSHOPS / ARTISANS / CLIENT CARE) */}
+                    {/* LIGHTWEIGHT 50-MESSAGE CAPPED CHAT (ADMIN & WORKSHOPS / ARTISANS ONLY) */}
                     <div ref={chatCardRef} className="rbac-panel-card lightweight-chat-card">
                       <div className="rbac-panel-head">
                         <div>
                           <h3>
                             {isAr
-                              ? 'خدمة العملاء والماسنجر الداخلي'
-                              : 'Client Care & Internal Messenger'}
+                              ? 'الشات الخفيف لتنسيق الإنتاج والورشة'
+                              : 'Lightweight Production & Supply Chat'}
                           </h3>
                           <p>
                             {isAr

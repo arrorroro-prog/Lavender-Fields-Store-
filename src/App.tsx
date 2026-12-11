@@ -101,9 +101,15 @@ import {
   PortalModalTab,
 } from './components/CommunityAuthPortalModal';
 import {
+  ClientCareModal,
+  GatewayPartnerRouteRequest,
+} from './components/ClientCareModal';
+import {
   AdminNotification,
   capChatMessagesTo50,
   ChallengeSubmission,
+  ClientCareMessage,
+  ClientCareStatus,
   FabricOfferStatus,
   FabricSupplyOffer,
   INITIAL_CHALLENGE_SUBMISSIONS,
@@ -160,6 +166,7 @@ import {
   loadWorkshopRatingsFromFirestore,
   markAllNotificationsReadInFirestore,
   markNotificationReadInFirestore,
+  replyClientCareFromAdminInFirestore,
   saveErpConnectorConfig,
   saveErpCycleToFirestore,
   saveFabricSupplyOfferToFirestore,
@@ -167,13 +174,17 @@ import {
   saveOrderToFirestore,
   saveUserWishlist,
   saveWorkshopRatingToFirestore,
+  sendClientCareMessageToFirestore,
   sendMessageToFirestore,
   submitDesignChallengeEntry,
+  subscribeClientCareMessagesForAdmin,
   subscribeMessagesRealtime,
+  subscribeMyClientCareMessages,
   subscribeMyPartnerApplications,
   subscribeNotificationsForAdmin,
   subscribePartnersForAdmin,
   subscribeVerifiedPublicDirectory,
+  updateClientCareStatusInFirestore,
   updateFabricOfferStatusInFirestore,
   upsertSingleProductInFirestore,
   voteForChallengeInFirestore,
@@ -348,10 +359,16 @@ export default function App() {
   const [adminMode, setAdminMode] = useState<boolean>(false);
   const [adminStatusNote, setAdminStatusNote] = useState<string | null>(null);
 
-  // RBAC Community Portal, Real-Time Notifications Bell, Verified Map Directory & Shipping Rates
+  // RBAC Community Portal, Standalone Client Care Modal, Real-Time Notifications Bell, Verified Map Directory & Shipping Rates
   const [communityPortalOpen, setCommunityPortalOpen] = useState<boolean>(false);
   const [communityPortalTab, setCommunityPortalTab] = useState<PortalModalTab>('join');
   const [communityFocusMessenger, setCommunityFocusMessenger] = useState<number>(0);
+  const [communityFocusClientCare, setCommunityFocusClientCare] = useState<number>(0);
+  const [clientCareModalOpen, setClientCareModalOpen] = useState<boolean>(false);
+  const [clientCareMessages, setClientCareMessages] = useState<ClientCareMessage[]>([]);
+  const [gatewayPartnerPrefill, setGatewayPartnerPrefill] = useState<
+    (GatewayPartnerRouteRequest & { nonce: number }) | null
+  >(null);
   const adminQuickBarRef = useRef<HTMLElement | null>(null);
   const [myCommunityProfile, setMyCommunityProfile] =
     useState<CommunityUserProfile | null>(null);
@@ -752,6 +769,7 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !firebaseUser?.uid) {
       setAdminNotifications([]);
+      setClientCareMessages([]);
       return;
     }
     let active = true;
@@ -759,6 +777,8 @@ export default function App() {
     let unsubPartners: (() => void) | undefined;
     let unsubNotifs: (() => void) | undefined;
     let unsubMyPartner: (() => void) | undefined;
+    let unsubClientCare: (() => void) | undefined;
+    let unsubMyClientCare: (() => void) | undefined;
 
     // Live real-time listener on /messages (available to any authenticated user)
     unsubChat = subscribeMessagesRealtime(
@@ -840,12 +860,33 @@ export default function App() {
             },
             () => {}
           );
+
+          unsubClientCare = subscribeClientCareMessagesForAdmin(
+            (msgs, newlyArrived) => {
+              if (!active) return;
+              setClientCareMessages(msgs);
+              if (newlyArrived.length > 0 && adminSoundEnabledRef.current) {
+                playAdminNotificationChime();
+              }
+            },
+            () => {}
+          );
         } else {
           unsubMyPartner = subscribeMyPartnerApplications(
             firebaseUser.uid,
             (profiles) => {
               if (active && profiles[0]) {
                 setMyCommunityProfile(profiles[0]);
+              }
+            },
+            () => {}
+          );
+
+          unsubMyClientCare = subscribeMyClientCareMessages(
+            firebaseUser.uid,
+            (msgs) => {
+              if (active) {
+                setClientCareMessages(msgs);
               }
             },
             () => {}
@@ -882,6 +923,8 @@ export default function App() {
       if (unsubPartners) unsubPartners();
       if (unsubNotifs) unsubNotifs();
       if (unsubMyPartner) unsubMyPartner();
+      if (unsubClientCare) unsubClientCare();
+      if (unsubMyClientCare) unsubMyClientCare();
     };
   }, [authReady, firebaseUser, myCommunityProfile?.verificationStatus]);
 
@@ -1662,6 +1705,41 @@ export default function App() {
     return true;
   };
 
+  const handleSendClientCareMessage = async (input: {
+    threadId: string;
+    customerName: string;
+    customerPhone: string;
+    messageText: string;
+    customerTag?: string;
+  }): Promise<ClientCareMessage> => {
+    const saved = await sendClientCareMessageToFirestore(input);
+    setClientCareMessages((prev) => [...prev.filter((m) => m.id !== saved.id), saved]);
+    return saved;
+  };
+
+  const handleReplyClientCareFromAdmin = async (input: {
+    threadId: string;
+    customerUid: string;
+    customerName: string;
+    customerPhone: string;
+    messageText: string;
+  }): Promise<boolean> => {
+    const saved = await replyClientCareFromAdminInFirestore(input);
+    if (!saved) return false;
+    setClientCareMessages((prev) => [...prev.filter((m) => m.id !== saved.id), saved]);
+    return true;
+  };
+
+  const handleUpdateClientCareStatus = async (
+    msgId: string,
+    status: ClientCareStatus
+  ): Promise<void> => {
+    setClientCareMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, status } : m))
+    );
+    await updateClientCareStatusInFirestore(msgId, status).catch(() => {});
+  };
+
   useEffect(() => {
     if (!adminMode) {
       setPendingDeleteId(null);
@@ -1709,6 +1787,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (bellMenuOpen) {
           setBellMenuOpen(false);
+        } else if (clientCareModalOpen) {
+          setClientCareModalOpen(false);
         } else if (communityPortalOpen) {
           setCommunityPortalOpen(false);
         } else if (addModelOpen) {
@@ -1739,6 +1819,7 @@ export default function App() {
   }, [
     addModelOpen,
     bellMenuOpen,
+    clientCareModalOpen,
     coatsDropdownOpen,
     communityPortalOpen,
     denimDropdownOpen,
@@ -3585,12 +3666,11 @@ export default function App() {
               className="client-care-nav-btn"
               onClick={() => {
                 setBellMenuOpen(false);
-                setCommunityPortalTab('workspace');
-                setCommunityFocusMessenger((n) => n + 1);
-                setCommunityPortalOpen(true);
+                setCommunityPortalOpen(false);
+                setClientCareModalOpen(true);
               }}
-              aria-label={isAr ? 'خدمة العملاء والماسنجر الداخلي' : 'Client Care & Internal Messenger'}
-              title={isAr ? 'فتح الماسنجر الداخلي وخدمة العملاء' : 'Open Client Care Messenger'}
+              aria-label={isAr ? 'خدمة عملاء لافندر فيلدز' : 'Lavender Fields Client Care'}
+              title={isAr ? 'التواصل مع خدمة عملاء لافندر فيلدز' : 'Open Client Care Concierge'}
             >
               <svg
                 width="15"
@@ -3809,7 +3889,9 @@ export default function App() {
                                 }
                                 setBellMenuOpen(false);
                                 setCommunityPortalTab('workspace');
-                                if (notif.type === 'new_message') {
+                                if (notif.type === 'client_care') {
+                                  setCommunityFocusClientCare((n) => n + 1);
+                                } else if (notif.type === 'new_message') {
                                   setCommunityFocusMessenger((n) => n + 1);
                                 }
                                 setCommunityPortalOpen(true);
@@ -3821,13 +3903,17 @@ export default function App() {
                                     ? isAr
                                       ? 'طلب شريك'
                                       : 'Partner'
-                                    : notif.type === 'new_message'
+                                    : notif.type === 'client_care'
                                       ? isAr
-                                        ? 'رسالة جديدة'
-                                        : 'Message'
-                                      : isAr
-                                        ? 'إشعار'
-                                        : 'Alert'}
+                                        ? 'خدمة العملاء'
+                                        : 'Client Care'
+                                      : notif.type === 'new_message'
+                                        ? isAr
+                                          ? 'رسالة جديدة'
+                                          : 'Message'
+                                        : isAr
+                                          ? 'إشعار'
+                                          : 'Alert'}
                                 </span>
                                 <span className="header-bell-item-time tabular-nums">
                                   {new Date(notif.createdAtMs || Date.now()).toLocaleTimeString(
@@ -4256,12 +4342,11 @@ export default function App() {
             style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
             onClick={() => {
               setMobileNavOpen(false);
-              setCommunityPortalTab('workspace');
-              setCommunityFocusMessenger((n) => n + 1);
-              setCommunityPortalOpen(true);
+              setCommunityPortalOpen(false);
+              setClientCareModalOpen(true);
             }}
           >
-            {isAr ? 'خدمة العملاء (الماسنجر الداخلي)' : 'Client Care (Messenger)'}
+            {isAr ? 'خدمة عملاء لافندر فيلدز' : 'Lavender Fields Client Care'}
           </button>
           <a
             href="#boutique-story"
@@ -7206,11 +7291,30 @@ export default function App() {
         onOpenAddModel={() => openAddModelModal()}
       />
 
+      {/* STANDALONE COMPACT CLIENT CARE MODAL (WELCOME GATEWAY & CUSTOMER CONCIERGE) */}
+      <ClientCareModal
+        open={clientCareModalOpen}
+        lang={lang}
+        whatsappDisplay={WHATSAPP_NUMBER}
+        whatsappE164={WHATSAPP_E164}
+        remoteMessages={clientCareMessages}
+        onClose={() => setClientCareModalOpen(false)}
+        onSendMessage={handleSendClientCareMessage}
+        onRouteToPartnerJoin={(route) => {
+          setClientCareModalOpen(false);
+          setGatewayPartnerPrefill({ ...route, nonce: Date.now() });
+          setCommunityPortalTab('join');
+          setCommunityPortalOpen(true);
+        }}
+      />
+
       {/* RBAC MULTI-ENVIRONMENT PORTAL & COMMUNITY REGISTRATION MODAL */}
       <CommunityAuthPortalModal
         open={communityPortalOpen}
         initialTab={communityPortalTab}
         focusMessengerSignal={communityFocusMessenger}
+        focusClientCareSignal={communityFocusClientCare}
+        gatewayPrefill={gatewayPartnerPrefill}
         quickAdminActive={adminMode}
         lang={lang}
         shippingRates={shippingRates}
@@ -7229,11 +7333,14 @@ export default function App() {
         liveMeetings={liveMeetings}
         fabricOffers={fabricOffers}
         chatMessages={supplyChatMessages}
+        clientCareMessages={clientCareMessages}
         onSaveMeeting={handleSaveLiveMeeting}
         onDeleteMeeting={handleDeleteLiveMeeting}
         onSaveFabricOffer={handleSaveFabricOffer}
         onUpdateFabricOfferStatus={handleUpdateFabricOfferStatus}
         onSendChatMessage={handleSendSupplyChatMessage}
+        onReplyClientCare={handleReplyClientCareFromAdmin}
+        onUpdateClientCareStatus={handleUpdateClientCareStatus}
       />
 
       {/* SLIDE-OVER WHATSAPP SHOPPING BAG DRAWER */}

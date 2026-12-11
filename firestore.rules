@@ -327,7 +327,7 @@ service cloud.firestore {
           'senderUid', 'targetRole', 'read', 'createdAt'
         ]) &&
         isValidId(data.id) &&
-        data.type in ['new_partner', 'new_message', 'partner_verified', 'system'] &&
+        data.type in ['new_partner', 'new_message', 'partner_verified', 'client_care', 'system'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
         isValidId(data.relatedId) &&
@@ -335,6 +335,28 @@ service cloud.firestore {
         isValidId(data.senderUid) &&
         data.targetRole == 'super_admin' &&
         data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidClientCareMessage(data) {
+      return data.keys().hasAll([
+          'id', 'threadId', 'customerUid', 'customerName', 'customerPhone',
+          'senderType', 'messageText', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'threadId', 'customerUid', 'customerName', 'customerPhone',
+          'customerTag', 'senderType', 'messageText', 'status', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.threadId) &&
+        data.threadId.size() >= 4 && data.threadId.size() <= 64 &&
+        isValidId(data.customerUid) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 160 &&
+        data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 40 &&
+        (!('customerTag' in data) || (data.customerTag is string && data.customerTag.size() >= 1 && data.customerTag.size() <= 32)) &&
+        data.senderType in ['customer', 'admin'] &&
+        data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 500 &&
+        data.status in ['open', 'replied', 'resolved'] &&
         data.createdAt is timestamp;
     }
 
@@ -1145,14 +1167,20 @@ service cloud.firestore {
               (incoming().type == 'new_partner' &&
                 existsAfter(/databases/$(database)/documents/partners/$(incoming().relatedId))) ||
               (incoming().type == 'new_message' &&
-                existsAfter(/databases/$(database)/documents/messages/$(incoming().relatedId)))
+                existsAfter(/databases/$(database)/documents/messages/$(incoming().relatedId))) ||
+              (incoming().type == 'client_care' &&
+                existsAfter(/databases/$(database)/documents/client_care_messages/$(incoming().relatedId)))
             )
           ) ||
           (
             !isSignedIn() &&
-            incoming().type == 'new_partner' &&
             incoming().senderUid == incoming().relatedId &&
-            existsAfter(/databases/$(database)/documents/partners/$(incoming().relatedId))
+            (
+              (incoming().type == 'new_partner' &&
+                existsAfter(/databases/$(database)/documents/partners/$(incoming().relatedId))) ||
+              (incoming().type == 'client_care' &&
+                existsAfter(/databases/$(database)/documents/client_care_messages/$(incoming().relatedId)))
+            )
           )
         );
       allow update: if isAdmin() && isVerifiedEmail() && isValidId(notificationId) &&
@@ -1177,6 +1205,45 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if (isAdmin() || (isSignedIn() && existing().senderUid == request.auth.uid)) &&
         isValidId(messageId);
+    }
+
+    // Standalone Customer Client Care Inquiries ("client_care_messages" collection)
+    match /client_care_messages/{msgId} {
+      allow get: if isValidId(msgId) &&
+        (isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid);
+      allow create: if isValidId(msgId) &&
+        isValidClientCareMessage(incoming()) &&
+        incoming().id == msgId &&
+        incoming().createdAt == request.time &&
+        (
+          (
+            incoming().senderType == 'customer' &&
+            incoming().status == 'open' &&
+            (
+              (isSignedIn() && incoming().customerUid == request.auth.uid) ||
+              (!isSignedIn() && incoming().customerUid == msgId)
+            )
+          ) ||
+          (
+            isAdmin() &&
+            isVerifiedEmail() &&
+            incoming().senderType == 'admin' &&
+            incoming().status in ['replied', 'resolved']
+          )
+        );
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(msgId) &&
+        isValidClientCareMessage(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().threadId == existing().threadId &&
+        incoming().customerUid == existing().customerUid &&
+        incoming().customerName == existing().customerName &&
+        incoming().customerPhone == existing().customerPhone &&
+        incoming().senderType == existing().senderType &&
+        incoming().messageText == existing().messageText &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(msgId);
     }
   }
 }
