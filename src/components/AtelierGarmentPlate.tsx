@@ -17,7 +17,7 @@ export function AtelierGarmentPlate({
   weightLabel,
   lang = 'en',
 }: AtelierGarmentPlateProps) {
-  const color = COLOR_MAP[colorId];
+  const color = COLOR_MAP[colorId] ?? COLOR_MAP['pastel-lavender'];
   const colorLabel = lang === 'ar' ? color.arabicName : color.name;
   const strokeColor = color.isLight ? '#221D2E' : '#FDFBFF';
   const detailStroke = color.isLight ? 'rgba(34,29,46,0.5)' : 'rgba(253,251,255,0.55)';

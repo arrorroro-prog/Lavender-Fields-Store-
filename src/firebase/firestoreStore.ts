@@ -231,15 +231,97 @@ const VALID_OCCASION_SET = new Set<string>(OCCASION_OPTIONS.map((o) => o.id));
 
 export async function isStoreAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === ADMIN_EMAIL) {
+  if (user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
     return true;
   }
-  const path = `admins/${user.uid}`;
+  const adminPath = `admins/${user.uid}`;
   try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
+    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    if (adminSnap.exists()) return true;
+    const userSnap = await getDoc(doc(db, 'users', user.uid));
+    if (userSnap.exists()) {
+      const userData = userSnap.data();
+      if (
+        userData.role === 'super_admin' &&
+        userData.verificationStatus === 'verified'
+      ) {
+        return true;
+      }
+    }
+    return false;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    handleFirestoreError(error, OperationType.GET, adminPath);
+  }
+}
+
+export async function ensureSuperAdminRecords(
+  user: User | null
+): Promise<boolean> {
+  if (!user || !user.emailVerified || !user.email) return false;
+  const isBootstrap =
+    user.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  if (!isBootstrap) {
+    return isStoreAdmin(user);
+  }
+
+  const displayName = clampStr(
+    user.displayName ?? undefined,
+    'Lavender Fields Super Admin',
+    160
+  );
+  const cleanEmail = user.email.trim().slice(0, 160);
+  const adminRef = doc(db, 'admins', user.uid);
+  const userRef = doc(db, 'users', user.uid);
+
+  try {
+    const adminSnap = await getDoc(adminRef);
+    if (adminSnap.exists()) {
+      await updateDoc(adminRef, {
+        displayName,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(adminRef, {
+        uid: user.uid,
+        email: cleanEmail,
+        displayName,
+        role: 'super_admin',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      await updateDoc(userRef, {
+        fullName: displayName,
+        role: 'super_admin',
+        verificationStatus: 'verified',
+        verifiedBy: user.uid,
+        verifiedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(userRef, {
+        uid: user.uid,
+        email: cleanEmail,
+        fullName: displayName,
+        phone: '+963900000000',
+        role: 'super_admin',
+        verificationStatus: 'verified',
+        governorate: 'latakia',
+        lat: 35.5317,
+        lng: 35.7901,
+        specialty: 'Storefront Super Administration',
+        verifiedBy: user.uid,
+        verifiedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `admins/${user.uid}`);
   }
 }
 
@@ -458,7 +540,7 @@ export async function publishCatalogToFirestore(
       piece.image &&
       piece.image.trim().length > 0 &&
       !piece.image.trim().startsWith('data:') &&
-      piece.image.trim().length <= 500
+      piece.image.trim().length <= 1000
     ) {
       basePayload.image = piece.image.trim();
     }
@@ -590,7 +672,7 @@ export async function upsertSingleProductInFirestore(
     piece.image &&
     piece.image.trim().length > 0 &&
     !piece.image.trim().startsWith('data:') &&
-    piece.image.trim().length <= 500
+    piece.image.trim().length <= 1000
   ) {
     basePayload.image = piece.image.trim();
   }
@@ -637,6 +719,12 @@ export async function upsertSingleProductInFirestore(
         createdAt: serverTimestamp(),
       });
     }
+    // Clear any deleted tombstone in storefrontMedia if this product was previously deleted
+    const mediaRef = doc(db, 'storefrontMedia', docId);
+    const mediaSnap = await getDoc(mediaRef).catch(() => null);
+    if (mediaSnap && mediaSnap.exists() && mediaSnap.data().kind === 'product') {
+      await deleteDoc(mediaRef).catch(() => {});
+    }
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `products/${docId}`);
@@ -653,10 +741,124 @@ export async function deleteProductFromFirestore(pieceId: string): Promise<boole
   const docId = sanitizeDocId(pieceId, 'piece');
   const ref = doc(db, 'products', docId);
   try {
-    await deleteDoc(ref);
+    await deleteDoc(ref).catch(() => {});
+    await markStorefrontProductDeleted(docId, true);
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `products/${docId}`);
+  }
+}
+
+export async function loadStorefrontMediaOverrides(): Promise<{
+  lookPhotos: Record<string, string>;
+  deletedIds: string[];
+}> {
+  const path = 'storefrontMedia';
+  try {
+    const q = query(collection(db, path), limit(200));
+    const snap = await getDocs(q);
+    const lookPhotos: Record<string, string> = {};
+    const deletedIds: string[] = [];
+
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      const targetId = typeof data.id === 'string' ? data.id : docSnap.id;
+      if (
+        data.kind === 'look' &&
+        data.isDeleted === false &&
+        typeof data.imageUrl === 'string' &&
+        data.imageUrl.trim().length > 0
+      ) {
+        lookPhotos[targetId] = data.imageUrl.trim();
+      } else if (data.kind === 'product' && data.isDeleted === true) {
+        deletedIds.push(targetId);
+      }
+    });
+
+    return { lookPhotos, deletedIds };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveStorefrontLookPhoto(
+  lookId: string,
+  imageUrl: string
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const admin = await isStoreAdmin(user);
+  if (!admin) return false;
+
+  const docId = sanitizeDocId(lookId, 'look');
+  const cleanUrl = imageUrl.trim();
+  if (!cleanUrl || cleanUrl.startsWith('data:') || cleanUrl.length > 1000) {
+    return false;
+  }
+
+  const ref = doc(db, 'storefrontMedia', docId);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        imageUrl: cleanUrl,
+        isDeleted: false,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        kind: 'look',
+        imageUrl: cleanUrl,
+        isDeleted: false,
+        updatedBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `storefrontMedia/${docId}`);
+  }
+}
+
+export async function markStorefrontProductDeleted(
+  pieceId: string,
+  isDeleted: boolean
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const admin = await isStoreAdmin(user);
+  if (!admin) return false;
+
+  const docId = sanitizeDocId(pieceId, 'piece');
+  const ref = doc(db, 'storefrontMedia', docId);
+  try {
+    if (!isDeleted) {
+      await deleteDoc(ref).catch(() => {});
+      return true;
+    }
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        isDeleted: true,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        kind: 'product',
+        isDeleted: true,
+        updatedBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `storefrontMedia/${docId}`);
   }
 }
 

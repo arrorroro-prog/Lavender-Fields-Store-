@@ -123,7 +123,7 @@
         },
         "image": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 1000
         },
         "imageAlt": {
           "type": "string",
@@ -396,21 +396,74 @@
       "description": "Trusted store administrator directory record.",
       "type": "object",
       "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "email": {
           "type": "string",
           "format": "email",
           "maxLength": 160
         },
+        "displayName": {
+          "type": "string",
+          "maxLength": 160
+        },
         "role": {
           "type": "string",
-          "enum": ["admin"]
+          "enum": ["super_admin", "admin"]
         },
         "createdAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
         }
       },
-      "required": ["email", "role", "createdAt"]
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "StorefrontMedia": {
+      "title": "StorefrontMedia",
+      "description": "Non-PII storefront look image URLs and deleted built-in product tombstones synced across all visitor devices.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["look", "product"]
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isDeleted": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "kind", "isDeleted", "updatedBy", "createdAt", "updatedAt"]
     },
     "Designer": {
       "title": "Designer",
@@ -1358,7 +1411,11 @@
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
-      "description": "Trusted admin lookup table managed outside client writes."
+      "description": "Trusted admin lookup table supporting verified super_admin bootstrap registration."
+    },
+    "/storefrontMedia/{targetId}": {
+      "schema": { "$ref": "#/entities/StorefrontMedia" },
+      "description": "Non-PII curated look photos and deleted built-in product tombstones."
     },
     "/designers/{designerId}": {
       "schema": { "$ref": "#/entities/Designer" },

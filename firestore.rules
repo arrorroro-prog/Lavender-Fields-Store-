@@ -29,14 +29,17 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isBootstrapSuperAdminEmail() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'a.r.r.orroro@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (
-          request.auth.token.email is string &&
-          request.auth.token.email.lower() == 'a.r.r.orroro@gmail.com' &&
-          request.auth.token.email_verified == true
-        ) ||
+        isBootstrapSuperAdminEmail() ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin' &&
@@ -132,7 +135,7 @@ service cloud.firestore {
         (!('occasion' in data) || data.occasion in ['work', 'evening', 'casual', 'ramadan-eid', 'back-to-campus']) &&
         data.tagline is string && data.tagline.size() >= 1 && data.tagline.size() <= 400 &&
         data.arabicTagline is string && data.arabicTagline.size() >= 1 && data.arabicTagline.size() <= 400 &&
-        (!('image' in data) || (data.image is string && data.image.size() <= 500)) &&
+        (!('image' in data) || (data.image is string && data.image.size() <= 1000)) &&
         data.imageAlt is string && data.imageAlt.size() >= 1 && data.imageAlt.size() <= 300 &&
         data.arabicImageAlt is string && data.arabicImageAlt.size() >= 1 && data.arabicImageAlt.size() <= 300 &&
         (!('atelierPlate' in data) || data.atelierPlate in ['belgravia', 'solace']) &&
@@ -157,6 +160,29 @@ service cloud.firestore {
         data.sheetTitle is string && data.sheetTitle.size() >= 1 && data.sheetTitle.size() <= 160 &&
         data.productCount is number && data.productCount >= 0 && data.productCount <= 500 &&
         isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 160)) &&
+        data.role in ['super_admin', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStorefrontMedia(data) {
+      return data.keys().hasAll(['id', 'kind', 'isDeleted', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'kind', 'imageUrl', 'isDeleted', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.kind in ['look', 'product'] &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+        data.isDeleted is bool &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -602,10 +628,48 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // Admin directory (server/console managed only)
+    // Admin directory (verified bootstrap super_admin self-registration + read)
     match /admins/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list, create, update, delete: if false;
+      allow list, delete: if false;
+      allow create: if isBootstrapSuperAdminEmail() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == userId &&
+        incoming().email.lower() == 'a.r.r.orroro@gmail.com' &&
+        incoming().role == 'super_admin' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isBootstrapSuperAdminEmail() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().role == 'super_admin' &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+    }
+
+    // Storefront non-PII look photo URLs & deleted built-in product tombstones
+    match /storefrontMedia/{targetId} {
+      allow get: if isValidId(targetId);
+      allow list: if true;
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(targetId) &&
+        isValidStorefrontMedia(incoming()) &&
+        incoming().id == targetId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(targetId) &&
+        isValidStorefrontMedia(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().kind == existing().kind &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['imageUrl', 'isDeleted', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(targetId);
     }
 
     // Public Storefront Catalog (non-PII; admin-only mutations)

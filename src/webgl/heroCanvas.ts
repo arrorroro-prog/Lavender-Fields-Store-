@@ -1,11 +1,16 @@
 // Procedural WebGL2 Silk & Linen Atmospheric Contour Shader for LAVENDER FIELDS
 export function initHeroCanvas(canvas: HTMLCanvasElement | null): () => void {
   if (!canvas) return () => {};
-  const gl = canvas.getContext('webgl2', {
-    alpha: true,
-    antialias: false,
-    powerPreference: 'low-power',
-  });
+  let gl: WebGL2RenderingContext | null = null;
+  try {
+    gl = canvas.getContext('webgl2', {
+      alpha: true,
+      antialias: false,
+      powerPreference: 'low-power',
+    });
+  } catch {
+    return () => {};
+  }
   if (!gl) return () => {};
 
   const vsSource = `#version 300 es
@@ -146,26 +151,32 @@ export function initHeroCanvas(canvas: HTMLCanvasElement | null): () => void {
   const start = performance.now();
 
   const render = (now: number) => {
-    resize();
-    mouseX += (targetX - mouseX) * 0.07;
-    mouseY += (targetY - mouseY) * 0.07;
+    try {
+      resize();
+      mouseX += (targetX - mouseX) * 0.07;
+      mouseY += (targetY - mouseY) * 0.07;
 
-    const t = prefersReduced ? 0.0 : (now - start) * 0.001;
+      const t = prefersReduced ? 0.0 : (now - start) * 0.001;
 
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.useProgram(prog);
-    gl.enableVertexAttribArray(aPos);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+      if (canvas.width > 0 && canvas.height > 0) {
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.useProgram(prog);
+        gl.enableVertexAttribArray(aPos);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
-    gl.uniform1f(uTime, t);
-    gl.uniform2f(uMouse, mouseX, mouseY);
-    gl.uniform2f(uRes, canvas.width, canvas.height);
+        gl.uniform1f(uTime, t);
+        gl.uniform2f(uMouse, mouseX, mouseY);
+        gl.uniform2f(uRes, canvas.width, canvas.height);
 
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
 
-    if (!prefersReduced) {
-      rafId = requestAnimationFrame(render);
+      if (!prefersReduced) {
+        rafId = requestAnimationFrame(render);
+      }
+    } catch {
+      // Stop loop gracefully if WebGL context is lost
     }
   };
 

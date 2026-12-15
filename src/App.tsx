@@ -146,10 +146,17 @@ import {
   SYRIAN_GOVERNORATES,
   UserRole,
 } from './data/communitySupplyChain';
-import { ADMIN_EMAIL, subscribeFirebaseAuth } from './firebase/client';
+import {
+  ADMIN_EMAIL,
+  isBootstrapAdminEmail,
+  signInAdminWithGoogle,
+  subscribeFirebaseAuth,
+  uploadImageToFirebaseStorage,
+} from './firebase/client';
 import {
   deleteLiveMeetingFromFirestore,
   deleteProductFromFirestore,
+  ensureSuperAdminRecords,
   isStoreAdmin,
   loadChallengeSubmissionsFromFirestore,
   loadErpConnectorConfig,
@@ -161,17 +168,20 @@ import {
   loadLiveMeetingsFromFirestore,
   loadMyCommunityProfile,
   loadShippingRatesFromFirestore,
+  loadStorefrontMediaOverrides,
   loadUserWishlist,
   loadVerifiedPublicDirectory,
   loadWorkshopRatingsFromFirestore,
   markAllNotificationsReadInFirestore,
   markNotificationReadInFirestore,
+  markStorefrontProductDeleted,
   replyClientCareFromAdminInFirestore,
   saveErpConnectorConfig,
   saveErpCycleToFirestore,
   saveFabricSupplyOfferToFirestore,
   saveLiveMeetingToFirestore,
   saveOrderToFirestore,
+  saveStorefrontLookPhoto,
   saveUserWishlist,
   saveWorkshopRatingToFirestore,
   sendClientCareMessageToFirestore,
@@ -199,6 +209,8 @@ import {
 const WHATSAPP_NUMBER = '0982131554';
 const WHATSAPP_E164 = '963982131554';
 const TEL_E164 = '+963982131554';
+const DEFAULT_ADMIN_PIN = '1234';
+const ADMIN_CUSTOM_PIN_STORAGE_KEY = 'lf_admin_custom_pin_v1';
 
 interface BagItem {
   pieceId: string;
@@ -237,6 +249,86 @@ function getSizeRowCountClass(count: number): string {
   return '';
 }
 
+const LEGACY_CATEGORY_ALIASES: Record<string, Exclude<CategoryFilter, 'All'>> = {
+  'Outerwear & Tailoring': 'Coats & Jackets',
+  'Trousers & Skirts': 'Fabric Trousers',
+  'Silk & Knitwear': 'Shirts & Blouses',
+};
+
+function resolveSafeCategory(rawCat: unknown): Exclude<CategoryFilter, 'All'> {
+  if (typeof rawCat === 'string') {
+    if (rawCat !== 'All' && rawCat in CATEGORY_LABELS) {
+      return rawCat as Exclude<CategoryFilter, 'All'>;
+    }
+    if (rawCat in LEGACY_CATEGORY_ALIASES) {
+      return LEGACY_CATEGORY_ALIASES[rawCat];
+    }
+  }
+  return 'Capsule Editions';
+}
+
+function sanitizeStoredCapsulePiece(raw: unknown): CapsulePiece | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Partial<CapsulePiece>;
+  if (typeof item.id !== 'string' || !item.id.trim()) return null;
+
+  const validColors = Array.isArray(item.availableColors)
+    ? item.availableColors.filter((c): c is ColorId => typeof c === 'string' && c in COLOR_MAP)
+    : [];
+  const defaultColor: ColorId =
+    typeof item.defaultColor === 'string' && item.defaultColor in COLOR_MAP
+      ? (item.defaultColor as ColorId)
+      : validColors[0] ?? 'pastel-lavender';
+  const availableColors: ColorId[] =
+    validColors.length > 0
+      ? validColors.includes(defaultColor)
+        ? validColors
+        : [defaultColor, ...validColors]
+      : [defaultColor];
+
+  const defaultSpecs = {
+    composition: 'Atelier Fabric',
+    weight: 'All-season weight',
+    origin: 'Lavender Fields Atelier',
+    construction: 'Tailored finish',
+    care: 'Specialist care',
+  };
+
+  return {
+    ...(item as CapsulePiece),
+    id: item.id,
+    code: typeof item.code === 'string' && item.code ? item.code : item.id.toUpperCase(),
+    name: typeof item.name === 'string' && item.name ? item.name : (item.arabicName ?? item.id),
+    arabicName:
+      typeof item.arabicName === 'string' && item.arabicName
+        ? item.arabicName
+        : (item.name ?? item.id),
+    price:
+      typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0
+        ? item.price
+        : 0,
+    category: resolveSafeCategory(item.category),
+    fabricType:
+      item.fabricType === 'merino' ||
+      item.fabricType === 'virgin-wool' ||
+      item.fabricType === 'silk'
+        ? item.fabricType
+        : 'virgin-wool',
+    tagline: typeof item.tagline === 'string' ? item.tagline : '',
+    arabicTagline: typeof item.arabicTagline === 'string' ? item.arabicTagline : '',
+    defaultColor,
+    availableColors,
+    specs:
+      item.specs && typeof item.specs === 'object'
+        ? { ...defaultSpecs, ...item.specs }
+        : defaultSpecs,
+    arabicSpecs:
+      item.arabicSpecs && typeof item.arabicSpecs === 'object'
+        ? { ...defaultSpecs, ...item.arabicSpecs }
+        : defaultSpecs,
+  };
+}
+
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
     try {
@@ -266,9 +358,14 @@ export default function App() {
       const saved = window.localStorage.getItem(CUSTOM_DESIGNERS_STORAGE_KEY);
       if (!saved) return DEFAULT_DESIGNERS;
       const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) && parsed.length > 0
-        ? (parsed as DesignerProfile[])
-        : DEFAULT_DESIGNERS;
+      if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_DESIGNERS;
+      const cleaned = parsed
+        .filter((d): d is DesignerProfile => Boolean(d && typeof d === 'object' && d.id))
+        .map((d) => ({
+          ...d,
+          linkedCodes: Array.isArray(d.linkedCodes) ? d.linkedCodes : [],
+        }));
+      return cleaned.length > 0 ? cleaned : DEFAULT_DESIGNERS;
     } catch {
       return DEFAULT_DESIGNERS;
     }
@@ -309,7 +406,10 @@ export default function App() {
       const saved = window.localStorage.getItem('lf_custom_models_v1');
       if (!saved) return [];
       const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? (parsed as CapsulePiece[]) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((item) => sanitizeStoredCapsulePiece(item))
+        .filter((item): item is CapsulePiece => item !== null);
     } catch {
       return [];
     }
@@ -319,9 +419,15 @@ export default function App() {
       const saved = window.localStorage.getItem('lf_edited_models_v1');
       if (!saved) return {};
       const parsed = JSON.parse(saved);
-      return parsed && typeof parsed === 'object'
-        ? (parsed as Record<string, CapsulePiece>)
-        : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+      }
+      const next: Record<string, CapsulePiece> = {};
+      for (const [k, val] of Object.entries(parsed as Record<string, unknown>)) {
+        const sanitized = sanitizeStoredCapsulePiece(val);
+        if (sanitized) next[k] = sanitized;
+      }
+      return next;
     } catch {
       return {};
     }
@@ -357,7 +463,16 @@ export default function App() {
   const [sheetsModalOpen, setSheetsModalOpen] = useState<boolean>(false);
   const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('erp-bi');
   const [adminMode, setAdminMode] = useState<boolean>(false);
+  const [isAdminUser, setIsAdminUser] = useState<boolean>(false);
+  const [adminGoogleAuthBusy, setAdminGoogleAuthBusy] = useState<boolean>(false);
+  const [remoteDeletedIds, setRemoteDeletedIds] = useState<string[]>([]);
+  const firestoreProductsRef = useRef<Map<string, CapsulePiece>>(new Map());
   const [adminStatusNote, setAdminStatusNote] = useState<string | null>(null);
+  const [adminPinModalOpen, setAdminPinModalOpen] = useState<boolean>(false);
+  const [adminPinInput, setAdminPinInput] = useState<string>('');
+  const [adminPinShow, setAdminPinShow] = useState<boolean>(false);
+  const [adminPinError, setAdminPinError] = useState<string | null>(null);
+  const adminPinInputRef = useRef<HTMLInputElement | null>(null);
 
   // RBAC Community Portal, Standalone Client Care Modal, Real-Time Notifications Bell, Verified Map Directory & Shipping Rates
   const [communityPortalOpen, setCommunityPortalOpen] = useState<boolean>(false);
@@ -522,7 +637,7 @@ export default function App() {
       const saved = window.localStorage.getItem(LIVE_PRICES_STORAGE_KEY);
       if (!saved) return {};
       const parsed = JSON.parse(saved);
-      return parsed && typeof parsed === 'object'
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? (parsed as Record<string, StorefrontLivePriceEntry>)
         : {};
     } catch {
@@ -609,39 +724,121 @@ export default function App() {
     () => {
       try {
         const saved = window.localStorage.getItem('lf_custom_photos_v1');
-        return saved ? (JSON.parse(saved) as Record<string, string>) : {};
+        if (!saved) return {};
+        const parsed = JSON.parse(saved);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, string>)
+          : {};
       } catch {
         return {};
       }
     }
   );
 
-  const handleCustomPhotoUpload = (
+  const handleCustomPhotoUpload = async (
     targetId: string,
     e: ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : null;
-      const photoUrl = result ?? URL.createObjectURL(file);
+
+    const previewObjectUrl = URL.createObjectURL(file);
+    setBrokenImages((prev) => ({ ...prev, [targetId]: false }));
+    setCustomPhotos((prev) => ({ ...prev, [targetId]: previewObjectUrl }));
+    setAdminStatusNote(
+      isAr
+        ? 'جاري رفع الصورة إلى Firebase Storage...'
+        : 'Uploading photo to Firebase Storage...'
+    );
+
+    const matchedPiece = [
+      ...customModels,
+      ...catalogPieces,
+      ...DENIM_CATALOG_PIECES,
+      ...FABRIC_TROUSERS_CATALOG,
+      ...TOPS_BLOUSES_CATALOG,
+      ...COATS_JACKETS_CATALOG,
+      ...CAPSULE_PIECES,
+    ].find((item) => item.id === targetId);
+
+    try {
+      const downloadUrl = await uploadImageToFirebaseStorage(
+        file,
+        targetId,
+        matchedPiece ? 'products' : 'looks'
+      );
+
       setBrokenImages((prev) => ({ ...prev, [targetId]: false }));
       setCustomPhotos((prev) => {
-        const next = { ...prev, [targetId]: photoUrl };
+        const next = { ...prev, [targetId]: downloadUrl };
         try {
           window.localStorage.setItem(
             'lf_custom_photos_v1',
             JSON.stringify(next)
           );
         } catch {
-          // Exceeded localStorage quota for large high-res photo; keep in-memory
+          // Exceeded localStorage quota; keep in-memory
         }
         return next;
       });
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+
+      if (matchedPiece) {
+        const updatedPiece: CapsulePiece = {
+          ...matchedPiece,
+          image: downloadUrl,
+        };
+        firestoreProductsRef.current.set(updatedPiece.id, updatedPiece);
+        setEditedModels((prev) => ({
+          ...prev,
+          [updatedPiece.id]: updatedPiece,
+        }));
+        setCustomModels((prev) =>
+          prev.map((item) => (item.id === updatedPiece.id ? updatedPiece : item))
+        );
+        setCatalogPieces((prev) => {
+          const exists = prev.some((p) => p.id === updatedPiece.id);
+          return exists
+            ? prev.map((p) => (p.id === updatedPiece.id ? updatedPiece : p))
+            : [updatedPiece, ...prev];
+        });
+
+        const saved = await upsertSingleProductInFirestore(updatedPiece).catch(
+          () => false
+        );
+        setAdminStatusNote(
+          saved
+            ? isAr
+              ? `تم رفع الصورة إلى Firebase Storage وحفظها في Firestore (${updatedPiece.code})`
+              : `Photo uploaded to Firebase Storage & saved to Firestore (${updatedPiece.code})`
+            : isAr
+              ? 'تم رفع الصورة إلى Storage — سجلي الدخول بحساب Google الإدارة لحفظها في Firestore لجميع الزوار'
+              : 'Uploaded to Storage — sign in with Admin Google account to persist to Firestore'
+        );
+      } else {
+        const saved = await saveStorefrontLookPhoto(targetId, downloadUrl).catch(
+          () => false
+        );
+        setAdminStatusNote(
+          saved
+            ? isAr
+              ? 'تم رفع صورة الإطلالة إلى Firebase Storage وحفظها لجميع الزوار'
+              : 'Look photo uploaded to Firebase Storage & saved for all visitors'
+            : isAr
+              ? 'تم رفع الصورة إلى Storage — سجلي الدخول بحساب Google الإدارة لحفظها في Firestore'
+              : 'Uploaded to Storage — sign in with Admin Google account to persist to Firestore'
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setAdminStatusNote(
+        isAr
+          ? `تعذر رفع الصورة إلى Firebase Storage${msg ? `: ${msg}` : '.'}`
+          : `Photo upload failed${msg ? `: ${msg}` : '.'}`
+      );
+    } finally {
+      URL.revokeObjectURL(previewObjectUrl);
+    }
   };
 
   // Shopping Bag state
@@ -748,7 +945,7 @@ export default function App() {
     () =>
       Boolean(
         firebaseUser?.emailVerified &&
-          firebaseUser?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+          isBootstrapAdminEmail(firebaseUser?.email)
       ),
     [firebaseUser]
   );
@@ -774,6 +971,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady || !firebaseUser?.uid) {
+      setIsAdminUser(false);
       setAdminNotifications([]);
       setClientCareMessages([]);
       return;
@@ -785,6 +983,11 @@ export default function App() {
     let unsubMyPartner: (() => void) | undefined;
     let unsubClientCare: (() => void) | undefined;
     let unsubMyClientCare: (() => void) | undefined;
+
+    if (isBootstrapFirebaseAdmin) {
+      setIsAdminUser(true);
+      ensureSuperAdminRecords(firebaseUser).catch(() => {});
+    }
 
     // Live real-time listener on /messages (available to any authenticated user)
     unsubChat = subscribeMessagesRealtime(
@@ -816,7 +1019,9 @@ export default function App() {
     isStoreAdmin(firebaseUser)
       .then((isAdm) => {
         if (!active) return;
+        setIsAdminUser(isAdm);
         if (isAdm) {
+          ensureSuperAdminRecords(firebaseUser).catch(() => {});
           loadErpCyclesFromFirestore()
             .then((remoteCycles) => {
               if (active && remoteCycles && remoteCycles.length > 0) {
@@ -937,14 +1142,34 @@ export default function App() {
   useEffect(() => {
     let disposed = false;
     let activeController: AbortController | null = null;
-    let liveSheetApplied = false;
     let configuredSheetUrl: string | undefined;
 
+    const mergeWithFirestoreProducts = (incomingPieces: CapsulePiece[]): CapsulePiece[] => {
+      const firestoreMap = firestoreProductsRef.current;
+      if (firestoreMap.size === 0) return incomingPieces;
+      const seen = new Set<string>();
+      const merged: CapsulePiece[] = [];
+      for (const piece of firestoreMap.values()) {
+        if (!seen.has(piece.id)) {
+          seen.add(piece.id);
+          merged.push(piece);
+        }
+      }
+      for (const piece of incomingPieces) {
+        if (!seen.has(piece.id)) {
+          seen.add(piece.id);
+          merged.push(piece);
+        }
+      }
+      return merged;
+    };
+
     const applyPiecesWithSelections = (pieces: CapsulePiece[]) => {
-      setCatalogPieces(pieces);
+      const mergedPieces = mergeWithFirestoreProducts(pieces);
+      setCatalogPieces(mergedPieces);
       setSelections((prev) => {
         const next = { ...prev };
-        for (const piece of pieces) {
+        for (const piece of mergedPieces) {
           const existing = next[piece.id];
           if (!existing) {
             next[piece.id] = { colorId: piece.defaultColor, size: 'M' };
@@ -986,7 +1211,6 @@ export default function App() {
           if (disposed) return;
           if (workbookResult) {
             if (workbookResult.storefrontPieces.length > 0) {
-              liveSheetApplied = true;
               applyPiecesWithSelections(workbookResult.storefrontPieces);
             }
             if (Object.keys(workbookResult.livePricesByCode).length > 0) {
@@ -1008,7 +1232,6 @@ export default function App() {
 
           return fetchGoogleSheetsCatalog(ctrl.signal, targetUrl).then((sheetPieces) => {
             if (disposed || !sheetPieces || sheetPieces.length === 0) return;
-            liveSheetApplied = true;
             applyPiecesWithSelections(sheetPieces);
           });
         })
@@ -1019,8 +1242,43 @@ export default function App() {
 
     loadFirestoreCatalog()
       .then((cachedPieces) => {
-        if (!disposed && !liveSheetApplied && cachedPieces && cachedPieces.length > 0) {
-          applyPiecesWithSelections(cachedPieces);
+        if (!disposed && cachedPieces && cachedPieces.length > 0) {
+          const map = new Map<string, CapsulePiece>();
+          cachedPieces.forEach((p) => map.set(p.id, p));
+          firestoreProductsRef.current = map;
+          setCatalogPieces((prev) => mergeWithFirestoreProducts(prev));
+          setSelections((prev) => {
+            const next = { ...prev };
+            for (const piece of cachedPieces) {
+              const existing = next[piece.id];
+              if (!existing) {
+                next[piece.id] = { colorId: piece.defaultColor, size: 'M' };
+              } else if (!piece.availableColors.includes(existing.colorId)) {
+                next[piece.id] = { ...existing, colorId: piece.defaultColor };
+              }
+            }
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+
+    loadStorefrontMediaOverrides()
+      .then((overrides) => {
+        if (disposed) return;
+        if (overrides.deletedIds.length > 0) {
+          setRemoteDeletedIds(overrides.deletedIds);
+        }
+        if (Object.keys(overrides.lookPhotos).length > 0) {
+          setCustomPhotos((prev) => {
+            const next = { ...prev };
+            for (const [k, url] of Object.entries(overrides.lookPhotos)) {
+              if (!next[k] || next[k].startsWith('data:') || next[k].startsWith('blob:')) {
+                next[k] = url;
+              }
+            }
+            return next;
+          });
         }
       })
       .catch(() => {});
@@ -1746,6 +2004,125 @@ export default function App() {
     await updateClientCareStatusInFirestore(msgId, status).catch(() => {});
   };
 
+  const getExpectedAdminPin = (): string => {
+    try {
+      const customPin = window.localStorage.getItem(ADMIN_CUSTOM_PIN_STORAGE_KEY)?.trim();
+      if (customPin) return customPin;
+    } catch {
+      // Ignore storage read errors
+    }
+    const envPin = (import.meta.env?.VITE_ADMIN_PIN as string | undefined)?.trim();
+    return envPin || DEFAULT_ADMIN_PIN;
+  };
+
+  const handleExitAdminMode = () => {
+    setAdminMode(false);
+    setAdminStatusNote(null);
+    setPendingDeleteId(null);
+    setQuickPriceId(null);
+  };
+
+  const handleAdminGateClick = () => {
+    if (adminMode) {
+      handleExitAdminMode();
+      return;
+    }
+    setAdminPinInput('');
+    setAdminPinError(null);
+    setAdminPinShow(false);
+    setAdminPinModalOpen(true);
+    window.setTimeout(() => {
+      adminPinInputRef.current?.focus();
+    }, 60);
+  };
+
+  const handleAdminGoogleLogin = async () => {
+    setAdminGoogleAuthBusy(true);
+    setAdminPinError(null);
+    try {
+      const signedInUser = await signInAdminWithGoogle();
+      const isBootstrap =
+        signedInUser.emailVerified && isBootstrapAdminEmail(signedInUser.email);
+      const allowed = isBootstrap || (await isStoreAdmin(signedInUser));
+
+      if (!allowed) {
+        setIsAdminUser(false);
+        setAdminMode(false);
+        setAdminPinError(
+          isAr
+            ? `الحساب (${signedInUser.email ?? ''}) غير مخوّل للإدارة. يرجى تسجيل الدخول بحساب ${ADMIN_EMAIL}.`
+            : `Account (${signedInUser.email ?? ''}) is not authorized for admin access. Please sign in with ${ADMIN_EMAIL}.`
+        );
+        return;
+      }
+
+      await ensureSuperAdminRecords(signedInUser).catch(() => false);
+      setFirebaseUser(signedInUser);
+      setIsAdminUser(true);
+      setAdminMode(true);
+      setAdminPinModalOpen(false);
+      setAdminPinInput('');
+      setAdminPinError(null);
+      setAdminPinShow(false);
+      setAdminStatusNote(
+        isAr
+          ? 'تم تفعيل وضع الإدارة وربط حساب Super Admin مع Firestore و Storage بنجاح'
+          : 'Admin Mode active — Super Admin synced with Firestore & Storage'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setAdminPinError(
+        isAr
+          ? `تعذر تسجيل الدخول بحساب Google الإدارة${msg ? `: ${msg}` : '.'}`
+          : `Admin Google Sign-In failed${msg ? `: ${msg}` : '.'}`
+      );
+    } finally {
+      setAdminGoogleAuthBusy(false);
+    }
+  };
+
+  const handleAdminPinSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const entered = adminPinInput.trim();
+    if (!entered) {
+      setAdminPinError(
+        isAr ? 'يرجى إدخال رمز الدخول للإدارة.' : 'Please enter the Admin PIN.'
+      );
+      adminPinInputRef.current?.focus();
+      return;
+    }
+    if (entered === getExpectedAdminPin()) {
+      setAdminPinModalOpen(false);
+      setAdminPinInput('');
+      setAdminPinError(null);
+      setAdminPinShow(false);
+      setAdminMode(true);
+      if (firebaseUser && (isBootstrapFirebaseAdmin || isAdminUser)) {
+        setIsAdminUser(true);
+        ensureSuperAdminRecords(firebaseUser).catch(() => {});
+        setAdminStatusNote(
+          isAr
+            ? 'تم تفعيل وضع الإدارة والمزامنة السحابية مع Firestore'
+            : 'Admin Mode active with Firestore cloud sync'
+        );
+      } else {
+        setAdminStatusNote(
+          isAr
+            ? 'تم تفعيل وضع الإدارة بالرمز السري — سجلي الدخول بحساب Google الإدارة للمزامنة السحابية'
+            : 'Admin Mode unlocked via PIN — sign in with Admin Google account for Firestore sync'
+        );
+      }
+      return;
+    }
+    setAdminPinError(
+      isAr
+        ? 'رمز الدخول غير صحيح، يرجى المحاولة مرة أخرى.'
+        : 'Incorrect Admin PIN. Please try again.'
+    );
+    adminPinInputRef.current?.focus();
+    adminPinInputRef.current?.select();
+  };
+
   useEffect(() => {
     if (!adminMode) {
       setPendingDeleteId(null);
@@ -1790,11 +2167,24 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        setAdminMode((prev) => !prev);
+        if (adminMode) {
+          handleExitAdminMode();
+        } else {
+          setAdminPinInput('');
+          setAdminPinError(null);
+          setAdminPinShow(false);
+          setAdminPinModalOpen(true);
+          window.setTimeout(() => {
+            adminPinInputRef.current?.focus();
+          }, 60);
+        }
         return;
       }
       if (e.key === 'Escape') {
-        if (bellMenuOpen) {
+        if (adminPinModalOpen) {
+          setAdminPinModalOpen(false);
+          setAdminPinError(null);
+        } else if (bellMenuOpen) {
           setBellMenuOpen(false);
         } else if (filterPopoverOpen) {
           setFilterPopoverOpen(false);
@@ -1831,6 +2221,8 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [
     addModelOpen,
+    adminMode,
+    adminPinModalOpen,
     bellMenuOpen,
     clientCareModalOpen,
     coatsDropdownOpen,
@@ -1985,17 +2377,25 @@ export default function App() {
 
   const getPieceSelection = (piece: CapsulePiece): PieceSelection => {
     const allowedSizes = piece.availableSizes ?? SIZES;
+    const availColors = Array.isArray(piece.availableColors)
+      ? piece.availableColors
+      : [];
+    const safeDefaultColor: ColorId =
+      piece.defaultColor in COLOR_MAP
+        ? piece.defaultColor
+        : availColors.find((c) => c in COLOR_MAP) ?? 'pastel-lavender';
     const saved = selections[piece.id];
     const defaultSize: SizeLabel = allowedSizes.includes('M')
       ? 'M'
       : allowedSizes[0] ?? 'M';
     if (!saved) {
-      return { colorId: piece.defaultColor, size: defaultSize };
+      return { colorId: safeDefaultColor, size: defaultSize };
     }
     return {
-      colorId: piece.availableColors.includes(saved.colorId)
-        ? saved.colorId
-        : piece.defaultColor,
+      colorId:
+        saved.colorId in COLOR_MAP && availColors.includes(saved.colorId)
+          ? saved.colorId
+          : safeDefaultColor,
       size: allowedSizes.includes(saved.size) ? saved.size : defaultSize,
     };
   };
@@ -2044,6 +2444,16 @@ export default function App() {
 
   const handleAddCustomPiece = (savedPiece: CapsulePiece) => {
     const isUpdate = Boolean(editingPiece);
+    firestoreProductsRef.current.set(savedPiece.id, savedPiece);
+    setCatalogPieces((prev) => {
+      const exists = prev.some((item) => item.id === savedPiece.id);
+      return exists
+        ? prev.map((item) => (item.id === savedPiece.id ? savedPiece : item))
+        : [savedPiece, ...prev];
+    });
+    setRemoteDeletedIds((prev) => prev.filter((id) => id !== savedPiece.id));
+    setDeletedModelIds((prev) => prev.filter((id) => id !== savedPiece.id));
+
     if (isUpdate) {
       setEditedModels((prev) => ({
         ...prev,
@@ -2078,9 +2488,19 @@ export default function App() {
     setBrokenImages((prev) => ({ ...prev, [savedPiece.id]: false }));
     setEditingPiece(null);
 
-    upsertSingleProductInFirestore(savedPiece).catch(() => {
-      // Keep local persistence immediately even when offline or guest
-    });
+    upsertSingleProductInFirestore(savedPiece)
+      .then((saved) => {
+        if (saved) {
+          setAdminStatusNote(
+            isAr
+              ? `تم حفظ الموديل (${savedPiece.code}) في Firestore لجميع الزوار`
+              : `Saved (${savedPiece.code}) directly to Firestore for all visitors`
+          );
+        }
+      })
+      .catch(() => {
+        // Keep local persistence immediately even when offline or guest
+      });
 
     if (savedPiece.category === 'Denim') {
       setActiveDenimSub(savedPiece.denimSubcategory ?? 'all');
@@ -2142,6 +2562,10 @@ export default function App() {
       price: normalizedPrice,
     };
 
+    firestoreProductsRef.current.set(piece.id, updatedPiece);
+    setCatalogPieces((prev) =>
+      prev.map((item) => (item.id === piece.id ? updatedPiece : item))
+    );
     setEditedModels((prev) => ({
       ...prev,
       [piece.id]: updatedPiece,
@@ -2157,9 +2581,19 @@ export default function App() {
         : `Updated price for (${piece.code}) to ${formatMoney(normalizedPrice)}`
     );
 
-    upsertSingleProductInFirestore(updatedPiece).catch(() => {
-      // Local edit persists immediately when offline or guest
-    });
+    upsertSingleProductInFirestore(updatedPiece)
+      .then((saved) => {
+        if (saved) {
+          setAdminStatusNote(
+            isAr
+              ? `تم حفظ سعر (${piece.code}) الجديد (${formatMoney(normalizedPrice)}) في Firestore`
+              : `Saved price for (${piece.code}) (${formatMoney(normalizedPrice)}) in Firestore`
+          );
+        }
+      })
+      .catch(() => {
+        // Local edit persists immediately when offline or guest
+      });
   };
 
   const handleDeletePiece = (pieceId: string) => {
@@ -2173,6 +2607,11 @@ export default function App() {
       ...CAPSULE_PIECES,
     ].find((item) => item.id === pieceId);
 
+    firestoreProductsRef.current.delete(pieceId);
+    setCatalogPieces((prev) => prev.filter((item) => item.id !== pieceId));
+    setRemoteDeletedIds((prev) =>
+      prev.includes(pieceId) ? prev : [...prev, pieceId]
+    );
     setDeletedModelIds((prev) =>
       prev.includes(pieceId) ? prev : [...prev, pieceId]
     );
@@ -2202,17 +2641,32 @@ export default function App() {
         : `Deleted product (${targetPiece?.code ?? pieceId})`
     );
 
-    deleteProductFromFirestore(pieceId).catch(() => {
-      // Local deletion remains persistent cleanly
-    });
+    deleteProductFromFirestore(pieceId)
+      .then((deleted) => {
+        if (deleted) {
+          setAdminStatusNote(
+            isAr
+              ? `تم حذف (${targetPiece?.code ?? pieceId}) وحفظ التغيير في Firestore`
+              : `Deleted (${targetPiece?.code ?? pieceId}) in Firestore`
+          );
+        }
+      })
+      .catch(() => {
+        // Local deletion remains persistent cleanly
+      });
   };
 
   const handleRestoreDeletedModels = () => {
+    const toRestore = Array.from(new Set([...deletedModelIds, ...remoteDeletedIds]));
     setDeletedModelIds([]);
+    setRemoteDeletedIds([]);
     setPendingDeleteId(null);
     setAdminStatusNote(
       isAr ? 'تمت استعادة المنتجات المحذوفة' : 'Restored deleted catalog products'
     );
+    for (const id of toRestore) {
+      markStorefrontProductDeleted(id, false).catch(() => {});
+    }
   };
 
   const renderCardAdminControls = (piece: CapsulePiece) => {
@@ -2421,7 +2875,10 @@ export default function App() {
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const deletedIdSet = useMemo(() => new Set(deletedModelIds), [deletedModelIds]);
+  const deletedIdSet = useMemo(
+    () => new Set([...deletedModelIds, ...remoteDeletedIds]),
+    [deletedModelIds, remoteDeletedIds]
+  );
 
   const liveSheetByCode = useMemo(() => {
     const map = new Map<string, CapsulePiece>();
@@ -2882,7 +3339,7 @@ export default function App() {
   const availableFilterColors = useMemo(() => {
     const present = new Set<ColorId>();
     for (const piece of allPiecesForLookup) {
-      for (const cid of piece.availableColors) {
+      for (const cid of piece.availableColors ?? []) {
         present.add(cid);
       }
     }
@@ -3556,8 +4013,8 @@ export default function App() {
                                   </span>
                                   <span className="header-bell-item-time">
                                     {isAr
-                                      ? ROLE_METADATA[partner.role].shortAr
-                                      : ROLE_METADATA[partner.role].shortEn}
+                                      ? (ROLE_METADATA[partner.role] ?? ROLE_METADATA.artisan).shortAr
+                                      : (ROLE_METADATA[partner.role] ?? ROLE_METADATA.artisan).shortEn}
                                   </span>
                                 </div>
                                 <strong>{partner.facilityName || partner.fullName}</strong>
@@ -3608,6 +4065,57 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              className={`header-line-btn header-admin-lock-btn${adminMode ? ' is-active' : ''}`}
+              onClick={handleAdminGateClick}
+              aria-pressed={adminMode}
+              aria-label={
+                adminMode
+                  ? isAr
+                    ? 'خروج من وضع الإدارة'
+                    : 'Exit Admin Mode'
+                  : isAr
+                    ? 'باب دخول الإدارة'
+                    : 'Admin Mode Login'
+              }
+              title={
+                adminMode
+                  ? isAr
+                    ? 'وضع الإدارة مفعل — اضغطي للخروج'
+                    : 'Admin Mode Active — Click to Exit'
+                  : isAr
+                    ? 'دخول الإدارة'
+                    : 'Admin Access'
+              }
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                {adminMode ? (
+                  <path
+                    d="M7 11V7a5 5 0 0 1 9.7-1.7M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Zm6 4v2"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <path
+                    d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2Zm10-10V7a4 4 0 1 0-8 0v4"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+              </svg>
+            </button>
 
             <button
               type="button"
@@ -4072,7 +4580,13 @@ export default function App() {
                     catalogPieces.find((p) => p.id === item.pieceId) ??
                     CAPSULE_PIECES.find((p) => p.id === item.pieceId);
                   if (!piece) return null;
-                  return { piece, color: COLOR_MAP[item.colorId] };
+                  return {
+                    piece,
+                    color:
+                      COLOR_MAP[item.colorId] ??
+                      COLOR_MAP[piece.defaultColor] ??
+                      COLOR_MAP['pastel-lavender'],
+                  };
                 })
                 .filter(
                   (
@@ -4094,50 +4608,52 @@ export default function App() {
 
               return (
                 <div className="shop-look-hero-grid">
-                  {/* 65% Width Sharp-Cornered Editorial Model Image */}
-                  <div className="shop-look-media">
-                    {!brokenImages[activeHeroLook.id] ? (
-                      <img
-                        src={
-                          customPhotos[activeHeroLook.id] ?? activeHeroLook.image
-                        }
-                        alt={
-                          isAr
-                            ? activeHeroLook.arabicImageAlt
-                            : activeHeroLook.imageAlt
-                        }
-                        className="shop-look-media-img"
-                        style={{
-                          objectPosition: customPhotos[activeHeroLook.id]
-                            ? 'center'
-                            : (activeHeroLook.imagePosition ?? 'center 20%'),
-                        }}
-                        referrerPolicy="no-referrer"
-                        onError={() =>
-                          setBrokenImages((prev) => ({
-                            ...prev,
-                            [activeHeroLook.id]: true,
-                          }))
-                        }
-                      />
-                    ) : (
-                      <AtelierGarmentPlate
-                        variant="solace"
-                        colorId={activeHeroLook.items[0].colorId}
-                        code={
-                          isAr
-                            ? activeHeroLook.arabicNumber
-                            : activeHeroLook.number
-                        }
-                        title={
-                          isAr
-                            ? activeHeroLook.arabicTitle
-                            : activeHeroLook.title
-                        }
-                        weightLabel={`${heroLookPieces.length} ${pieceWord(heroLookPieces.length)}`}
-                        lang={lang}
-                      />
-                    )}
+                  {/* 65% Width Unobstructed Frameless Editorial Model Canvas */}
+                  <div className="shop-look-media-col">
+                    <div className="shop-look-media">
+                      {!brokenImages[activeHeroLook.id] ? (
+                        <img
+                          src={
+                            customPhotos[activeHeroLook.id] ?? activeHeroLook.image
+                          }
+                          alt={
+                            isAr
+                              ? activeHeroLook.arabicImageAlt
+                              : activeHeroLook.imageAlt
+                          }
+                          className="shop-look-media-img"
+                          style={{
+                            objectPosition: customPhotos[activeHeroLook.id]
+                              ? 'center'
+                              : (activeHeroLook.imagePosition ?? 'center 20%'),
+                          }}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenImages((prev) => ({
+                              ...prev,
+                              [activeHeroLook.id]: true,
+                            }))
+                          }
+                        />
+                      ) : (
+                        <AtelierGarmentPlate
+                          variant="solace"
+                          colorId={activeHeroLook.items[0].colorId}
+                          code={
+                            isAr
+                              ? activeHeroLook.arabicNumber
+                              : activeHeroLook.number
+                          }
+                          title={
+                            isAr
+                              ? activeHeroLook.arabicTitle
+                              : activeHeroLook.title
+                          }
+                          weightLabel={`${heroLookPieces.length} ${pieceWord(heroLookPieces.length)}`}
+                          lang={lang}
+                        />
+                      )}
+                    </div>
 
                     <div
                       className="shop-look-switcher"
@@ -4461,13 +4977,12 @@ export default function App() {
                         className="occasion-card-img"
                       />
                     )}
-                    <div className="occasion-card-scrim" aria-hidden="true" />
-                    <h3 className="occasion-card-overlay-title">
-                      {isAr ? occ.arShort : occ.enShort}
-                    </h3>
                   </div>
 
                   <div className="occasion-card-body">
+                    <h3 className="occasion-card-overlay-title">
+                      {isAr ? occ.arShort : occ.enShort}
+                    </h3>
                     <p className="occasion-card-desc">
                       {isAr ? occ.arDesc : occ.enDesc}
                     </p>
@@ -4516,7 +5031,10 @@ export default function App() {
                     if (!piece) return null;
                     return {
                       piece,
-                      color: COLOR_MAP[item.colorId],
+                      color:
+                        COLOR_MAP[item.colorId] ??
+                        COLOR_MAP[piece.defaultColor] ??
+                        COLOR_MAP['pastel-lavender'],
                     };
                   })
                   .filter(
@@ -5172,7 +5690,10 @@ export default function App() {
               renderCardAdminControls={renderCardAdminControls}
               renderCardPriceBlock={renderCardPriceBlock}
               getSectionLabel={(piece) => {
-                const baseCat = CATEGORY_LABELS[piece.category][lang];
+                const baseCat = (
+                  CATEGORY_LABELS[piece.category] ??
+                  CATEGORY_LABELS['Capsule Editions']
+                )[lang];
                 const attrDesigner = findDesignerBySku(designers, piece.code);
                 return attrDesigner
                   ? `${baseCat} · ${isAr ? attrDesigner.arabicName : attrDesigner.name}`
@@ -5263,12 +5784,16 @@ export default function App() {
                   <div className="suite-piece-list tabular-nums">
                     {catalogPieces.map((p) => {
                       const sel = getPieceSelection(p);
+                      const selColor =
+                        COLOR_MAP[sel.colorId] ??
+                        COLOR_MAP[p.defaultColor] ??
+                        COLOR_MAP['pastel-lavender'];
                       return (
                         <div key={p.id} className="suite-piece-row">
                           <span>
                             {isAr
-                              ? `${p.arabicName} (${COLOR_MAP[sel.colorId].arabicName}، ${sel.size})`
-                              : `${p.name} (${COLOR_MAP[sel.colorId].name}, ${sel.size})`}
+                              ? `${p.arabicName} (${selColor.arabicName}، ${sel.size})`
+                              : `${p.name} (${selColor.name}, ${sel.size})`}
                           </span>
                           <span>{formatMoney(p.price)}</span>
                         </div>
@@ -6234,17 +6759,24 @@ export default function App() {
             <button
               type="button"
               className={`footer-admin-btn${adminMode ? ' is-active' : ''}`}
-              onClick={() => {
-                setAdminMode((prev) => !prev);
-                setAdminStatusNote(null);
-              }}
+              onClick={handleAdminGateClick}
               title={
-                isAr
-                  ? 'لوحة الإدارة السريعة (Alt+A)'
-                  : 'Quick Admin Mode (Alt+A)'
+                adminMode
+                  ? isAr
+                    ? 'خروج من وضع الإدارة (Alt+A)'
+                    : 'Exit Admin Mode (Alt+A)'
+                  : isAr
+                    ? 'باب دخول الإدارة (Alt+A)'
+                    : 'Admin Mode Login (Alt+A)'
               }
               aria-label={
-                isAr ? 'تبديل وضع الإدارة السريعة' : 'Toggle Quick Admin Mode'
+                adminMode
+                  ? isAr
+                    ? 'خروج من وضع الإدارة'
+                    : 'Exit Admin Mode'
+                  : isAr
+                    ? 'باب دخول الإدارة'
+                    : 'Admin Mode Login'
               }
               aria-pressed={adminMode}
             >
@@ -6255,19 +6787,55 @@ export default function App() {
                 fill="none"
                 aria-hidden="true"
               >
-                <path
-                  d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2Zm10-10V7a4 4 0 1 0-8 0v4"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
+                {adminMode ? (
+                  <path
+                    d="M7 11V7a5 5 0 0 1 9.7-1.7M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Zm6 4v2"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <path
+                    d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2Zm10-10V7a4 4 0 1 0-8 0v4"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
               </svg>
             </button>
             </div>
           </div>
         </div>
       </footer>
+
+      {adminMode && (
+        <button
+          type="button"
+          className="admin-corner-exit-btn"
+          onClick={handleExitAdminMode}
+          aria-label={isAr ? 'خروج من وضع الإدارة' : 'Exit Admin Mode'}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>{isAr ? 'خروج من وضع الإدارة' : 'Exit Admin Mode'}</span>
+        </button>
+      )}
 
       {adminMode && (
         <aside
@@ -6382,9 +6950,9 @@ export default function App() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setAdminMode(false)}
+              onClick={handleExitAdminMode}
             >
-              {isAr ? 'إغلاق الإدارة' : 'Exit Admin'}
+              {isAr ? 'خروج من وضع الإدارة' : 'Exit Admin Mode'}
             </button>
           </div>
         </aside>
@@ -6546,34 +7114,39 @@ export default function App() {
               </div>
 
               <div className="qv-fabric-swatch-preview">
-                <span
-                  className="qv-swatch-chip"
-                  style={{
-                    backgroundColor:
-                      COLOR_MAP[getPieceSelection(quickViewPiece).colorId].hex,
-                  }}
-                />
-                <div className="qv-swatch-caption">
-                  <strong>
-                    {isAr ? 'اللون المختار:' : 'Selected Shade:'}{' '}
-                    {isAr
-                      ? COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
-                          .arabicName
-                      : COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
-                          .name}
-                  </strong>
-                  <span>
-                    {quickViewPiece.image &&
-                    getPieceSelection(quickViewPiece).colorId !==
-                      quickViewPiece.defaultColor
-                      ? isAr
-                        ? `صورة الأتيليه تعرض لون ${COLOR_MAP[quickViewPiece.defaultColor].arabicName}؛ العيّنة تعكس لون ${COLOR_MAP[getPieceSelection(quickViewPiece).colorId].arabicName}.`
-                        : `Atelier photo displays ${COLOR_MAP[quickViewPiece.defaultColor].name}; swatch reflects ${COLOR_MAP[getPieceSelection(quickViewPiece).colorId].name}.`
-                      : isAr
-                        ? quickViewPiece.arabicSpecs.composition
-                        : quickViewPiece.specs.composition}
-                  </span>
-                </div>
+                {(() => {
+                  const qvSelColor =
+                    COLOR_MAP[getPieceSelection(quickViewPiece).colorId] ??
+                    COLOR_MAP[quickViewPiece.defaultColor] ??
+                    COLOR_MAP['pastel-lavender'];
+                  const qvDefColor =
+                    COLOR_MAP[quickViewPiece.defaultColor] ?? qvSelColor;
+                  return (
+                    <>
+                      <span
+                        className="qv-swatch-chip"
+                        style={{ backgroundColor: qvSelColor.hex }}
+                      />
+                      <div className="qv-swatch-caption">
+                        <strong>
+                          {isAr ? 'اللون المختار:' : 'Selected Shade:'}{' '}
+                          {isAr ? qvSelColor.arabicName : qvSelColor.name}
+                        </strong>
+                        <span>
+                          {quickViewPiece.image &&
+                          getPieceSelection(quickViewPiece).colorId !==
+                            quickViewPiece.defaultColor
+                            ? isAr
+                              ? `صورة الأتيليه تعرض لون ${qvDefColor.arabicName}؛ العيّنة تعكس لون ${qvSelColor.arabicName}.`
+                              : `Atelier photo displays ${qvDefColor.name}; swatch reflects ${qvSelColor.name}.`
+                            : isAr
+                              ? quickViewPiece.arabicSpecs.composition
+                              : quickViewPiece.specs.composition}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -6581,7 +7154,10 @@ export default function App() {
               <div>
                 <p className="editorial-kicker" style={{ marginBottom: 6 }}>
                   {quickViewPiece.code} ·{' '}
-                  {CATEGORY_LABELS[quickViewPiece.category][lang]}
+                  {(
+                    CATEGORY_LABELS[quickViewPiece.category] ??
+                    CATEGORY_LABELS['Capsule Editions']
+                  )[lang]}
                 </p>
                 <h2 id="qv-modal-title" className="qv-title">
                   {isAr ? quickViewPiece.arabicName : quickViewPiece.name}
@@ -6599,11 +7175,13 @@ export default function App() {
                 <div className="qv-control-label">
                   <span>{isAr ? 'اللون' : 'Color'}</span>
                   <strong>
-                    {isAr
-                      ? COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
-                          .arabicName
-                      : COLOR_MAP[getPieceSelection(quickViewPiece).colorId]
-                          .name}
+                    {(() => {
+                      const activeCol =
+                        COLOR_MAP[getPieceSelection(quickViewPiece).colorId] ??
+                        COLOR_MAP[quickViewPiece.defaultColor] ??
+                        COLOR_MAP['pastel-lavender'];
+                      return isAr ? activeCol.arabicName : activeCol.name;
+                    })()}
                   </strong>
                 </div>
                 <div
@@ -6615,8 +7193,9 @@ export default function App() {
                       : `Select color for ${quickViewPiece.name}`
                   }
                 >
-                  {quickViewPiece.availableColors.map((cid) => {
+                  {(quickViewPiece.availableColors ?? []).map((cid) => {
                     const c = COLOR_MAP[cid];
+                    if (!c) return null;
                     const isSelected =
                       getPieceSelection(quickViewPiece).colorId === cid;
                     const cLabel = isAr ? c.arabicName : c.name;
@@ -6722,8 +7301,8 @@ export default function App() {
                     <div className="size-guide-header">
                       <span className="size-guide-title">
                         {isAr
-                          ? `دليل المقاسات بالسنتيمتر (سم) · ${CATEGORY_LABELS[quickViewPiece.category].ar}`
-                          : `Size Guide (cm) · ${CATEGORY_LABELS[quickViewPiece.category].en}`}
+                          ? `دليل المقاسات بالسنتيمتر (سم) · ${(CATEGORY_LABELS[quickViewPiece.category] ?? CATEGORY_LABELS['Capsule Editions']).ar}`
+                          : `Size Guide (cm) · ${(CATEGORY_LABELS[quickViewPiece.category] ?? CATEGORY_LABELS['Capsule Editions']).en}`}
                       </span>
                       <button
                         type="button"
@@ -6743,7 +7322,10 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {SIZE_GUIDE_BY_CATEGORY[quickViewPiece.category].map(
+                        {(
+                          SIZE_GUIDE_BY_CATEGORY[quickViewPiece.category] ??
+                          SIZE_GUIDE_BY_CATEGORY['Capsule Editions']
+                        ).map(
                           (row) => {
                             const isSelectedRow =
                               getPieceSelection(quickViewPiece).size ===
@@ -7452,6 +8034,128 @@ export default function App() {
           </div>
         )}
       </aside>
+
+      {adminPinModalOpen && (
+        <div
+          className="admin-pin-backdrop"
+          role="presentation"
+          onClick={() => {
+            setAdminPinModalOpen(false);
+            setAdminPinError(null);
+          }}
+        >
+          <div
+            className="admin-pin-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-pin-title"
+            dir={isAr ? 'rtl' : 'ltr'}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="admin-pin-header">
+              <div className="admin-pin-heading">
+                <span className="admin-pin-kicker">
+                  {isAr ? 'باب دخول الإدارة · وصول خاص' : 'ADMIN GATEWAY · PRIVATE ACCESS'}
+                </span>
+                <h2 id="admin-pin-title" className="admin-pin-title">
+                  {isAr ? 'تفعيل وضع الإدارة' : 'Unlock Admin Mode'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="admin-pin-close-btn"
+                aria-label={isAr ? 'إغلاق نافذة دخول الإدارة' : 'Close Admin PIN dialog'}
+                onClick={() => {
+                  setAdminPinModalOpen(false);
+                  setAdminPinError(null);
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="admin-pin-desc">
+              {isAr
+                ? 'أدخلي رمز الدخول لإظهار أدوات إدارة الموديلات والصور والأسعار، مع الحفاظ على واجهة الزبائن نظيفة للزوار.'
+                : 'Enter the Admin PIN to reveal product, image, and pricing management controls while keeping the customer storefront pristine.'}
+            </p>
+
+            <form className="admin-pin-form" onSubmit={handleAdminPinSubmit}>
+              <label htmlFor="lf-admin-pin-field" className="admin-pin-label">
+                {isAr ? 'رمز الدخول السري (PIN)' : 'Admin PIN / Passcode'}
+              </label>
+              <div className="admin-pin-input-wrap">
+                <input
+                  ref={adminPinInputRef}
+                  id="lf-admin-pin-field"
+                  type={adminPinShow ? 'text' : 'password'}
+                  inputMode="text"
+                  autoComplete="current-password"
+                  className={`admin-pin-input${adminPinError ? ' has-error' : ''}`}
+                  value={adminPinInput}
+                  placeholder="••••"
+                  onChange={(e) => {
+                    setAdminPinInput(e.target.value);
+                    if (adminPinError) setAdminPinError(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="admin-pin-eye-btn"
+                  onClick={() => setAdminPinShow((prev) => !prev)}
+                  aria-label={
+                    adminPinShow
+                      ? isAr
+                        ? 'إخفاء الرمز'
+                        : 'Hide PIN'
+                      : isAr
+                        ? 'إظهار الرمز'
+                        : 'Show PIN'
+                  }
+                >
+                  {adminPinShow ? (isAr ? 'إخفاء' : 'Hide') : isAr ? 'إظهار' : 'Show'}
+                </button>
+              </div>
+
+              {adminPinError && (
+                <p className="admin-pin-error" role="alert">
+                  {adminPinError}
+                </p>
+              )}
+
+              <div className="admin-pin-actions">
+                <button type="submit" className="btn btn-primary btn-full">
+                  {isAr ? 'دخول وضع الإدارة' : 'Unlock Admin Mode'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-gold-outline btn-full"
+                  disabled={adminGoogleAuthBusy}
+                  onClick={handleAdminGoogleLogin}
+                >
+                  {adminGoogleAuthBusy
+                    ? isAr
+                      ? 'جاري تسجيل الدخول بحساب الإدارة...'
+                      : 'Signing in with Google Admin...'
+                    : isAr
+                      ? 'تسجيل الدخول السريع بحساب الإدارة (Google)'
+                      : 'Quick Admin Sign-In (Google)'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-full"
+                  onClick={() => {
+                    setAdminPinModalOpen(false);
+                    setAdminPinError(null);
+                  }}
+                >
+                  {isAr ? 'البقاء في وضع الزبون' : 'Stay in Customer View'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {shareToastMsg && (
         <div className="share-toast-banner" role="status" aria-live="polite">

@@ -28,6 +28,7 @@ import {
   getPiecePrimaryOccasion,
   getPiecePrimarySeason,
 } from '../data/capsule';
+import { uploadImageToFirebaseStorage } from '../firebase/client';
 
 interface AddModelModalProps {
   open: boolean;
@@ -139,6 +140,7 @@ export function AddModelModal({
   const [arabicDesc, setArabicDesc] = useState<string>(
     editingPiece?.arabicTagline ?? ''
   );
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const inventoryStats = useMemo(() => {
@@ -158,7 +160,9 @@ export function AddModelModal({
         p.code.toLowerCase().includes(q) ||
         p.arabicName.toLowerCase().includes(q) ||
         p.name.toLowerCase().includes(q) ||
-        CATEGORY_LABELS[p.category].ar.toLowerCase().includes(q)
+        (CATEGORY_LABELS[p.category] ?? CATEGORY_LABELS['Capsule Editions']).ar
+          .toLowerCase()
+          .includes(q)
     );
   }, [existingPieces, catalogSearch]);
 
@@ -173,18 +177,42 @@ export function AddModelModal({
 
   if (!open) return null;
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImagePreview(reader.result);
-        setImageUrlInput('');
-      }
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    if (!file) return;
+
+    setErrorMsg(null);
+    setIsUploadingPhoto(true);
+    const localObjectUrl = URL.createObjectURL(file);
+    setImagePreview(localObjectUrl);
+    setImageUrlInput('');
+
+    const itemKey =
+      editingPiece?.id ||
+      code.trim() ||
+      name.trim() ||
+      `model-${Date.now().toString(36)}`;
+
+    try {
+      const downloadUrl = await uploadImageToFirebaseStorage(
+        file,
+        itemKey,
+        'products'
+      );
+      setImagePreview(downloadUrl);
+      setImageUrlInput(downloadUrl);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setErrorMsg(
+        isAr
+          ? `تعذر رفع الصورة إلى Firebase Storage${msg ? `: ${msg}` : '.'}`
+          : `Could not upload image to Firebase Storage${msg ? `: ${msg}` : '.'}`
+      );
+    } finally {
+      URL.revokeObjectURL(localObjectUrl);
+      setIsUploadingPhoto(false);
+    }
   };
 
   const toggleColor = (cid: ColorId) => {
@@ -260,6 +288,7 @@ export function AddModelModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (isUploadingPhoto) return;
     const cleanCode = code.trim().toUpperCase();
     const cleanAr = arabicName.trim();
     const cleanEn = name.trim() || cleanAr;
@@ -289,8 +318,11 @@ export function AddModelModal({
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '');
     const id = editingPiece?.id ?? `${safeSlug || 'model'}-${Date.now().toString(36)}`;
+    const resolvedInputUrl = imageUrlInput.trim();
+    const resolvedPreview =
+      imagePreview && !imagePreview.startsWith('blob:') ? imagePreview : '';
     const finalImage =
-      imagePreview || imageUrlInput.trim() || editingPiece?.image || undefined;
+      resolvedInputUrl || resolvedPreview || editingPiece?.image || undefined;
     const defaultColor = selectedColors[0] ?? 'chocolate-brown';
     const fabricMeta = FABRIC_TROUSER_TYPES.find(
       (f) => f.id === fabricTrouserType
@@ -517,7 +549,11 @@ export function AddModelModal({
                     <div className="add-model-catalog-info">
                       <strong>{isAr ? item.arabicName : item.name}</strong>
                       <span>
-                        {CATEGORY_LABELS[item.category][lang]} · ${item.price}
+                        {(
+                          CATEGORY_LABELS[item.category] ??
+                          CATEGORY_LABELS['Capsule Editions']
+                        )[lang]}{' '}
+                        · ${item.price}
                         {typeof item.totalProducedUnits === 'number' &&
                         item.totalProducedUnits > 0
                           ? isAr
@@ -893,15 +929,22 @@ export function AddModelModal({
               {isAr ? 'صورة المنتج' : 'Product Photography'}
             </span>
             <div className="sheets-input-row">
-              <label className="btn btn-gold-outline" style={{ cursor: 'pointer' }}>
+              <label className="btn btn-gold-outline" style={{ cursor: isUploadingPhoto ? 'wait' : 'pointer' }}>
                 <input
                   type="file"
                   accept="image/*"
                   className="sr-only-file"
+                  disabled={isUploadingPhoto}
                   onChange={handleFileChange}
                 />
                 <span>
-                  {isAr ? 'اختيار صورة من جهازك' : 'Upload Photo from Device'}
+                  {isUploadingPhoto
+                    ? isAr
+                      ? 'جاري الرفع...'
+                      : 'Uploading...'
+                    : isAr
+                      ? 'اختيار صورة من جهازك'
+                      : 'Upload Photo from Device'}
                 </span>
               </label>
               <input
@@ -951,14 +994,22 @@ export function AddModelModal({
           </div>
 
           <div className="sheets-actions-wrap">
-            <button type="submit" className="btn btn-primary">
-              {isEditing
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isUploadingPhoto}
+            >
+              {isUploadingPhoto
                 ? isAr
-                  ? 'حفظ التعديلات'
-                  : 'Save Changes'
-                : isAr
-                  ? 'إضافة المنتج للمتجر'
-                  : 'Add Product to Boutique'}
+                  ? 'جاري رفع الصورة...'
+                  : 'Uploading Photo...'
+                : isEditing
+                  ? isAr
+                    ? 'حفظ التعديلات'
+                    : 'Save Changes'
+                  : isAr
+                    ? 'إضافة المنتج للمتجر'
+                    : 'Add Product to Boutique'}
             </button>
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               {isAr ? 'إلغاء' : 'Cancel'}

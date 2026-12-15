@@ -239,10 +239,19 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
             const cardIdx = (safeIndex + offset) % total;
             const piece = pieces[cardIdx];
             const isFront = offset === 0;
-            const defaultColorObj = COLOR_MAP[piece.defaultColor];
+            const defaultColorObj =
+              COLOR_MAP[piece.defaultColor] ?? COLOR_MAP['pastel-lavender'];
             const currentSelection = getPieceSelection(piece);
-            const activeColorObj = COLOR_MAP[currentSelection.colorId];
-            const pieceSpecs = isAr ? piece.arabicSpecs : piece.specs;
+            const activeColorObj =
+              COLOR_MAP[currentSelection.colorId] ?? defaultColorObj;
+            const pieceSpecs =
+              (isAr ? piece.arabicSpecs : piece.specs) ?? {
+                composition: '',
+                weight: '',
+                origin: '',
+                construction: '',
+                care: '',
+              };
             const isWishlisted = wishlist.includes(piece.id);
             const pieceTitle = isAr ? piece.arabicName : piece.name;
             const pieceSizes = piece.availableSizes ?? SIZES;
@@ -299,13 +308,12 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                   </span>
                 )}
 
-                {/* Top Compact Media Frame */}
-                <div className="deck-card-visual">
-                  {/* Top-start Wishlist + Share actions */}
-                  <div
-                    className="deck-visual-actions"
-                    onClick={(e) => e.stopPropagation()}
-                  >
+                {/* Top Editorial Meta Strip (Wishlist, Share & Active Shade) */}
+                <div
+                  className="deck-card-top-meta"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="deck-visual-actions">
                     <button
                       type="button"
                       className={`deck-icon-btn${isWishlisted ? ' is-wishlisted' : ''}`}
@@ -386,7 +394,7 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                     </button>
                   </div>
 
-                  {/* Active Color Label Badge in Top Corner */}
+                  {/* Active Color Label */}
                   <div className="deck-color-badge">
                     <span
                       className="deck-color-badge-dot"
@@ -397,6 +405,10 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                       {isAr ? activeColorObj.arabicName : activeColorObj.name}
                     </span>
                   </div>
+                </div>
+
+                {/* Unobstructed Frameless Garment Imagery */}
+                <div className="deck-card-visual">
 
                   {(customPhotos[piece.id] || piece.image) &&
                   !brokenImages[piece.id] ? (
@@ -481,8 +493,13 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                           : `Select shade for ${piece.name}`
                       }
                     >
-                      {piece.availableColors.map((cid) => {
+                      {(Array.isArray(piece.availableColors) &&
+                      piece.availableColors.length > 0
+                        ? piece.availableColors
+                        : [defaultColorObj.id]
+                      ).map((cid) => {
                         const c = COLOR_MAP[cid];
+                        if (!c) return null;
                         const isSelected = currentSelection.colorId === cid;
                         const cLabel = isAr ? c.arabicName : c.name;
                         return (

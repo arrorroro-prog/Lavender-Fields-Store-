@@ -193,7 +193,9 @@ export function LavenderStoriesSection({
                         }`}
                         referrerPolicy="no-referrer"
                       />
-                      <div className="story-reel-scrim" aria-hidden="true" />
+                      {(inIntroStage || inOutroStage) && (
+                        <div className="story-reel-scrim" aria-hidden="true" />
+                      )}
 
                       {/* Intro / Outro Story Cards Inside Motion Reel */}
                       {inIntroStage && (
@@ -244,53 +246,55 @@ export function LavenderStoriesSection({
                           </svg>
                         </button>
                       )}
-
-                      <div className="story-reel-controls">
-                        <button
-                          type="button"
-                          className="story-reel-ctrl-btn"
-                          onClick={() => toggleStoryPlay(chapter.id)}
-                        >
-                          {isPlaying
-                            ? isAr
-                              ? 'إيقاف مؤقت'
-                              : 'Pause'
-                            : isAr
-                              ? 'تشغيل الحكاية'
-                              : 'Play Story'}
-                        </button>
-
-                        <div
-                          className="story-reel-track"
-                          role="progressbar"
-                          aria-valuenow={Math.round(progressPct)}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                        >
-                          <div
-                            className="story-reel-fill"
-                            style={{ width: `${progressPct}%` }}
-                          />
-                        </div>
-
-                        <label className="story-video-upload-btn">
-                          <input
-                            type="file"
-                            accept="video/*"
-                            className="sr-only-file"
-                            aria-label={
-                              isAr
-                                ? `رفع ملف فيديو مخصص لـ ${chapter.chapterNameAr}`
-                                : `Upload custom video file for ${chapter.chapterNameEn}`
-                            }
-                            onChange={(e) => handleVideoUpload(chapter.id, e)}
-                          />
-                          <span>{isAr ? 'رفع فيديو' : 'Upload MP4'}</span>
-                        </label>
-                      </div>
                     </>
                   )}
                 </div>
+
+                {!hasUploadedVideo && (
+                  <div className="story-reel-controls">
+                    <button
+                      type="button"
+                      className="story-reel-ctrl-btn"
+                      onClick={() => toggleStoryPlay(chapter.id)}
+                    >
+                      {isPlaying
+                        ? isAr
+                          ? 'إيقاف مؤقت'
+                          : 'Pause'
+                        : isAr
+                          ? 'تشغيل الحكاية'
+                          : 'Play Story'}
+                    </button>
+
+                    <div
+                      className="story-reel-track"
+                      role="progressbar"
+                      aria-valuenow={Math.round(progressPct)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className="story-reel-fill"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+
+                    <label className="story-video-upload-btn">
+                      <input
+                        type="file"
+                        accept="video/*"
+                        className="sr-only-file"
+                        aria-label={
+                          isAr
+                            ? `رفع ملف فيديو مخصص لـ ${chapter.chapterNameAr}`
+                            : `Upload custom video file for ${chapter.chapterNameEn}`
+                        }
+                        onChange={(e) => handleVideoUpload(chapter.id, e)}
+                      />
+                      <span>{isAr ? 'رفع فيديو' : 'Upload MP4'}</span>
+                    </label>
+                  </div>
+                )}
 
                 {/* Chapter Narrative Summary */}
                 <div className="story-card-copy">
