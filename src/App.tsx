@@ -585,11 +585,17 @@ export default function App() {
   const [activeFabricTrouser, setActiveFabricTrouser] = useState<'all' | FabricTrouserType>('all');
   const [activeTopSubcategory, setActiveTopSubcategory] = useState<'all' | TopsSubcategory>('all');
   const [activeCoatSubcategory, setActiveCoatSubcategory] = useState<'all' | CoatSubcategory>('all');
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState<boolean>(false);
+  const [featuredLookId, setFeaturedLookId] = useState<string>('look-4');
   const seasonsDropdownRef = useRef<HTMLDivElement | null>(null);
   const denimDropdownRef = useRef<HTMLDivElement | null>(null);
   const fabricsDropdownRef = useRef<HTMLDivElement | null>(null);
   const topsDropdownRef = useRef<HTMLDivElement | null>(null);
   const coatsDropdownRef = useRef<HTMLDivElement | null>(null);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Story chapter spotlight & share confirmation toast
   const [focusedStoryId, setFocusedStoryId] = useState<string | null>(null);
@@ -1772,6 +1778,9 @@ export default function App() {
       if (bellDropdownRef.current && !bellDropdownRef.current.contains(target)) {
         setBellMenuOpen(false);
       }
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(target)) {
+        setFilterPopoverOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
@@ -1787,6 +1796,10 @@ export default function App() {
       if (e.key === 'Escape') {
         if (bellMenuOpen) {
           setBellMenuOpen(false);
+        } else if (filterPopoverOpen) {
+          setFilterPopoverOpen(false);
+        } else if (searchOpen) {
+          setSearchOpen(false);
         } else if (clientCareModalOpen) {
           setClientCareModalOpen(false);
         } else if (communityPortalOpen) {
@@ -1825,7 +1838,9 @@ export default function App() {
     denimDropdownOpen,
     drawerOpen,
     fabricsDropdownOpen,
+    filterPopoverOpen,
     quickViewPieceId,
+    searchOpen,
     seasonsDropdownOpen,
     sheetsModalOpen,
     topsDropdownOpen,
@@ -1929,6 +1944,7 @@ export default function App() {
     setColorFilter('all');
     setFabricFilter('all');
     setShowWishlistOnly(false);
+    setSearchQuery('');
   };
 
   const handleSaveDesigner = (saved: DesignerProfile) => {
@@ -2732,7 +2748,9 @@ export default function App() {
     [designerFilterId, designers]
   );
 
-  // Filtered & sorted capsule pieces for 3-column gallery
+  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
+
+  // Filtered & sorted capsule pieces for gallery
   const hasActiveFilters =
     activeFilter !== 'All' ||
     seasonFilter !== 'all' ||
@@ -2741,13 +2759,24 @@ export default function App() {
     priceSort !== 'featured' ||
     colorFilter !== 'all' ||
     fabricFilter !== 'all' ||
-    showWishlistOnly;
+    showWishlistOnly ||
+    normalizedSearchQuery.length > 0;
+
+  const activeAdvancedFilterCount =
+    (seasonFilter !== 'all' ? 1 : 0) +
+    (occasionFilter !== 'all' ? 1 : 0) +
+    (priceSort !== 'featured' ? 1 : 0) +
+    (fabricFilter !== 'all' ? 1 : 0) +
+    (colorFilter !== 'all' ? 1 : 0) +
+    (showWishlistOnly ? 1 : 0) +
+    (normalizedSearchQuery.length > 0 ? 1 : 0);
 
   const isSmartCrossCatalogActive =
     activeFilter === 'All' &&
     (seasonFilter !== 'all' ||
       occasionFilter !== 'all' ||
-      designerFilterId !== null);
+      designerFilterId !== null ||
+      normalizedSearchQuery.length > 0);
 
   const sourceCatalogCount = isSmartCrossCatalogActive
     ? allPiecesForLookup.length
@@ -2804,6 +2833,22 @@ export default function App() {
       if (showWishlistOnly && !wishlist.includes(piece.id)) {
         return false;
       }
+      if (normalizedSearchQuery) {
+        const haystack = [
+          piece.name,
+          piece.arabicName,
+          piece.code,
+          piece.category,
+          CATEGORY_LABELS[piece.category]?.ar ?? '',
+          piece.tagline,
+          piece.arabicTagline,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(normalizedSearchQuery)) {
+          return false;
+        }
+      }
       return true;
     });
 
@@ -2824,6 +2869,7 @@ export default function App() {
     fabricFilter,
     fabricsCatalogCombined,
     isSmartCrossCatalogActive,
+    normalizedSearchQuery,
     occasionFilter,
     priceSort,
     seasonFilter,
@@ -3146,7 +3192,43 @@ export default function App() {
 
   return (
     <>
-      {/* TOP BAR CONTRACT: 3 Zones */}
+      {/* TOP ANNOUNCEMENT BAR: Bundle Discounts & Free Shipping */}
+      <div className="top-announcement-bar">
+        <div className="container top-announcement-inner">
+          <div className="top-announcement-offers tabular-nums">
+            <span>{isAr ? '2 قطع: خصم 10%' : '2 Pieces: 10% Off'}</span>
+            <span className="announcement-sep" aria-hidden="true">·</span>
+            <span>{isAr ? '3 قطع: خصم 15%' : '3 Pieces: 15% Off'}</span>
+            <span className="announcement-sep" aria-hidden="true">·</span>
+            <span>{isAr ? '4+ قطع: خصم 20%' : '4+ Pieces: 20% Off'}</span>
+            <span className="announcement-sep" aria-hidden="true">·</span>
+            <span className="announcement-shipping">
+              {isAr ? 'شحن مجاني للطلبات فوق $150' : 'Complimentary shipping $150+'}
+            </span>
+          </div>
+          {bagSummary.totalQty > 0 && (
+            <button
+              type="button"
+              className="announcement-bag-link tabular-nums"
+              onClick={() => setDrawerOpen(true)}
+            >
+              {isAr
+                ? `في الحقيبة: ${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)}${
+                    bagSummary.discountRate > 0
+                      ? ` (خصم ${Math.round(bagSummary.discountRate * 100)}%)`
+                      : ''
+                  }`
+                : `${bagSummary.totalQty} in bag${
+                    bagSummary.discountRate > 0
+                      ? ` (${Math.round(bagSummary.discountRate * 100)}% off)`
+                      : ''
+                  }`}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* MINIMALIST LUXURY STICKY HEADER (64px) */}
       <header className="site-header">
         <div className="container header-inner">
           <a href="#hero" className="brand-lockup">
@@ -3162,604 +3244,66 @@ export default function App() {
             className="header-nav"
             aria-label={isAr ? 'القائمة الرئيسية' : 'Primary navigation'}
           >
-            <a href="#hero" className="nav-link">
-              {isAr ? 'الرئيسية' : 'Home'}
-            </a>
             <a href="#collection" className="nav-link">
               {isAr ? 'التشكيلة الشتوية' : 'Winter Collection'}
             </a>
-
-            <div
-              ref={seasonsDropdownRef}
-              className="nav-dropdown-wrap"
-              onMouseEnter={() => setSeasonsDropdownOpen(true)}
-              onMouseLeave={() => setSeasonsDropdownOpen(false)}
-            >
-              <button
-                type="button"
-                className={`nav-link nav-dropdown-trigger${seasonsDropdownOpen ? ' is-open' : ''}`}
-                aria-expanded={seasonsDropdownOpen}
-                aria-haspopup="true"
-                onClick={() => setSeasonsDropdownOpen((prev) => !prev)}
-              >
-                <span>{isAr ? 'المواسم والمناسبات' : 'Seasons & Occasions'}</span>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="m6 9 6 6 6-6"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-
-              {seasonsDropdownOpen && (
-                <div
-                  className="nav-dropdown-panel is-seasons"
-                  role="menu"
-                  aria-label={
-                    isAr
-                      ? 'المواسم الأربعة والمناسبات الخاصة'
-                      : 'Seasons and Occasions navigation'
-                  }
-                >
-                  <div className="nav-seasons-grid">
-                    <div className="nav-seasons-col">
-                      <span className="nav-seasons-heading">
-                        {isAr ? 'أولاً: المواسم الأربعة' : 'Four Seasons'}
-                      </span>
-                      <div className="nav-season-list">
-                        {SEASON_OPTIONS.map((seasonItem) => (
-                          <button
-                            key={seasonItem.id}
-                            type="button"
-                            className={`nav-season-btn${
-                              seasonItem.isActiveNow ? ' is-featured-now' : ''
-                            }`}
-                            onClick={() => navigateToSeason(seasonItem.id)}
-                          >
-                            <div className="nav-season-title-row">
-                              <strong>
-                                {isAr ? seasonItem.ar : seasonItem.en}
-                              </strong>
-                              {seasonItem.isActiveNow && (
-                                <span className="nav-season-status">
-                                  {isAr
-                                    ? seasonItem.arBadge
-                                    : seasonItem.enBadge}
-                                </span>
-                              )}
-                            </div>
-                            <span className="nav-season-desc">
-                              {isAr
-                                ? seasonItem.arSubtitle
-                                : seasonItem.enSubtitle}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="nav-seasons-col is-occasions">
-                      <div>
-                        <span className="nav-seasons-heading">
-                          {isAr ? 'ثانياً: المناسبات الخاصة' : 'Special Occasions'}
-                        </span>
-                        <div className="nav-season-list" style={{ marginTop: 10 }}>
-                          {OCCASION_OPTIONS.map((occ) => (
-                            <button
-                              key={occ.id}
-                              type="button"
-                              className="nav-season-btn"
-                              onClick={() => navigateToOccasion(occ.id)}
-                            >
-                              <div className="nav-season-title-row">
-                                <strong>{isAr ? occ.ar : occ.en}</strong>
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="nav-dropdown-all-btn"
-                        onClick={() => navigateToSeason('winter')}
-                      >
-                        {isAr
-                          ? 'تسوّقي تشكيلة الشتاء النشطة الآن'
-                          : 'Shop Active Winter Collection'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div
-              ref={denimDropdownRef}
-              className="nav-dropdown-wrap"
-              onMouseEnter={() => setDenimDropdownOpen(true)}
-              onMouseLeave={() => setDenimDropdownOpen(false)}
-            >
-              <button
-                type="button"
-                className={`nav-link nav-dropdown-trigger${denimDropdownOpen ? ' is-open' : ''}`}
-                aria-expanded={denimDropdownOpen}
-                aria-haspopup="true"
-                onClick={() => setDenimDropdownOpen((prev) => !prev)}
-              >
-                <span>{isAr ? 'الجينز' : 'Denim'}</span>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="m6 9 6 6 6-6"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-
-              {denimDropdownOpen && (
-                <div
-                  className="nav-dropdown-panel"
-                  role="menu"
-                  aria-label={isAr ? 'أقسام الجينز' : 'Denim sub-sections'}
-                >
-                  <div className="nav-dropdown-cols">
-                    <div className="nav-dropdown-col">
-                      <button
-                        type="button"
-                        className="nav-dropdown-sublink"
-                        onClick={() => navigateToDenim('jeans', 'all')}
-                      >
-                        <strong>{DENIM_SUBCATEGORY_LABELS.jeans[lang]}</strong>
-                        <span>
-                          {isAr ? '10 قصّات مودرن متوفرة' : '10 signature cuts'}
-                        </span>
-                      </button>
-
-                      <div className="nav-cuts-grid">
-                        {DENIM_CUTS.map((cut) => (
-                          <button
-                            key={cut.id}
-                            type="button"
-                            className="nav-cut-btn"
-                            onClick={() => navigateToDenim('jeans', cut.id)}
-                          >
-                            {isAr ? cut.ar : cut.en}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="nav-dropdown-col is-narrow">
-                      <button
-                        type="button"
-                        className="nav-dropdown-sublink"
-                        onClick={() => navigateToDenim('denim-skirts', 'all')}
-                      >
-                        <strong>
-                          {DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]}
-                        </strong>
-                        <span>
-                          {isAr
-                            ? 'تنانير ميدي وماكسي كلوش'
-                            : 'Midi & flared maxi skirts'}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="nav-dropdown-all-btn"
-                        onClick={() => navigateToDenim('all', 'all')}
-                      >
-                        {isAr ? 'عرض جميع موديلات الجينز' : 'View All Denim Pieces'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div
-              ref={fabricsDropdownRef}
-              className="nav-dropdown-wrap"
-              onMouseEnter={() => setFabricsDropdownOpen(true)}
-              onMouseLeave={() => setFabricsDropdownOpen(false)}
-            >
-              <button
-                type="button"
-                className={`nav-link nav-dropdown-trigger${fabricsDropdownOpen ? ' is-open' : ''}`}
-                aria-expanded={fabricsDropdownOpen}
-                aria-haspopup="true"
-                onClick={() => setFabricsDropdownOpen((prev) => !prev)}
-              >
-                <span>{isAr ? 'الأقمشة' : 'Fabrics'}</span>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="m6 9 6 6 6-6"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-
-              {fabricsDropdownOpen && (
-                <div
-                  className="nav-dropdown-panel is-fabrics"
-                  role="menu"
-                  aria-label={
-                    isAr
-                      ? 'بناطيل حسب نوع القماش'
-                      : 'Trousers by Fabric subsections'
-                  }
-                >
-                  <div className="nav-fabrics-panel-inner">
-                    <button
-                      type="button"
-                      className="nav-dropdown-sublink"
-                      onClick={() => navigateToFabric('all')}
-                    >
-                      <strong>
-                        {isAr
-                          ? 'بناطيل حسب نوع القماش'
-                          : 'Trousers by Fabric'}
-                      </strong>
-                      <span>
-                        {isAr
-                          ? '10 أقمشة شتوية فاخرة معتمدة عالمياً'
-                          : '10 signature winter trouser fabrics'}
-                      </span>
-                    </button>
-
-                    <div className="nav-cuts-grid">
-                      {FABRIC_TROUSER_TYPES.map((fab) => (
-                        <button
-                          key={fab.id}
-                          type="button"
-                          className="nav-cut-btn"
-                          onClick={() => navigateToFabric(fab.id)}
-                          title={isAr ? fab.arDesc : fab.enDesc}
-                        >
-                          {isAr ? fab.ar : `${fab.en} (${fab.ar.split(' (')[0]})`}
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      className="nav-dropdown-all-btn"
-                      onClick={() => navigateToFabric('all')}
-                    >
-                      {isAr
-                        ? 'عرض جميع بناطيل الأقمشة الشتوية'
-                        : 'View All Fabric Trousers'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div
-              ref={topsDropdownRef}
-              className="nav-dropdown-wrap"
-              onMouseEnter={() => setTopsDropdownOpen(true)}
-              onMouseLeave={() => setTopsDropdownOpen(false)}
-            >
-              <button
-                type="button"
-                className={`nav-link nav-dropdown-trigger${topsDropdownOpen ? ' is-open' : ''}`}
-                aria-expanded={topsDropdownOpen}
-                aria-haspopup="true"
-                onClick={() => setTopsDropdownOpen((prev) => !prev)}
-              >
-                <span>{isAr ? 'البلوز والكنزات' : 'Tops & Blouses'}</span>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="m6 9 6 6 6-6"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-
-              {topsDropdownOpen && (
-                <div
-                  className="nav-dropdown-panel is-tops"
-                  role="menu"
-                  aria-label={
-                    isAr
-                      ? 'أقسام البلوز والكنزات العشرة'
-                      : 'Tops & Blouses subcategories'
-                  }
-                >
-                  <div className="nav-fabrics-panel-inner">
-                    <button
-                      type="button"
-                      className="nav-dropdown-sublink"
-                      onClick={() => navigateToTop('all')}
-                    >
-                      <strong>
-                        {isAr ? 'البلوز والكنزات' : 'Tops & Blouses'}
-                      </strong>
-                      <span>
-                        {isAr
-                          ? '10 تصنيفات شتوية عالمية من الكنزات والبلوزات'
-                          : '10 curated knitwear, shirts & satin evening styles'}
-                      </span>
-                    </button>
-
-                    <div className="nav-cuts-grid">
-                      {TOPS_SUBCATEGORIES.map((sub) => (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          className="nav-cut-btn"
-                          onClick={() => navigateToTop(sub.id)}
-                          title={isAr ? sub.arDesc : sub.enDesc}
-                        >
-                          {isAr ? sub.ar : `${sub.en} (${sub.ar.split(' (')[0]})`}
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      className="nav-dropdown-all-btn"
-                      onClick={() => navigateToTop('all')}
-                    >
-                      {isAr
-                        ? 'عرض جميع البلوز والكنزات الشتوية'
-                        : 'View All Tops & Blouses'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div
-              ref={coatsDropdownRef}
-              className="nav-dropdown-wrap"
-              onMouseEnter={() => setCoatsDropdownOpen(true)}
-              onMouseLeave={() => setCoatsDropdownOpen(false)}
-            >
-              <button
-                type="button"
-                className={`nav-link nav-dropdown-trigger${coatsDropdownOpen ? ' is-open' : ''}`}
-                aria-expanded={coatsDropdownOpen}
-                aria-haspopup="true"
-                onClick={() => setCoatsDropdownOpen((prev) => !prev)}
-              >
-                <span>{isAr ? 'المعاطف والجاكيتات' : 'Coats & Jackets'}</span>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="m6 9 6 6 6-6"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-
-              {coatsDropdownOpen && (
-                <div
-                  className="nav-dropdown-panel is-coats"
-                  role="menu"
-                  aria-label={
-                    isAr
-                      ? 'أقسام المعاطف والجاكيتات العشرة'
-                      : 'Coats & Jackets subcategories'
-                  }
-                >
-                  <div className="nav-fabrics-panel-inner">
-                    <button
-                      type="button"
-                      className="nav-dropdown-sublink"
-                      onClick={() => navigateToCoat('all')}
-                    >
-                      <strong>
-                        {isAr ? 'المعاطف والجاكيتات' : 'Coats & Jackets'}
-                      </strong>
-                      <span>
-                        {isAr
-                          ? '10 تصنيفات شتوية عالمية من المعاطف والجاكيتات'
-                          : '10 signature wool overcoats, trenches, blazers & puffers'}
-                      </span>
-                    </button>
-
-                    <div className="nav-cuts-grid">
-                      {COAT_SUBCATEGORIES.map((sub) => (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          className="nav-cut-btn"
-                          onClick={() => navigateToCoat(sub.id)}
-                          title={isAr ? sub.arDesc : sub.enDesc}
-                        >
-                          {isAr ? sub.ar : `${sub.en} (${sub.ar.split(' (')[0]})`}
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      className="nav-dropdown-all-btn"
-                      onClick={() => navigateToCoat('all')}
-                    >
-                      {isAr
-                        ? 'عرض جميع المعاطف والجاكيتات الشتوية'
-                        : 'View All Coats & Jackets'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
+            <a href="#lookbook" className="nav-link">
+              {isAr ? 'إطلالات مختارة' : 'Lookbook'}
+            </a>
             <a href="#designers-atelier" className="nav-link">
-              {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
+              {isAr ? 'المصممين' : 'Designers'}
             </a>
-            <a href="#capsule-challenge" className="nav-link">
-              {isAr ? 'تحدي الكبسولة' : 'Challenge'}
-            </a>
-            <a href="#community-map" className="nav-link">
-              {isAr ? 'خريطة المجتمع' : 'Community Map'}
-            </a>
-            <a href="#boutique-story" className="nav-link">
-              {isAr ? 'قصة البوتيك' : 'Boutique Story'}
-            </a>
-            <a href="#contact" className="nav-link">
-              {isAr ? 'تواصل معنا' : 'Contact Us'}
-            </a>
-          </nav>
-
-          <div className="header-actions">
             <button
               type="button"
-              className="join-community-nav-btn"
-              onClick={() => {
-                setCommunityPortalTab('join');
-                setCommunityPortalOpen(true);
-              }}
-            >
-              {isAr ? 'شارك معنا / انضم للمجتمع' : 'Join Community'}
-            </button>
-            <button
-              type="button"
-              className="client-care-nav-btn"
+              className="nav-link nav-text-btn"
               onClick={() => {
                 setBellMenuOpen(false);
                 setCommunityPortalOpen(false);
                 setClientCareModalOpen(true);
               }}
-              aria-label={isAr ? 'خدمة عملاء لافندر فيلدز' : 'Lavender Fields Client Care'}
-              title={isAr ? 'التواصل مع خدمة عملاء لافندر فيلدز' : 'Open Client Care Concierge'}
+            >
+              {isAr ? 'خدمة العملاء' : 'Client Care'}
+            </button>
+          </nav>
+
+          <div className="header-actions">
+            <button
+              type="button"
+              className={`header-line-btn${searchOpen ? ' is-active' : ''}`}
+              aria-expanded={searchOpen}
+              aria-label={isAr ? 'البحث في التشكيلة' : 'Search collection'}
+              title={isAr ? 'بحث' : 'Search'}
+              onClick={() => {
+                setSearchOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    window.setTimeout(() => searchInputRef.current?.focus(), 60);
+                  }
+                  return next;
+                });
+              }}
             >
               <svg
-                width="15"
-                height="15"
+                width="18"
+                height="18"
                 viewBox="0 0 24 24"
                 fill="none"
                 aria-hidden="true"
               >
-                <path
-                  d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                <circle
+                  cx="11"
+                  cy="11"
+                  r="6.5"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.45"
+                />
+                <path
+                  d="m16 16 4.5 4.5"
+                  stroke="currentColor"
+                  strokeWidth="1.45"
                   strokeLinecap="round"
-                  strokeLinejoin="round"
                 />
               </svg>
-              <span>{isAr ? 'خدمة العملاء' : 'Client Care'}</span>
-            </button>
-            <button
-              type="button"
-              className="theme-toggle-btn"
-              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-              aria-label={
-                isDark
-                  ? isAr
-                    ? 'التبديل إلى الوضع النهاري الدافئ'
-                    : 'Switch to Warm Ivory Day Mode'
-                  : isAr
-                    ? 'التبديل إلى الوضع الليلي الفاخر'
-                    : 'Switch to Luxury Obsidian Dark Mode'
-              }
-              title={
-                isDark
-                  ? isAr
-                    ? 'الوضع النهاري الدافئ'
-                    : 'Warm Ivory Mode'
-                  : isAr
-                    ? 'الوضع الليلي الفاخر'
-                    : 'Luxury Dark Mode'
-              }
-            >
-              {isDark ? (
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="12"
-                    cy="12"
-                    r="4"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                  />
-                  <path
-                    d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              ) : (
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              )}
-              <span className="theme-toggle-label">
-                {isDark
-                  ? isAr
-                    ? 'نهاري'
-                    : 'Light'
-                  : isAr
-                    ? 'ليلي'
-                    : 'Dark'}
-              </span>
             </button>
 
             <button
@@ -3779,14 +3323,78 @@ export default function App() {
                 /
               </span>
               <span className={`lang-toggle-option${!isAr ? ' is-active' : ''}`}>
-                English
+                EN
               </span>
+            </button>
+
+            <button
+              type="button"
+              className="header-line-btn"
+              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+              aria-label={
+                isDark
+                  ? isAr
+                    ? 'التبديل إلى الوضع النهاري'
+                    : 'Switch to Day Mode'
+                  : isAr
+                    ? 'التبديل إلى الوضع الليلي'
+                    : 'Switch to Dark Mode'
+              }
+              title={
+                isDark
+                  ? isAr
+                    ? 'الوضع النهاري'
+                    : 'Day Mode'
+                  : isAr
+                    ? 'الوضع الليلي'
+                    : 'Dark Mode'
+              }
+            >
+              {isDark ? (
+                <svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="4"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                  />
+                  <path
+                    d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              ) : (
+                <svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              )}
             </button>
 
             <div className="header-bell-wrap" ref={bellDropdownRef}>
               <button
                 type="button"
-                className={`header-bell-btn${bellMenuOpen ? ' is-open' : ''}${
+                className={`header-line-btn header-bell-btn${bellMenuOpen ? ' is-open' : ''}${
                   unreadBellCount > 0 ? ' has-alerts' : ''
                 }`}
                 aria-expanded={bellMenuOpen}
@@ -3796,7 +3404,7 @@ export default function App() {
                     ? `جرس الإشعارات الفورية، ${unreadBellCount} تنبيهات غير مقروءة`
                     : `Live Notifications, ${unreadBellCount} unread alerts`
                 }
-                title={isAr ? 'إشعارات الشركاء والماسنجر الفورية' : 'Partner & Messenger Alerts'}
+                title={isAr ? 'إشعارات الشركاء والماسنجر' : 'Notifications'}
                 onClick={() => setBellMenuOpen((prev) => !prev)}
               >
                 <svg
@@ -3809,13 +3417,13 @@ export default function App() {
                   <path
                     d="M15 17H5.5a1.5 1.5 0 0 1-1.2-2.4l1.2-1.6V10a6.5 6.5 0 1 1 13 0v3l1.2 1.6A1.5 1.5 0 0 1 18.5 17H15Z"
                     stroke="currentColor"
-                    strokeWidth="1.7"
+                    strokeWidth="1.45"
                     strokeLinejoin="round"
                   />
                   <path
                     d="M9.5 17a2.5 2.5 0 0 0 5 0"
                     stroke="currentColor"
-                    strokeWidth="1.7"
+                    strokeWidth="1.45"
                     strokeLinecap="round"
                   />
                 </svg>
@@ -4012,8 +3620,8 @@ export default function App() {
               }
             >
               <svg
-                width="16"
-                height="16"
+                width="17"
+                height="17"
                 viewBox="0 0 24 24"
                 fill="none"
                 aria-hidden="true"
@@ -4021,17 +3629,17 @@ export default function App() {
                 <path
                   d="M6 7h12l1.2 13H4.8L6 7Z"
                   stroke="currentColor"
-                  strokeWidth="1.6"
+                  strokeWidth="1.45"
                   strokeLinejoin="round"
                 />
                 <path
                   d="M9 7V5.5a3 3 0 0 1 6 0V7"
                   stroke="currentColor"
-                  strokeWidth="1.6"
+                  strokeWidth="1.45"
                   strokeLinecap="round"
                 />
               </svg>
-              <span>{isAr ? 'الحقيبة' : 'Bag'}</span>
+              <span className="bag-cta-text">{isAr ? 'الحقيبة' : 'Bag'}</span>
               <span className="bag-cta-count tabular-nums">
                 ({bagSummary.totalQty})
               </span>
@@ -4041,7 +3649,8 @@ export default function App() {
               type="button"
               className="mobile-menu-btn"
               aria-expanded={mobileNavOpen}
-              aria-label={isAr ? 'فتح قائمة التنقل' : 'Toggle navigation menu'}
+              aria-label={isAr ? 'فتح قائمة الأقسام' : 'Open boutique directory'}
+              title={isAr ? 'القائمة والأقسام' : 'Menu'}
               onClick={() => setMobileNavOpen((prev) => !prev)}
             >
               <svg
@@ -4052,321 +3661,398 @@ export default function App() {
                 aria-hidden="true"
               >
                 <path
-                  d={mobileNavOpen ? 'M18 6L6 18M6 6l12 12' : 'M4 7h16M4 12h16M4 17h16'}
+                  d={mobileNavOpen ? 'M18 6L6 18M6 6l12 12' : 'M4 8h16M4 16h16'}
                   stroke="currentColor"
-                  strokeWidth="1.8"
+                  strokeWidth="1.5"
                   strokeLinecap="round"
                 />
               </svg>
             </button>
           </div>
         </div>
+
+        {searchOpen && (
+          <div className="header-search-bar">
+            <div className="container header-search-inner">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="11"
+                  cy="11"
+                  r="6.5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d="m16 16 4.5 4.5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <input
+                ref={searchInputRef}
+                type="search"
+                className="header-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    document
+                      .getElementById('collection')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }
+                }}
+                placeholder={
+                  isAr
+                    ? 'ابحثي عن معطف، طقم، فستان، جينز أو كود (مثال: LF-01)...'
+                    : 'Search coats, sets, dresses, denim or SKU (e.g. LF-01)...'
+                }
+                aria-label={isAr ? 'البحث في المنتجات' : 'Search products'}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="header-search-clear"
+                  onClick={() => setSearchQuery('')}
+                >
+                  {isAr ? 'مسح' : 'Clear'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="header-search-go"
+                onClick={() => {
+                  document
+                    .getElementById('collection')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+              >
+                {isAr
+                  ? `عرض النتائج (${visiblePieces.length})`
+                  : `View (${visiblePieces.length})`}
+              </button>
+              <button
+                type="button"
+                className="header-line-btn"
+                aria-label={isAr ? 'إغلاق البحث' : 'Close search'}
+                onClick={() => setSearchOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
+        {mobileNavOpen && (
+          <nav
+            className="mobile-nav-drawer"
+            aria-label={isAr ? 'التنقل السريع' : 'Mobile navigation'}
+          >
+            <a
+              href="#hero"
+              className="nav-link"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              {isAr ? 'الرئيسية' : 'Home'}
+            </a>
+            <a
+              href="#collection"
+              className="nav-link"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              {isAr ? 'التشكيلة الشتوية' : 'Winter Collection'}
+            </a>
+
+            <div className="mobile-nav-denim-group">
+              <button
+                type="button"
+                className="mobile-denim-toggle"
+                aria-expanded={mobileSeasonsOpen}
+                onClick={() => setMobileSeasonsOpen((prev) => !prev)}
+              >
+                <span>
+                  {isAr
+                    ? 'المواسم والمناسبات (Seasons & Occasions)'
+                    : 'Seasons & Occasions (المواسم والمناسبات)'}
+                </span>
+                <span>{mobileSeasonsOpen ? '−' : '+'}</span>
+              </button>
+
+              {mobileSeasonsOpen && (
+                <div className="mobile-nav-submenu">
+                  <span className="mobile-subhead-btn">
+                    {isAr ? 'المواسم الأربعة' : 'Four Seasons'}
+                  </span>
+                  <div className="mobile-cuts-wrap">
+                    {SEASON_OPTIONS.map((seasonItem) => (
+                      <button
+                        key={seasonItem.id}
+                        type="button"
+                        className="nav-cut-btn"
+                        onClick={() => navigateToSeason(seasonItem.id)}
+                      >
+                        {isAr
+                          ? seasonItem.ar
+                          : seasonItem.isActiveNow
+                            ? `${seasonItem.en} · Active`
+                            : seasonItem.en}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="mobile-subhead-btn">
+                    {isAr ? 'المناسبات الخاصة' : 'Special Occasions'}
+                  </span>
+                  <div className="mobile-cuts-wrap">
+                    {OCCASION_OPTIONS.map((occ) => (
+                      <button
+                        key={occ.id}
+                        type="button"
+                        className="nav-cut-btn"
+                        onClick={() => navigateToOccasion(occ.id)}
+                      >
+                        {isAr ? occ.arShort : occ.enShort}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mobile-nav-denim-group">
+              <button
+                type="button"
+                className="mobile-denim-toggle"
+                aria-expanded={mobileDenimOpen}
+                onClick={() => setMobileDenimOpen((prev) => !prev)}
+              >
+                <span>{isAr ? 'الجينز (Denim)' : 'Denim (الجينز)'}</span>
+                <span>{mobileDenimOpen ? '−' : '+'}</span>
+              </button>
+
+              {mobileDenimOpen && (
+                <div className="mobile-nav-submenu">
+                  <button
+                    type="button"
+                    className="mobile-subhead-btn"
+                    onClick={() => navigateToDenim('jeans', 'all')}
+                  >
+                    {DENIM_SUBCATEGORY_LABELS.jeans[lang]}
+                  </button>
+                  <div className="mobile-cuts-wrap">
+                    {DENIM_CUTS.map((cut) => (
+                      <button
+                        key={cut.id}
+                        type="button"
+                        className="nav-cut-btn"
+                        onClick={() => navigateToDenim('jeans', cut.id)}
+                      >
+                        {isAr ? cut.ar : cut.en}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="mobile-subhead-btn"
+                    onClick={() => navigateToDenim('denim-skirts', 'all')}
+                  >
+                    {DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="mobile-nav-denim-group">
+              <button
+                type="button"
+                className="mobile-denim-toggle"
+                aria-expanded={mobileFabricsOpen}
+                onClick={() => setMobileFabricsOpen((prev) => !prev)}
+              >
+                <span>{isAr ? 'الأقمشة (Fabrics)' : 'Fabrics (الأقمشة)'}</span>
+                <span>{mobileFabricsOpen ? '−' : '+'}</span>
+              </button>
+
+              {mobileFabricsOpen && (
+                <div className="mobile-nav-submenu">
+                  <button
+                    type="button"
+                    className="mobile-subhead-btn"
+                    onClick={() => navigateToFabric('all')}
+                  >
+                    {isAr
+                      ? 'بناطيل حسب نوع القماش (الكل)'
+                      : 'Trousers by Fabric (All)'}
+                  </button>
+                  <div className="mobile-cuts-wrap">
+                    {FABRIC_TROUSER_TYPES.map((fab) => (
+                      <button
+                        key={fab.id}
+                        type="button"
+                        className="nav-cut-btn"
+                        onClick={() => navigateToFabric(fab.id)}
+                      >
+                        {isAr ? fab.ar : fab.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mobile-nav-denim-group">
+              <button
+                type="button"
+                className="mobile-denim-toggle"
+                aria-expanded={mobileTopsOpen}
+                onClick={() => setMobileTopsOpen((prev) => !prev)}
+              >
+                <span>
+                  {isAr
+                    ? 'البلوز والكنزات (Tops & Blouses)'
+                    : 'Tops & Blouses (البلوز والكنزات)'}
+                </span>
+                <span>{mobileTopsOpen ? '−' : '+'}</span>
+              </button>
+
+              {mobileTopsOpen && (
+                <div className="mobile-nav-submenu">
+                  <button
+                    type="button"
+                    className="mobile-subhead-btn"
+                    onClick={() => navigateToTop('all')}
+                  >
+                    {isAr
+                      ? 'جميع البلوز والكنزات (الكل)'
+                      : 'All Tops & Blouses'}
+                  </button>
+                  <div className="mobile-cuts-wrap">
+                    {TOPS_SUBCATEGORIES.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        className="nav-cut-btn"
+                        onClick={() => navigateToTop(sub.id)}
+                      >
+                        {isAr ? sub.ar : sub.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mobile-nav-denim-group">
+              <button
+                type="button"
+                className="mobile-denim-toggle"
+                aria-expanded={mobileCoatsOpen}
+                onClick={() => setMobileCoatsOpen((prev) => !prev)}
+              >
+                <span>
+                  {isAr
+                    ? 'المعاطف والجاكيتات (Coats & Jackets)'
+                    : 'Coats & Jackets (المعاطف والجاكيتات)'}
+                </span>
+                <span>{mobileCoatsOpen ? '−' : '+'}</span>
+              </button>
+
+              {mobileCoatsOpen && (
+                <div className="mobile-nav-submenu">
+                  <button
+                    type="button"
+                    className="mobile-subhead-btn"
+                    onClick={() => navigateToCoat('all')}
+                  >
+                    {isAr
+                      ? 'جميع المعاطف والجاكيتات (الكل)'
+                      : 'All Coats & Jackets'}
+                  </button>
+                  <div className="mobile-cuts-wrap">
+                    {COAT_SUBCATEGORIES.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        className="nav-cut-btn"
+                        onClick={() => navigateToCoat(sub.id)}
+                      >
+                        {isAr ? sub.ar : sub.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <a
+              href="#designers-atelier"
+              className="nav-link"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
+            </a>
+            <a
+              href="#capsule-challenge"
+              className="nav-link"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              {isAr ? 'تحدي الكبسولة والتصويت' : 'Monthly Capsule Challenge'}
+            </a>
+            <a
+              href="#community-map"
+              className="nav-link"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              {isAr ? 'خريطة المجتمع وسلسلة التوريد' : 'Community & Supply Map'}
+            </a>
+            <button
+              type="button"
+              className="nav-link"
+              style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
+              onClick={() => {
+                setMobileNavOpen(false);
+                setCommunityPortalTab('join');
+                setCommunityPortalOpen(true);
+              }}
+            >
+              {isAr ? 'شارك معنا / انضم للمجتمع' : 'Join Our Community'}
+            </button>
+            <button
+              type="button"
+              className="nav-link"
+              style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
+              onClick={() => {
+                setMobileNavOpen(false);
+                setCommunityPortalOpen(false);
+                setClientCareModalOpen(true);
+              }}
+            >
+              {isAr ? 'خدمة عملاء لافندر فيلدز' : 'Lavender Fields Client Care'}
+            </button>
+            <a
+              href="#boutique-story"
+              className="nav-link"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              {isAr ? 'قصة البوتيك' : 'Boutique Story'}
+            </a>
+            <a
+              href="#contact"
+              className="nav-link"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              {isAr ? 'تواصل معنا' : 'Contact Us'}
+            </a>
+          </nav>
+        )}
       </header>
 
-      {mobileNavOpen && (
-        <nav
-          className="mobile-nav-drawer"
-          aria-label={isAr ? 'التنقل السريع' : 'Mobile navigation'}
-        >
-          <a
-            href="#hero"
-            className="nav-link"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            {isAr ? 'الرئيسية' : 'Home'}
-          </a>
-          <a
-            href="#collection"
-            className="nav-link"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            {isAr ? 'التشكيلة الشتوية' : 'Winter Collection'}
-          </a>
-
-          <div className="mobile-nav-denim-group">
-            <button
-              type="button"
-              className="mobile-denim-toggle"
-              aria-expanded={mobileSeasonsOpen}
-              onClick={() => setMobileSeasonsOpen((prev) => !prev)}
-            >
-              <span>
-                {isAr
-                  ? 'المواسم والمناسبات (Seasons & Occasions)'
-                  : 'Seasons & Occasions (المواسم والمناسبات)'}
-              </span>
-              <span>{mobileSeasonsOpen ? '−' : '+'}</span>
-            </button>
-
-            {mobileSeasonsOpen && (
-              <div className="mobile-nav-submenu">
-                <span className="mobile-subhead-btn">
-                  {isAr ? 'المواسم الأربعة' : 'Four Seasons'}
-                </span>
-                <div className="mobile-cuts-wrap">
-                  {SEASON_OPTIONS.map((seasonItem) => (
-                    <button
-                      key={seasonItem.id}
-                      type="button"
-                      className="nav-cut-btn"
-                      onClick={() => navigateToSeason(seasonItem.id)}
-                    >
-                      {isAr
-                        ? seasonItem.ar
-                        : seasonItem.isActiveNow
-                          ? `${seasonItem.en} · Active`
-                          : seasonItem.en}
-                    </button>
-                  ))}
-                </div>
-                <span className="mobile-subhead-btn">
-                  {isAr ? 'المناسبات الخاصة' : 'Special Occasions'}
-                </span>
-                <div className="mobile-cuts-wrap">
-                  {OCCASION_OPTIONS.map((occ) => (
-                    <button
-                      key={occ.id}
-                      type="button"
-                      className="nav-cut-btn"
-                      onClick={() => navigateToOccasion(occ.id)}
-                    >
-                      {isAr ? occ.arShort : occ.enShort}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="mobile-nav-denim-group">
-            <button
-              type="button"
-              className="mobile-denim-toggle"
-              aria-expanded={mobileDenimOpen}
-              onClick={() => setMobileDenimOpen((prev) => !prev)}
-            >
-              <span>{isAr ? 'الجينز (Denim)' : 'Denim (الجينز)'}</span>
-              <span>{mobileDenimOpen ? '−' : '+'}</span>
-            </button>
-
-            {mobileDenimOpen && (
-              <div className="mobile-nav-submenu">
-                <button
-                  type="button"
-                  className="mobile-subhead-btn"
-                  onClick={() => navigateToDenim('jeans', 'all')}
-                >
-                  {DENIM_SUBCATEGORY_LABELS.jeans[lang]}
-                </button>
-                <div className="mobile-cuts-wrap">
-                  {DENIM_CUTS.map((cut) => (
-                    <button
-                      key={cut.id}
-                      type="button"
-                      className="nav-cut-btn"
-                      onClick={() => navigateToDenim('jeans', cut.id)}
-                    >
-                      {isAr ? cut.ar : cut.en}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  className="mobile-subhead-btn"
-                  onClick={() => navigateToDenim('denim-skirts', 'all')}
-                >
-                  {DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang]}
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="mobile-nav-denim-group">
-            <button
-              type="button"
-              className="mobile-denim-toggle"
-              aria-expanded={mobileFabricsOpen}
-              onClick={() => setMobileFabricsOpen((prev) => !prev)}
-            >
-              <span>{isAr ? 'الأقمشة (Fabrics)' : 'Fabrics (الأقمشة)'}</span>
-              <span>{mobileFabricsOpen ? '−' : '+'}</span>
-            </button>
-
-            {mobileFabricsOpen && (
-              <div className="mobile-nav-submenu">
-                <button
-                  type="button"
-                  className="mobile-subhead-btn"
-                  onClick={() => navigateToFabric('all')}
-                >
-                  {isAr
-                    ? 'بناطيل حسب نوع القماش (الكل)'
-                    : 'Trousers by Fabric (All)'}
-                </button>
-                <div className="mobile-cuts-wrap">
-                  {FABRIC_TROUSER_TYPES.map((fab) => (
-                    <button
-                      key={fab.id}
-                      type="button"
-                      className="nav-cut-btn"
-                      onClick={() => navigateToFabric(fab.id)}
-                    >
-                      {isAr ? fab.ar : fab.en}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="mobile-nav-denim-group">
-            <button
-              type="button"
-              className="mobile-denim-toggle"
-              aria-expanded={mobileTopsOpen}
-              onClick={() => setMobileTopsOpen((prev) => !prev)}
-            >
-              <span>
-                {isAr
-                  ? 'البلوز والكنزات (Tops & Blouses)'
-                  : 'Tops & Blouses (البلوز والكنزات)'}
-              </span>
-              <span>{mobileTopsOpen ? '−' : '+'}</span>
-            </button>
-
-            {mobileTopsOpen && (
-              <div className="mobile-nav-submenu">
-                <button
-                  type="button"
-                  className="mobile-subhead-btn"
-                  onClick={() => navigateToTop('all')}
-                >
-                  {isAr
-                    ? 'جميع البلوز والكنزات (الكل)'
-                    : 'All Tops & Blouses'}
-                </button>
-                <div className="mobile-cuts-wrap">
-                  {TOPS_SUBCATEGORIES.map((sub) => (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      className="nav-cut-btn"
-                      onClick={() => navigateToTop(sub.id)}
-                    >
-                      {isAr ? sub.ar : sub.en}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="mobile-nav-denim-group">
-            <button
-              type="button"
-              className="mobile-denim-toggle"
-              aria-expanded={mobileCoatsOpen}
-              onClick={() => setMobileCoatsOpen((prev) => !prev)}
-            >
-              <span>
-                {isAr
-                  ? 'المعاطف والجاكيتات (Coats & Jackets)'
-                  : 'Coats & Jackets (المعاطف والجاكيتات)'}
-              </span>
-              <span>{mobileCoatsOpen ? '−' : '+'}</span>
-            </button>
-
-            {mobileCoatsOpen && (
-              <div className="mobile-nav-submenu">
-                <button
-                  type="button"
-                  className="mobile-subhead-btn"
-                  onClick={() => navigateToCoat('all')}
-                >
-                  {isAr
-                    ? 'جميع المعاطف والجاكيتات (الكل)'
-                    : 'All Coats & Jackets'}
-                </button>
-                <div className="mobile-cuts-wrap">
-                  {COAT_SUBCATEGORIES.map((sub) => (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      className="nav-cut-btn"
-                      onClick={() => navigateToCoat(sub.id)}
-                    >
-                      {isAr ? sub.ar : sub.en}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <a
-            href="#designers-atelier"
-            className="nav-link"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
-          </a>
-          <a
-            href="#capsule-challenge"
-            className="nav-link"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            {isAr ? 'تحدي الكبسولة والتصويت' : 'Monthly Capsule Challenge'}
-          </a>
-          <a
-            href="#community-map"
-            className="nav-link"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            {isAr ? 'خريطة المجتمع وسلسلة التوريد' : 'Community & Supply Map'}
-          </a>
-          <button
-            type="button"
-            className="nav-link"
-            style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
-            onClick={() => {
-              setMobileNavOpen(false);
-              setCommunityPortalTab('join');
-              setCommunityPortalOpen(true);
-            }}
-          >
-            {isAr ? 'شارك معنا / انضم للمجتمع' : 'Join Our Community'}
-          </button>
-          <button
-            type="button"
-            className="nav-link"
-            style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
-            onClick={() => {
-              setMobileNavOpen(false);
-              setCommunityPortalOpen(false);
-              setClientCareModalOpen(true);
-            }}
-          >
-            {isAr ? 'خدمة عملاء لافندر فيلدز' : 'Lavender Fields Client Care'}
-          </button>
-          <a
-            href="#boutique-story"
-            className="nav-link"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            {isAr ? 'قصة البوتيك' : 'Boutique Story'}
-          </a>
-          <a
-            href="#contact"
-            className="nav-link"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            {isAr ? 'تواصل معنا' : 'Contact Us'}
-          </a>
-        </nav>
-      )}
-
       <main>
-        {/* 1) LUXURY EDITORIAL BENTO HERO SECTION */}
+        {/* 1) SHOP THE LOOK HERO SECTION (65/35 EDITORIAL HIERARCHY) */}
         <section id="hero" className="hero-banner">
           <canvas
             ref={heroCanvasRef}
@@ -4374,293 +4060,297 @@ export default function App() {
             aria-hidden="true"
           />
 
-          <div className="container hero-bento-grid">
-            {/* Primary Featured Bento Block: Seasonal Winter Capsule & Flagship Showcase */}
-            <div className="hero-bento-main">
-              <div className="hero-editorial-copy">
-                <div className="hero-serif-logo">
-                  {isAr ? 'لافندر فيلدز' : 'LAVENDER FIELDS'}
-                </div>
-                <p className="hero-slogan">{BRAND_TAGLINE.combined}</p>
-                <h1 className="hero-title">
-                  {isAr
-                    ? 'بوتيك الأزياء النسائية الفاخرة'
-                    : 'Luxury Women’s Winter Boutique'}
-                </h1>
-                <p className="hero-sub">
-                  {isAr
-                    ? 'تشكيلة شتوية حصرية من الجوخ الفاخر، والمخمل، والحرير بخطوط عاجية دافئة ولمسات برونزية وذهبية. تسوّقي أحدث الموديلات المصممة لترافق كل فصل من حكايتكِ.'
-                    : 'An exclusive winter capsule tailored in fine wool broadcloth, velvet, and silk in warm ivory, lavender silk, bronze, and gold — designed for every chapter of your story.'}
-                </p>
+          <div className="container hero-editorial-shell">
+            {(() => {
+              const activeHeroLook =
+                CURATED_LOOKS.find((l) => l.id === featuredLookId) ??
+                CURATED_LOOKS[CURATED_LOOKS.length - 1];
+              const selectedHeroSize = lookSizes[activeHeroLook.id] ?? 'M';
+              const heroLookPieces = activeHeroLook.items
+                .map((item) => {
+                  const piece =
+                    catalogPieces.find((p) => p.id === item.pieceId) ??
+                    CAPSULE_PIECES.find((p) => p.id === item.pieceId);
+                  if (!piece) return null;
+                  return { piece, color: COLOR_MAP[item.colorId] };
+                })
+                .filter(
+                  (
+                    x
+                  ): x is {
+                    piece: (typeof CAPSULE_PIECES)[number];
+                    color: (typeof COLOR_MAP)[ColorId];
+                  } => x !== null
+                );
 
-                <div className="hero-actions">
-                  <a href="#collection" className="btn btn-primary">
-                    {isAr ? 'تسوّقي التشكيلة الشتوية' : 'Shop Winter Collection'}
-                  </a>
-                  <a href="#our-philosophy" className="btn btn-secondary">
-                    {isAr ? 'فلسفة لافندر' : 'Our Philosophy'}
-                  </a>
-                </div>
+              const heroBaseTotal = heroLookPieces.reduce(
+                (sum, entry) => sum + entry.piece.price,
+                0
+              );
+              const heroDiscountRate = getBundleDiscountRate(heroLookPieces.length);
+              const heroFinalTotal =
+                Math.round(heroBaseTotal * (1 - heroDiscountRate) * 100) / 100;
+              const heroDiscountPct = Math.round(heroDiscountRate * 100);
 
-                <div className="hero-contact-strip">
-                  <span>
-                    {isAr
-                      ? 'الخط المباشر للبوتيك:'
-                      : 'Direct Boutique Line:'}
-                  </span>
-                  <a href={`tel:${TEL_E164}`} className="hero-phone-link">
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      aria-hidden="true"
+              return (
+                <div className="shop-look-hero-grid">
+                  {/* 65% Width Sharp-Cornered Editorial Model Image */}
+                  <div className="shop-look-media">
+                    {!brokenImages[activeHeroLook.id] ? (
+                      <img
+                        src={
+                          customPhotos[activeHeroLook.id] ?? activeHeroLook.image
+                        }
+                        alt={
+                          isAr
+                            ? activeHeroLook.arabicImageAlt
+                            : activeHeroLook.imageAlt
+                        }
+                        className="shop-look-media-img"
+                        style={{
+                          objectPosition: customPhotos[activeHeroLook.id]
+                            ? 'center'
+                            : (activeHeroLook.imagePosition ?? 'center 20%'),
+                        }}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenImages((prev) => ({
+                            ...prev,
+                            [activeHeroLook.id]: true,
+                          }))
+                        }
+                      />
+                    ) : (
+                      <AtelierGarmentPlate
+                        variant="solace"
+                        colorId={activeHeroLook.items[0].colorId}
+                        code={
+                          isAr
+                            ? activeHeroLook.arabicNumber
+                            : activeHeroLook.number
+                        }
+                        title={
+                          isAr
+                            ? activeHeroLook.arabicTitle
+                            : activeHeroLook.title
+                        }
+                        weightLabel={`${heroLookPieces.length} ${pieceWord(heroLookPieces.length)}`}
+                        lang={lang}
+                      />
+                    )}
+
+                    <div
+                      className="shop-look-switcher"
+                      role="tablist"
+                      aria-label={
+                        isAr ? 'استعراض الإطلالات المختارة' : 'Switch curated looks'
+                      }
                     >
-                      <path
-                        d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span>{WHATSAPP_NUMBER}</span>
-                  </a>
-                </div>
-              </div>
+                      {CURATED_LOOKS.map((lk, idx) => (
+                        <button
+                          key={lk.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={lk.id === activeHeroLook.id}
+                          className={`shop-look-switch-btn${
+                            lk.id === activeHeroLook.id ? ' is-active' : ''
+                          }`}
+                          onClick={() => setFeaturedLookId(lk.id)}
+                        >
+                          <span className="tabular-nums">
+                            0{idx + 1}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-              <div className="hero-showcase-frame">
-                {!brokenImages['hero'] ? (
-                  <img
-                    src={HERO_STOREFRONT_IMAGE}
-                    alt={
-                      isAr
-                        ? 'واجهة بوتيك لافندر فيلدز للأزياء النسائية الفاخرة بالحجر العاجي والبيج الكريمي مع لمسات البرونز والذهب'
-                        : 'Lavender Fields luxury women’s boutique storefront in warm ivory travertine stone, creamy plaster, brushed bronze and champagne gold'
-                    }
-                    className="hero-showcase-img"
-                    style={{ objectPosition: 'center center' }}
-                    referrerPolicy="no-referrer"
-                    onError={() =>
-                      setBrokenImages((prev) => ({ ...prev, hero: true }))
-                    }
-                  />
-                ) : (
-                  <AtelierGarmentPlate
-                    variant="solace"
-                    colorId="warm-beige"
-                    code="LF-BOUTIQUE"
-                    title={
-                      isAr
-                        ? 'بوتيك لافندر فيلدز — أناقة في كل تفصيل'
-                        : 'Lavender Fields — Elegance in Every Detail'
-                    }
-                    weightLabel={
-                      isAr ? 'أزياء نسائية فاخرة' : 'Luxury Women’s Atelier'
-                    }
-                    lang={lang}
-                  />
-                )}
-                <div className="hero-frame-caption">
-                  <span>
-                    <strong>LAVENDER FIELDS</strong> ·{' '}
-                    {isAr ? 'مجموعة شتاء 2026' : 'Winter Capsule 2026'}
-                  </span>
-                  <a href={`tel:${TEL_E164}`}>{WHATSAPP_NUMBER}</a>
-                </div>
-              </div>
-            </div>
+                  {/* 35% Width Generously Padded Product Details Column */}
+                  <div className="shop-look-details">
+                    <div className="shop-look-brand-line">
+                      <span className="hero-serif-logo">
+                        {isAr ? 'لافندر فيلدز' : 'LAVENDER FIELDS'}
+                      </span>
+                      <span className="shop-look-edition">
+                        {isAr ? 'تسوّقي هذه الإطلالة' : 'SHOP THE LOOK'}
+                      </span>
+                    </div>
 
-            {/* Interactive Bento Side Rail with Live Platform Stats */}
-            <div className="hero-bento-rail">
+                    {/* 1) Subtle Discount Badge */}
+                    <span className="shop-look-discount-badge tabular-nums">
+                      {isAr
+                        ? `${heroLookPieces.length} ${pieceWord(heroLookPieces.length)}: خصم الباقة ${heroDiscountPct}%`
+                        : `${heroLookPieces.length} pieces: ${heroDiscountPct}% bundle discount`}
+                    </span>
+
+                    {/* 2) Bold Editorial Title */}
+                    <h1 className="shop-look-title">
+                      {isAr ? activeHeroLook.arabicTitle : activeHeroLook.title}
+                    </h1>
+
+                    {/* 3) Prominent Price Directly Below Title */}
+                    <div className="shop-look-price-row tabular-nums">
+                      <span className="shop-look-price-final">
+                        {formatMoney(heroFinalTotal)}
+                      </span>
+                      <span className="shop-look-price-strike">
+                        {formatMoney(heroBaseTotal)}
+                      </span>
+                    </div>
+
+                    {/* 4) Description + Included Items + Minimal Sharp Size Selectors */}
+                    <p className="shop-look-desc">
+                      {isAr
+                        ? activeHeroLook.arabicSubtitle
+                        : activeHeroLook.subtitle}
+                    </p>
+
+                    <div className="shop-look-items-list">
+                      {heroLookPieces.map(({ piece, color }) => (
+                        <div
+                          key={`hero-${activeHeroLook.id}-${piece.id}`}
+                          className="shop-look-item-row"
+                        >
+                          <div className="shop-look-item-info">
+                            <span
+                              className="look-piece-swatch"
+                              style={{ backgroundColor: color.hex }}
+                              aria-hidden="true"
+                            />
+                            <span className="shop-look-item-name">
+                              {isAr ? piece.arabicName : piece.name}
+                            </span>
+                            <span className="shop-look-item-color">
+                              · {isAr ? color.arabicName : color.name}
+                            </span>
+                          </div>
+                          <span className="shop-look-item-price tabular-nums">
+                            {formatMoney(piece.price)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="shop-look-size-section">
+                      <span className="shop-look-size-label">
+                        {isAr ? 'اختاري المقاس' : 'Select Size'}
+                      </span>
+                      <div
+                        className="shop-look-size-grid"
+                        role="radiogroup"
+                        aria-label={
+                          isAr
+                            ? `اختاري المقاس لإطلالة ${activeHeroLook.arabicTitle}`
+                            : `Select size for ${activeHeroLook.title}`
+                        }
+                      >
+                        {SIZES.map((sz) => {
+                          const isSelected = selectedHeroSize === sz;
+                          return (
+                            <button
+                              key={sz}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              className={`shop-look-size-btn${
+                                isSelected ? ' is-active' : ''
+                              }`}
+                              onClick={() =>
+                                setLookSizes((prev) => ({
+                                  ...prev,
+                                  [activeHeroLook.id]: sz,
+                                }))
+                              }
+                            >
+                              {sz}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 5) Full-Width Solid Charcoal Black CTA */}
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-full shop-look-cta"
+                      onClick={() => handleShopLook(activeHeroLook)}
+                    >
+                      {isAr ? 'تسوّقي هذه الإطلالة' : 'Shop This Look'}
+                    </button>
+
+                    <div className="shop-look-secondary-links">
+                      <a href="#collection" className="shop-look-text-link">
+                        {isAr
+                          ? 'تصفّحي التشكيلة الشتوية ←'
+                          : 'Browse Winter Collection →'}
+                      </a>
+                      <a
+                        href={`tel:${TEL_E164}`}
+                        className="shop-look-text-link tabular-nums"
+                        dir="ltr"
+                      >
+                        {WHATSAPP_NUMBER}
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Understated Editorial House Strip */}
+            <div className="hero-atelier-strip">
               <button
                 type="button"
-                className="hero-bento-card"
-                onClick={() =>
-                  document
-                    .getElementById('community-map')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }
-              >
-                <div className="hero-bento-card-head">
-                  <div>
-                    <span className="hero-bento-kicker">
-                      {isAr ? 'شبكة الإنتاج والتوريد' : 'LIVE SUPPLY NETWORK'}
-                    </span>
-                    <h2 className="hero-bento-title">
-                      {isAr ? 'خريطة المشاغل والتجار' : 'Workshops & Fabric Map'}
-                    </h2>
-                  </div>
-                  <span className="hero-bento-icon" aria-hidden="true">
-                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                      <path
-                        d="M12 21s-6-5.33-6-11a6 6 0 1 1 12 0c0 5.67-6 11-6 11Z"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                      />
-                      <circle
-                        cx="12"
-                        cy="10"
-                        r="2.2"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                      />
-                    </svg>
-                  </span>
-                </div>
-
-                <div className="hero-bento-stats-row">
-                  <div className="hero-bento-stat">
-                    <span className="hero-bento-stat-val tabular-nums">
-                      {bentoPlatformStats.verifiedPartnersTotal}
-                    </span>
-                    <span className="hero-bento-stat-label">
-                      {isAr ? 'شريك ومشغل موثّق' : 'Verified Partners'}
-                    </span>
-                  </div>
-                  <div className="hero-bento-stat">
-                    <span className="hero-bento-stat-val tabular-nums">
-                      {bentoPlatformStats.verifiedWorkshopsCount} /{' '}
-                      {bentoPlatformStats.verifiedMerchantsCount}
-                    </span>
-                    <span className="hero-bento-stat-label">
-                      {isAr ? 'مشاغل · تجار أقمشة' : 'Workshops · Merchants'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="hero-bento-foot">
-                  <span className="hero-bento-meta-sub">
-                    {isAr
-                      ? 'تغطية 14 محافظة سورية'
-                      : '14 Syrian Governorates'}
-                  </span>
-                  <span>{isAr ? 'استكشفي الخريطة ←' : 'Explore Map →'}</span>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                className="hero-bento-card is-accent-lavender"
-                onClick={() =>
-                  document
-                    .getElementById('capsule-challenge')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }
-              >
-                <div className="hero-bento-card-head">
-                  <div>
-                    <span className="hero-bento-kicker">
-                      {isAr ? 'التفاعل التنافسي والمواهب' : 'DESIGNER ARENA'}
-                    </span>
-                    <h2 className="hero-bento-title">
-                      {isAr ? 'تحدي المصممين' : 'Capsule Challenge'}
-                    </h2>
-                  </div>
-                  <span className="hero-bento-icon" aria-hidden="true">
-                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                      <path
-                        d="M12 3l2.4 4.86L20 8.67l-4 3.9.94 5.51L12 15.48l-4.94 2.6.94-5.51-4-3.9 5.6-.81L12 3Z"
-                        stroke="currentColor"
-                        strokeWidth="1.65"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </span>
-                </div>
-
-                <div className="hero-bento-stats-row">
-                  <div className="hero-bento-stat">
-                    <span className="hero-bento-stat-val tabular-nums">
-                      {bentoPlatformStats.totalChallengeVotes}
-                    </span>
-                    <span className="hero-bento-stat-label">
-                      {isAr ? 'أصوات الجمهور النشطة' : 'Public Votes Cast'}
-                    </span>
-                  </div>
-                  <div className="hero-bento-stat">
-                    <span className="hero-bento-stat-val tabular-nums">
-                      {bentoPlatformStats.fastestWorkshopDays}d
-                    </span>
-                    <span className="hero-bento-stat-label">
-                      {isAr ? 'أسرع تنفيذ: ' : 'Top Speed: '}
-                      {bentoPlatformStats.fastestWorkshopName}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="hero-bento-foot">
-                  <span className="hero-bento-meta-sub">
-                    {isAr ? 'المتصدر: ' : 'Leading: '}
-                    {bentoPlatformStats.topChallengeTitle}
-                  </span>
-                  <span>{isAr ? 'صوّتي الآن ←' : 'Vote Now →'}</span>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                className="hero-bento-card"
+                className="hero-atelier-strip-item"
                 onClick={() =>
                   document
                     .getElementById('collection')
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
                 }
               >
-                <div className="hero-bento-card-head">
-                  <div>
-                    <span className="hero-bento-kicker">
-                      {isAr ? 'امتيازات البوتيك والكبسولة' : 'ATELIER CAPSULE'}
-                    </span>
-                    <h2 className="hero-bento-title">
-                      {isAr ? 'باقة التشكيلة الكاملة' : 'Curated Collection'}
-                    </h2>
-                  </div>
-                  <span className="hero-bento-icon" aria-hidden="true">
-                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                      <path
-                        d="M6 7h12l1.2 13H4.8L6 7Z"
-                        stroke="currentColor"
-                        strokeWidth="1.65"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M9 7V5.5a3 3 0 0 1 6 0V7"
-                        stroke="currentColor"
-                        strokeWidth="1.65"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </span>
-                </div>
+                <span className="hero-atelier-strip-kicker">
+                  {isAr ? 'التشكيلة الكاملة' : 'ATELIER ARCHIVE'}
+                </span>
+                <strong className="tabular-nums">
+                  {bentoPlatformStats.totalCatalogCount}{' '}
+                  {isAr ? 'موديل متاح' : 'Curated Pieces'}
+                </strong>
+              </button>
 
-                <div className="hero-bento-stats-row">
-                  <div className="hero-bento-stat">
-                    <span className="hero-bento-stat-val tabular-nums">
-                      {bentoPlatformStats.totalCatalogCount}
-                    </span>
-                    <span className="hero-bento-stat-label">
-                      {isAr ? 'موديل متاح في المعرض' : 'Boutique Pieces'}
-                    </span>
-                  </div>
-                  <div className="hero-bento-stat">
-                    <span className="hero-bento-stat-val tabular-nums">
-                      20%
-                    </span>
-                    <span className="hero-bento-stat-label">
-                      {isAr ? 'خصم باقة 4+ قطع' : 'Bundle Savings (4+)'}
-                    </span>
-                  </div>
-                </div>
+              <button
+                type="button"
+                className="hero-atelier-strip-item"
+                onClick={() =>
+                  document
+                    .getElementById('community-map')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
+                <span className="hero-atelier-strip-kicker">
+                  {isAr ? 'شبكة الإنتاج والتوريد' : 'SUPPLY NETWORK'}
+                </span>
+                <strong className="tabular-nums">
+                  {bentoPlatformStats.verifiedPartnersTotal}{' '}
+                  {isAr ? 'شريك ومشغل موثّق' : 'Verified Partners'}
+                </strong>
+              </button>
 
-                <div className="hero-bento-foot">
-                  <span className="hero-bento-meta-sub">
-                    {isAr
-                      ? 'شحن مجاني فوق $150'
-                      : 'Free shipping $150+'}
-                  </span>
-                  <span>{isAr ? 'تصفّحي المعرض ←' : 'Browse Gallery →'}</span>
-                </div>
+              <button
+                type="button"
+                className="hero-atelier-strip-item"
+                onClick={() =>
+                  document
+                    .getElementById('capsule-challenge')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
+                <span className="hero-atelier-strip-kicker">
+                  {isAr ? 'تحدي المصممين' : 'DESIGNER ARENA'}
+                </span>
+                <strong className="tabular-nums">
+                  {bentoPlatformStats.totalChallengeVotes}{' '}
+                  {isAr ? 'صوت نشط' : 'Public Votes'}
+                </strong>
               </button>
             </div>
           </div>
@@ -5051,99 +4741,10 @@ export default function App() {
               </p>
             </div>
 
-            {/* Smart Simultaneous Season & Occasion Filter Matrix */}
-            <div
-              className="smart-filter-matrix"
-              role="region"
-              aria-label={
-                isAr
-                  ? 'فلترة ذكية حسب الموسم والمناسبة'
-                  : 'Smart Season and Occasion filters'
-              }
-            >
-              <div className="smart-filter-row">
-                <span className="smart-filter-label">
-                  {isAr ? 'الموسم:' : 'Season:'}
-                </span>
-                <div className="smart-filter-buttons" role="group">
-                  <button
-                    type="button"
-                    aria-pressed={seasonFilter === 'all'}
-                    className={`smart-filter-btn${seasonFilter === 'all' ? ' is-active' : ''}`}
-                    onClick={() => setSeasonFilter('all')}
-                  >
-                    {isAr ? 'جميع المواسم' : 'All Seasons'}
-                  </button>
-                  {SEASON_OPTIONS.map((seasonItem) => {
-                    const isSelected = seasonFilter === seasonItem.id;
-                    return (
-                      <button
-                        key={seasonItem.id}
-                        type="button"
-                        aria-pressed={isSelected}
-                        className={`smart-filter-btn${
-                          seasonItem.isActiveNow ? ' is-featured-season' : ''
-                        }${isSelected ? ' is-active' : ''}`}
-                        onClick={() =>
-                          setSeasonFilter((prev) =>
-                            prev === seasonItem.id ? 'all' : seasonItem.id
-                          )
-                        }
-                      >
-                        <span>
-                          {isAr
-                            ? seasonItem.ar.split(' (')[0]
-                            : seasonItem.en}
-                        </span>
-                        {seasonItem.isActiveNow && (
-                          <span className="smart-filter-active-note">
-                            {isAr ? '· نشطة الآن' : '· Active'}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="smart-filter-row">
-                <span className="smart-filter-label">
-                  {isAr ? 'المناسبة:' : 'Occasion:'}
-                </span>
-                <div className="smart-filter-buttons" role="group">
-                  <button
-                    type="button"
-                    aria-pressed={occasionFilter === 'all'}
-                    className={`smart-filter-btn${occasionFilter === 'all' ? ' is-active' : ''}`}
-                    onClick={() => setOccasionFilter('all')}
-                  >
-                    {isAr ? 'جميع المناسبات' : 'All Occasions'}
-                  </button>
-                  {OCCASION_OPTIONS.map((occ) => {
-                    const isSelected = occasionFilter === occ.id;
-                    return (
-                      <button
-                        key={occ.id}
-                        type="button"
-                        aria-pressed={isSelected}
-                        className={`smart-filter-btn${isSelected ? ' is-active' : ''}`}
-                        onClick={() =>
-                          setOccasionFilter((prev) =>
-                            prev === occ.id ? 'all' : occ.id
-                          )
-                        }
-                      >
-                        {isAr ? occ.arShort : occ.enShort}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="category-tabs-wrap">
+            {/* Single Clean Horizontal Category Bar + Consolidated Filter Popover */}
+            <div className="collection-editorial-bar">
               <div
-                className="filter-tabs"
+                className="category-underline-nav"
                 role="tablist"
                 aria-label={
                   isAr
@@ -5151,7 +4752,15 @@ export default function App() {
                     : 'Filter collection by boutique category'
                 }
               >
-                {CATEGORY_FILTERS.map((cat) => {
+                {(
+                  [
+                    'All',
+                    'Coats & Jackets',
+                    "Women's Sets",
+                    'Dresses',
+                    'Denim',
+                  ] as CategoryFilter[]
+                ).map((cat) => {
                   const isActive = activeFilter === cat;
                   return (
                     <button
@@ -5159,7 +4768,7 @@ export default function App() {
                       type="button"
                       role="tab"
                       aria-selected={isActive}
-                      className={`filter-tab-btn${isActive ? ' is-active' : ''}`}
+                      className={`category-underline-btn${isActive ? ' is-active' : ''}`}
                       onClick={() => setActiveFilter(cat)}
                     >
                       {CATEGORY_LABELS[cat][lang]}
@@ -5167,268 +4776,18 @@ export default function App() {
                   );
                 })}
               </div>
-            </div>
 
-            {/* Bundle Tier Progress Bar */}
-            <div id="bundle-offer" className="bundle-status-bar">
-              <div className="bundle-tiers-list">
-                <span
-                  className={`bundle-tier-step${
-                    bagSummary.totalQty >= 2 ? ' is-unlocked' : ''
-                  }`}
-                >
-                  <span className="bundle-tier-marker" aria-hidden="true" />
-                  {isAr ? 'قطعتان · خصم 10%' : '2 pieces · 10% off'}
-                </span>
-                <span
-                  className={`bundle-tier-step${
-                    bagSummary.totalQty >= 3 ? ' is-unlocked' : ''
-                  }`}
-                >
-                  <span className="bundle-tier-marker" aria-hidden="true" />
-                  {isAr ? '3 قطع · خصم 15%' : '3 pieces · 15% off'}
-                </span>
-                <span
-                  className={`bundle-tier-step${
-                    bagSummary.totalQty >= 4 ? ' is-unlocked' : ''
-                  }`}
-                >
-                  <span className="bundle-tier-marker" aria-hidden="true" />
-                  {isAr ? '4+ قطع · خصم 20%' : '4+ pieces · 20% off'}
-                </span>
-                <span
-                  className={`bundle-tier-step${
-                    bagSummary.qualifiesFreeShipping ? ' is-unlocked' : ''
-                  }`}
-                >
-                  <span className="bundle-tier-marker" aria-hidden="true" />
-                  {isAr ? 'شحن مجاني +$150' : 'Free shipping $150+'}
-                </span>
-              </div>
-
-              <div className="bundle-status-summary tabular-nums">
-                {bagSummary.totalQty === 0 ? (
-                  <span>
-                    {isAr
-                      ? 'اضغطي على أي قطعة لاختيار اللون والمقاس'
-                      : 'Click any piece to select color & size'}
-                  </span>
-                ) : (
-                  <span>
-                    {isAr
-                      ? `${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)} في الحقيبة${
-                          bagSummary.discountRate > 0
-                            ? ` · خصم ${Math.round(bagSummary.discountRate * 100)}%`
-                            : ''
-                        }`
-                      : `${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)} in bag${
-                          bagSummary.discountRate > 0
-                            ? ` · ${Math.round(bagSummary.discountRate * 100)}% off`
-                            : ''
-                        }`}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="bundle-status-link"
-                  onClick={() => setDrawerOpen(true)}
-                >
-                  {isAr ? 'عرض الحقيبة' : 'Open Bag'}
-                </button>
-              </div>
-            </div>
-
-            {/* Filter & Sort Bar (Price, Color, Fabric, Wishlist) */}
-            <div
-              className="gallery-filter-bar"
-              role="region"
-              aria-label={
-                isAr
-                  ? 'تصفية وترتيب المنتجات'
-                  : 'Filter and sort collection pieces'
-              }
-            >
-              <div className="gallery-filter-controls">
-                <div className="filter-control-item">
-                  <label htmlFor="lf-price-sort" className="filter-control-label">
-                    {isAr ? 'الترتيب حسب السعر' : 'Sort by Price'}
-                  </label>
-                  <select
-                    id="lf-price-sort"
-                    className="filter-select"
-                    value={priceSort}
-                    onChange={(e) =>
-                      setPriceSort(
-                        e.target.value as 'featured' | 'price-asc' | 'price-desc'
-                      )
-                    }
-                  >
-                    <option value="featured">
-                      {isAr ? 'الترتيب المميّز' : 'Featured'}
-                    </option>
-                    <option value="price-asc">
-                      {isAr ? 'من الأقل إلى الأعلى' : 'Price: Low to High'}
-                    </option>
-                    <option value="price-desc">
-                      {isAr ? 'من الأعلى إلى الأقل' : 'Price: High to Low'}
-                    </option>
-                  </select>
-                </div>
-
-                <div className="filter-control-item">
-                  <label htmlFor="lf-fabric-filter" className="filter-control-label">
-                    {isAr ? 'نوع القماش' : 'Fabric'}
-                  </label>
-                  <select
-                    id="lf-fabric-filter"
-                    className="filter-select"
-                    value={fabricFilter}
-                    onChange={(e) =>
-                      setFabricFilter(e.target.value as FabricType)
-                    }
-                  >
-                    {(Object.keys(FABRIC_LABELS) as FabricType[]).map((key) => (
-                      <option key={key} value={key}>
-                        {FABRIC_LABELS[key][lang]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="filter-control-item">
-                  <span className="filter-control-label">
-                    {isAr ? 'اللون' : 'Color'}
-                  </span>
-                  <div
-                    className="color-filter-swatches"
-                    role="radiogroup"
-                    aria-label={
-                      isAr ? 'تصفية حسب اللون' : 'Filter by color'
-                    }
-                  >
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={colorFilter === 'all'}
-                      className={`color-filter-all-btn${
-                        colorFilter === 'all' ? ' is-active' : ''
-                      }`}
-                      onClick={() => setColorFilter('all')}
-                    >
-                      {isAr ? 'الكل' : 'All'}
-                    </button>
-                    {availableFilterColors.map((c) => {
-                      const isSelected = colorFilter === c.id;
-                      const cLabel = isAr ? c.arabicName : c.name;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={isSelected}
-                          aria-label={cLabel}
-                          title={cLabel}
-                          className={`color-filter-dot-btn${
-                            isSelected ? ' is-active' : ''
-                          }`}
-                          onClick={() =>
-                            setColorFilter((prev) =>
-                              prev === c.id ? 'all' : c.id
-                            )
-                          }
-                        >
-                          <span
-                            className="color-filter-dot-fill"
-                            style={{ backgroundColor: c.hex }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              <div className="gallery-filter-right">
-                {adminMode && (
+              <div className="collection-filter-controls">
+                {normalizedSearchQuery && (
                   <button
                     type="button"
-                    className="add-model-trigger-btn"
-                    onClick={() => openAddModelModal()}
+                    className="collection-search-chip"
+                    onClick={() => setSearchQuery('')}
                   >
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M12 5v14M5 12h14"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span>{isAr ? '+ إضافة موديل جديد' : '+ Add New Model'}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  className={`wishlist-filter-btn${
-                    showWishlistOnly ? ' is-active' : ''
-                  }`}
-                  aria-pressed={showWishlistOnly}
-                  onClick={() => setShowWishlistOnly((prev) => !prev)}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill={showWishlistOnly || wishlist.length > 0 ? 'currentColor' : 'none'}
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
-                      stroke="currentColor"
-                      strokeWidth="1.7"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span>{isAr ? 'المفضلة' : 'Wishlist'}</span>
-                  <span className="tabular-nums">({wishlist.length})</span>
-                </button>
-
-                {adminMode && (
-                  <button
-                    type="button"
-                    className="sheets-trigger-btn"
-                    onClick={() => {
-                      setAdminModalTab('sheets');
-                      setSheetsModalOpen(true);
-                    }}
-                  >
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M14 2v6h6M8 13h8M8 17h8M11 10v10"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span>{isAr ? 'ربط Sheets و Firebase' : 'Sheets & Firebase'}</span>
+                    <span>
+                      {isAr ? `بحث: "${searchQuery}"` : `Search: "${searchQuery}"`}
+                    </span>
+                    <span aria-hidden="true">✕</span>
                   </button>
                 )}
 
@@ -5441,6 +4800,315 @@ export default function App() {
                     {isAr ? 'إعادة ضبط' : 'Reset'}
                   </button>
                 )}
+
+                {adminMode && (
+                  <button
+                    type="button"
+                    className="add-model-trigger-btn"
+                    onClick={() => openAddModelModal()}
+                  >
+                    <span>{isAr ? '+ إضافة موديل' : '+ Add Model'}</span>
+                  </button>
+                )}
+
+                <div className="filter-popover-wrap" ref={filterPopoverRef}>
+                  <button
+                    type="button"
+                    className={`editorial-filter-trigger${
+                      filterPopoverOpen || activeAdvancedFilterCount > 0
+                        ? ' is-active'
+                        : ''
+                    }`}
+                    aria-expanded={filterPopoverOpen}
+                    aria-haspopup="dialog"
+                    onClick={() => setFilterPopoverOpen((prev) => !prev)}
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M4 6h16M7 12h10M10 18h4"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span>{isAr ? 'تصفية' : 'Filter'}</span>
+                    {activeAdvancedFilterCount > 0 && (
+                      <span className="filter-count-num tabular-nums">
+                        ({activeAdvancedFilterCount})
+                      </span>
+                    )}
+                  </button>
+
+                  {filterPopoverOpen && (
+                    <div
+                      className="filter-popover-panel"
+                      role="dialog"
+                      aria-label={
+                        isAr ? 'خيارات التصفية والترتيب' : 'Filter & Sort Options'
+                      }
+                    >
+                      <div className="filter-popover-head">
+                        <strong>
+                          {isAr ? 'تصفية التشكيلة' : 'Filter Collection'}
+                        </strong>
+                        <button
+                          type="button"
+                          className="filter-popover-close"
+                          onClick={() => setFilterPopoverOpen(false)}
+                          aria-label={isAr ? 'إغلاق' : 'Close'}
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      <div className="filter-popover-group">
+                        <label
+                          htmlFor="lf-category-select"
+                          className="filter-control-label"
+                        >
+                          {isAr ? 'جميع الأقسام' : 'All Categories'}
+                        </label>
+                        <select
+                          id="lf-category-select"
+                          className="filter-select"
+                          value={activeFilter}
+                          onChange={(e) =>
+                            setActiveFilter(e.target.value as CategoryFilter)
+                          }
+                        >
+                          {CATEGORY_FILTERS.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {CATEGORY_LABELS[cat][lang]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="filter-popover-group">
+                        <label
+                          htmlFor="lf-season-select"
+                          className="filter-control-label"
+                        >
+                          {isAr ? 'الموسم' : 'Season'}
+                        </label>
+                        <select
+                          id="lf-season-select"
+                          className="filter-select"
+                          value={seasonFilter}
+                          onChange={(e) =>
+                            setSeasonFilter(e.target.value as 'all' | SeasonId)
+                          }
+                        >
+                          <option value="all">
+                            {isAr ? 'جميع المواسم' : 'All Seasons'}
+                          </option>
+                          {SEASON_OPTIONS.map((seasonItem) => (
+                            <option key={seasonItem.id} value={seasonItem.id}>
+                              {isAr
+                                ? seasonItem.ar.split(' (')[0]
+                                : seasonItem.en}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="filter-popover-group">
+                        <label
+                          htmlFor="lf-occasion-select"
+                          className="filter-control-label"
+                        >
+                          {isAr ? 'المناسبة' : 'Occasion'}
+                        </label>
+                        <select
+                          id="lf-occasion-select"
+                          className="filter-select"
+                          value={occasionFilter}
+                          onChange={(e) =>
+                            setOccasionFilter(
+                              e.target.value as 'all' | OccasionId
+                            )
+                          }
+                        >
+                          <option value="all">
+                            {isAr ? 'جميع المناسبات' : 'All Occasions'}
+                          </option>
+                          {OCCASION_OPTIONS.map((occ) => (
+                            <option key={occ.id} value={occ.id}>
+                              {isAr ? occ.arShort : occ.enShort}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="filter-popover-row-2">
+                        <div className="filter-popover-group">
+                          <label
+                            htmlFor="lf-price-sort"
+                            className="filter-control-label"
+                          >
+                            {isAr ? 'الترتيب حسب السعر' : 'Sort by Price'}
+                          </label>
+                          <select
+                            id="lf-price-sort"
+                            className="filter-select"
+                            value={priceSort}
+                            onChange={(e) =>
+                              setPriceSort(
+                                e.target.value as
+                                  | 'featured'
+                                  | 'price-asc'
+                                  | 'price-desc'
+                              )
+                            }
+                          >
+                            <option value="featured">
+                              {isAr ? 'المميّز' : 'Featured'}
+                            </option>
+                            <option value="price-asc">
+                              {isAr ? 'الأقل إلى الأعلى' : 'Low to High'}
+                            </option>
+                            <option value="price-desc">
+                              {isAr ? 'الأعلى إلى الأقل' : 'High to Low'}
+                            </option>
+                          </select>
+                        </div>
+
+                        <div className="filter-popover-group">
+                          <label
+                            htmlFor="lf-fabric-filter"
+                            className="filter-control-label"
+                          >
+                            {isAr ? 'نوع القماش' : 'Fabric'}
+                          </label>
+                          <select
+                            id="lf-fabric-filter"
+                            className="filter-select"
+                            value={fabricFilter}
+                            onChange={(e) =>
+                              setFabricFilter(e.target.value as FabricType)
+                            }
+                          >
+                            {(Object.keys(FABRIC_LABELS) as FabricType[]).map(
+                              (key) => (
+                                <option key={key} value={key}>
+                                  {FABRIC_LABELS[key][lang]}
+                                </option>
+                              )
+                            )}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="filter-popover-group">
+                        <span className="filter-control-label">
+                          {isAr ? 'اللون' : 'Color'}
+                        </span>
+                        <div
+                          className="color-filter-swatches"
+                          role="radiogroup"
+                          aria-label={
+                            isAr ? 'تصفية حسب اللون' : 'Filter by color'
+                          }
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={colorFilter === 'all'}
+                            className={`color-filter-all-btn${
+                              colorFilter === 'all' ? ' is-active' : ''
+                            }`}
+                            onClick={() => setColorFilter('all')}
+                          >
+                            {isAr ? 'الكل' : 'All'}
+                          </button>
+                          {availableFilterColors.map((c) => {
+                            const isSelected = colorFilter === c.id;
+                            const cLabel = isAr ? c.arabicName : c.name;
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={isSelected}
+                                aria-label={cLabel}
+                                title={cLabel}
+                                className={`color-filter-dot-btn${
+                                  isSelected ? ' is-active' : ''
+                                }`}
+                                onClick={() =>
+                                  setColorFilter((prev) =>
+                                    prev === c.id ? 'all' : c.id
+                                  )
+                                }
+                              >
+                                <span
+                                  className="color-filter-dot-fill"
+                                  style={{ backgroundColor: c.hex }}
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="filter-popover-footer">
+                        <button
+                          type="button"
+                          className={`wishlist-filter-btn${
+                            showWishlistOnly ? ' is-active' : ''
+                          }`}
+                          aria-pressed={showWishlistOnly}
+                          onClick={() => setShowWishlistOnly((prev) => !prev)}
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill={
+                              showWishlistOnly || wishlist.length > 0
+                                ? 'currentColor'
+                                : 'none'
+                            }
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>{isAr ? 'المفضلة' : 'Wishlist'}</span>
+                          <span className="tabular-nums">
+                            ({wishlist.length})
+                          </span>
+                        </button>
+
+                        {adminMode && (
+                          <button
+                            type="button"
+                            className="sheets-trigger-btn"
+                            onClick={() => {
+                              setFilterPopoverOpen(false);
+                              setAdminModalTab('sheets');
+                              setSheetsModalOpen(true);
+                            }}
+                          >
+                            <span>
+                              {isAr ? 'Sheets و Firebase' : 'Sheets & Firebase'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 

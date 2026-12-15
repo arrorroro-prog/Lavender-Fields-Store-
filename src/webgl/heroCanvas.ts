@@ -56,15 +56,15 @@ export function initHeroCanvas(canvas: HTMLCanvasElement | null): () => void {
     float dist = length(p - mPos);
     float glow = exp(-dist * dist * 2.1);
 
-    // Flash Grey (#F4F5F7), Cool Surface (#ECEEF2), Soft Blush Pink (#F8E4E8), Blush Accent (#EBBAC4)
-    vec3 flashGreyBg = vec3(0.9569, 0.9608, 0.9686);
-    vec3 coolMist = vec3(0.9255, 0.9333, 0.9490);
-    vec3 blushSilk = vec3(0.9725, 0.8941, 0.9098);
-    vec3 blushAccent = vec3(0.9216, 0.7294, 0.7686);
+    // Quiet Luxury: Warm Ivory (#F3EEE5), Soft Cream (#FAF8F4), Champagne Beige (#D8C6B6), Soft Lavender (#B7A3BD)
+    vec3 ivoryBg = vec3(0.9529, 0.9333, 0.8980);
+    vec3 softCream = vec3(0.9804, 0.9725, 0.9569);
+    vec3 champagneBeige = vec3(0.8471, 0.7765, 0.7137);
+    vec3 softLavender = vec3(0.7176, 0.6392, 0.7412);
 
-    vec3 col = mix(flashGreyBg, coolMist, smoothstep(0.15, 0.95, elev) * 0.72);
-    col = mix(col, blushSilk, glow * 0.42);
-    col = mix(col, blushAccent, line * 0.24);
+    vec3 col = mix(ivoryBg, softCream, smoothstep(0.15, 0.95, elev) * 0.65);
+    col = mix(col, champagneBeige, glow * 0.24);
+    col = mix(col, softLavender, line * 0.20);
 
     outColor = vec4(col, 1.0);
   }`;

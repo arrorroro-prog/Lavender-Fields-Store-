@@ -46,8 +46,8 @@ export class ErrorBoundary extends Component<
           alignItems: 'center',
           justifyContent: 'center',
           padding: '24px',
-          background: '#F4F5F7',
-          color: '#2D3138',
+          background: '#F3EEE5',
+          color: '#3D322D',
           textAlign: 'center',
         }}
       >
@@ -56,10 +56,10 @@ export class ErrorBoundary extends Component<
             maxWidth: '480px',
             width: '100%',
             padding: '32px',
-            borderRadius: '10px',
-            border: '1px solid #DCE0E6',
-            background: '#F8E4E8',
-            boxShadow: '0 20px 50px rgba(45, 49, 56, 0.08)',
+            borderRadius: '0px',
+            border: '1px solid #D8C6B6',
+            background: '#FAF8F4',
+            boxShadow: 'none',
           }}
         >
           <p
@@ -81,7 +81,7 @@ export class ErrorBoundary extends Component<
           <p
             style={{
               fontSize: '14px',
-              color: '#626873',
+              color: '#6C5B52',
               marginBottom: '20px',
               lineHeight: 1.6,
             }}
