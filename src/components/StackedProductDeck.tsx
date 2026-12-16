@@ -75,6 +75,16 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [dragX, setDragX] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const addedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (addedTimerRef.current) {
+        window.clearTimeout(addedTimerRef.current);
+      }
+    };
+  }, []);
 
   const pointerStartRef = useRef<{
     id: number;
@@ -577,19 +587,26 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                     })}
                   </div>
 
-                  {/* Row 4: Single Horizontal Row (Add to Bag + Order via WhatsApp) */}
+                  {/* Row 4: Single Horizontal Row (Add to Cart + Order via WhatsApp) */}
                   <div className="deck-actions-row">
                     <button
                       type="button"
-                      className="deck-add-bag-btn"
+                      className={`deck-add-bag-btn${justAddedId === piece.id ? ' is-added' : ''}`}
                       tabIndex={isFront ? 0 : -1}
-                      onClick={() =>
+                      onClick={() => {
                         onAddToBag(
                           piece,
                           currentSelection.colorId,
                           currentSelection.size
-                        )
-                      }
+                        );
+                        setJustAddedId(piece.id);
+                        if (addedTimerRef.current) {
+                          window.clearTimeout(addedTimerRef.current);
+                        }
+                        addedTimerRef.current = window.setTimeout(() => {
+                          setJustAddedId(null);
+                        }, 1100);
+                      }}
                     >
                       <svg
                         width="14"
@@ -611,7 +628,15 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                           strokeLinecap="round"
                         />
                       </svg>
-                      <span>{isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}</span>
+                      <span>
+                        {justAddedId === piece.id
+                          ? isAr
+                            ? '✓ تمت الإضافة للسلة'
+                            : '✓ Added to Cart'
+                          : isAr
+                            ? 'أضف إلى السلة'
+                            : 'Add to Cart'}
+                      </span>
                     </button>
 
                     {(() => {

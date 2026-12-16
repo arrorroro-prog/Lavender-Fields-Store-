@@ -62,6 +62,8 @@ import {
   normalizeSkuCode,
 } from '../data/designersAtelier';
 import {
+  createEmptyZeroErpCycle,
+  createZeroLineSummaries,
   DEFAULT_CONNECTORS_CONFIG,
   ErpConnectorConfig,
   ErpLineId,
@@ -69,9 +71,15 @@ import {
   ErpModelStockItem,
   ErpMonthCycle,
   EXCHANGE_RATE_OLD_SYP,
+  OverheadCategory,
+  parseMonthKeyParts,
+  SalesModelSlice,
 } from '../data/erpSystem';
 import {
   CommunityUserProfile,
+  CustomerOrderLineItem,
+  CustomerOrderRecord,
+  CustomerOrderStatus,
   GOVERNORATE_BY_ID,
   GovernorateShippingRate,
   OrderFulfillmentRecord,
@@ -1183,6 +1191,8 @@ function sanitizeErpLine(line: ErpLineSummary): ErpLineSummary {
   };
 }
 
+export const PRODUCTION_CYCLES_COLLECTION = 'production_cycles';
+
 function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
   const validLineIds: ReadonlySet<string> = new Set([
     'jeans',
@@ -1194,7 +1204,7 @@ function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
   const lineId: ErpLineId = validLineIds.has(item.lineId)
     ? item.lineId
     : 'wool';
-  return {
+  const cleaned: ErpModelStockItem = {
     sku: clampStr(item.sku, 'LF-SKU', 32),
     nameAr: clampStr(item.nameAr, item.sku, 160),
     nameEn: clampStr(item.nameEn, item.sku, 160),
@@ -1210,83 +1220,140 @@ function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
     retailPriceSyp: Math.max(0, Number(item.retailPriceSyp) || 0),
     uncollectedUsd: Math.max(0, Number(item.uncollectedUsd) || 0),
   };
-}
-
-export async function loadErpCyclesFromFirestore(): Promise<
-  ErpMonthCycle[] | null
-> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return null;
-
-  const admin = await isStoreAdmin(user);
-  if (!admin) return null;
-
-  const path = 'erpCycles';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(24)));
-    if (snap.empty) return null;
-
-    const list: ErpMonthCycle[] = snap.docs
-      .map((docSnap) => {
-        const d = docSnap.data();
-        const linesRaw = Array.isArray(d.linesSummary) ? d.linesSummary : [];
-        const modelsRaw = Array.isArray(d.modelsInventory)
-          ? d.modelsInventory
-          : [];
-        return {
-          id: typeof d.id === 'string' ? d.id : docSnap.id,
-          monthKey:
-            typeof d.monthKey === 'string' ? d.monthKey : '2026-11',
-          monthIndex:
-            typeof d.monthIndex === 'number'
-              ? Math.min(12, Math.max(1, d.monthIndex))
-              : 11,
-          year: typeof d.year === 'number' ? d.year : 2026,
-          isActiveCycle: Boolean(d.isActiveCycle),
-          exchangeRateSyp:
-            typeof d.exchangeRateSyp === 'number' && d.exchangeRateSyp > 0
-              ? d.exchangeRateSyp
-              : EXCHANGE_RATE_OLD_SYP,
-          wholesaleMarginPct:
-            typeof d.wholesaleMarginPct === 'number'
-              ? d.wholesaleMarginPct
-              : 15,
-          retailMarginPct:
-            typeof d.retailMarginPct === 'number' ? d.retailMarginPct : 30,
-          fixedOverheadTotalUsd:
-            typeof d.fixedOverheadTotalUsd === 'number'
-              ? d.fixedOverheadTotalUsd
-              : 1466.36,
-          linesSummary: linesRaw
-            .slice(0, 12)
-            .map((l) => sanitizeErpLine(l as ErpLineSummary)),
-          modelsInventory: modelsRaw
-            .slice(0, 40)
-            .map((m) => sanitizeErpModelItem(m as ErpModelStockItem)),
-        };
-      })
-      .sort((a, b) => a.monthIndex - b.monthIndex);
-
-    return list.length > 0 ? list : null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  if (typeof item.saleDate === 'string' && item.saleDate.trim()) {
+    cleaned.saleDate = item.saleDate.trim().slice(0, 64);
   }
+  if (typeof item.unitPriceUsd === 'number' && Number.isFinite(item.unitPriceUsd) && item.unitPriceUsd >= 0) {
+    cleaned.unitPriceUsd = Math.round(item.unitPriceUsd * 100) / 100;
+  }
+  if (typeof item.unitCostUsd === 'number' && Number.isFinite(item.unitCostUsd) && item.unitCostUsd >= 0) {
+    cleaned.unitCostUsd = Math.round(item.unitCostUsd * 100) / 100;
+  }
+  if (typeof item.soldAmountUsd === 'number' && Number.isFinite(item.soldAmountUsd) && item.soldAmountUsd >= 0) {
+    cleaned.soldAmountUsd = Math.round(item.soldAmountUsd * 100) / 100;
+  }
+  if (typeof item.netProfitUsd === 'number' && Number.isFinite(item.netProfitUsd)) {
+    cleaned.netProfitUsd = Math.round(item.netProfitUsd * 100) / 100;
+  }
+  return cleaned;
 }
 
-export async function saveErpCycleToFirestore(
-  cycle: ErpMonthCycle
-): Promise<boolean> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return false;
+function sanitizeOverheadItem(item: OverheadCategory, idx: number): OverheadCategory {
+  return {
+    id: clampStr(item.id, `exp-${idx + 1}`, 40),
+    labelAr: clampStr(item.labelAr, 'مصروف', 120),
+    labelEn: clampStr(item.labelEn, 'Expense', 120),
+    amountUsd: Math.max(0, Math.round((Number(item.amountUsd) || 0) * 100) / 100),
+    percentage: Math.max(0, Math.min(100, Math.round((Number(item.percentage) || 0) * 10) / 10)),
+    colorHex: clampStr(item.colorHex, '#4A3945', 24),
+  };
+}
 
-  const admin = await isStoreAdmin(user);
-  if (!admin) return false;
+function sanitizeSalesModelSlice(slice: SalesModelSlice): SalesModelSlice {
+  return {
+    sku: clampStr(slice.sku, 'LF-SKU', 32),
+    nameAr: clampStr(slice.nameAr, slice.sku, 160),
+    nameEn: clampStr(slice.nameEn, slice.sku, 160),
+    soldUnits: Math.max(0, Math.round(Number(slice.soldUnits) || 0)),
+    totalSalesUsd: Math.max(0, Math.round((Number(slice.totalSalesUsd) || 0) * 100) / 100),
+    netProfitUsd: Math.round((Number(slice.netProfitUsd) || 0) * 100) / 100,
+    colorHex: clampStr(slice.colorHex, '#4A3945', 24),
+  };
+}
 
-  const docId = sanitizeDocId(cycle.id, 'cycle');
-  const payload = {
-    monthKey: clampStr(cycle.monthKey, '2026-11', 32),
-    monthIndex: Math.min(12, Math.max(1, Math.round(cycle.monthIndex))),
-    year: Math.min(2040, Math.max(2024, Math.round(cycle.year))),
+function mapDocToProductionCycle(
+  docId: string,
+  d: Record<string, unknown>
+): ErpMonthCycle {
+  const rawMonthKey =
+    typeof d.monthKey === 'string' && d.monthKey.trim()
+      ? d.monthKey
+      : docId;
+  const { monthKey, year, monthIndex } = parseMonthKeyParts(rawMonthKey);
+  const zeroBase = createEmptyZeroErpCycle(monthKey);
+  const linesRaw = Array.isArray(d.linesSummary) ? d.linesSummary : [];
+  const modelsRaw = Array.isArray(d.modelsInventory) ? d.modelsInventory : [];
+  const overheadRaw = Array.isArray(d.overheadBreakdown) ? d.overheadBreakdown : [];
+  const slicesRaw = Array.isArray(d.salesByModelBreakdown) ? d.salesByModelBreakdown : [];
+
+  const cycle: ErpMonthCycle = {
+    ...zeroBase,
+    id: monthKey,
+    monthKey,
+    monthIndex,
+    year,
+    isActiveCycle: Boolean(d.isActiveCycle),
+    exchangeRateSyp:
+      typeof d.exchangeRateSyp === 'number' && d.exchangeRateSyp > 0
+        ? d.exchangeRateSyp
+        : EXCHANGE_RATE_OLD_SYP,
+    wholesaleMarginPct:
+      typeof d.wholesaleMarginPct === 'number' && d.wholesaleMarginPct >= 0
+        ? d.wholesaleMarginPct
+        : 0,
+    retailMarginPct:
+      typeof d.retailMarginPct === 'number' && d.retailMarginPct >= 0
+        ? d.retailMarginPct
+        : 0,
+    fixedOverheadTotalUsd:
+      typeof d.fixedOverheadTotalUsd === 'number' && d.fixedOverheadTotalUsd >= 0
+        ? d.fixedOverheadTotalUsd
+        : 0,
+    employeeCount:
+      typeof d.employeeCount === 'number' && d.employeeCount >= 0
+        ? Math.round(d.employeeCount)
+        : 0,
+    overheadBreakdown: overheadRaw
+      .slice(0, 20)
+      .map((o, idx) => sanitizeOverheadItem(o as OverheadCategory, idx)),
+    salesByModelBreakdown: slicesRaw
+      .slice(0, 60)
+      .map((s) => sanitizeSalesModelSlice(s as SalesModelSlice)),
+    linesSummary:
+      linesRaw.length > 0
+        ? linesRaw.slice(0, 12).map((l) => sanitizeErpLine(l as ErpLineSummary))
+        : createZeroLineSummaries(),
+    modelsInventory: modelsRaw
+      .slice(0, 80)
+      .map((m) => sanitizeErpModelItem(m as ErpModelStockItem)),
+  };
+
+  if (typeof d.monthlySummarySourceMonth === 'string') {
+    cycle.monthlySummarySourceMonth = d.monthlySummarySourceMonth;
+  }
+  if (typeof d.monthlySummarySalesUsd === 'number' && Number.isFinite(d.monthlySummarySalesUsd)) {
+    cycle.monthlySummarySalesUsd = d.monthlySummarySalesUsd;
+  }
+  if (typeof d.monthlySummaryProfitUsd === 'number' && Number.isFinite(d.monthlySummaryProfitUsd)) {
+    cycle.monthlySummaryProfitUsd = d.monthlySummaryProfitUsd;
+  }
+  if (typeof d.monthlySummaryVisitors === 'number' && Number.isFinite(d.monthlySummaryVisitors)) {
+    cycle.monthlySummaryVisitors = Math.max(0, Math.round(d.monthlySummaryVisitors));
+  }
+  if (typeof d.monthlySummaryOrders === 'number' && Number.isFinite(d.monthlySummaryOrders)) {
+    cycle.monthlySummaryOrders = Math.max(0, Math.round(d.monthlySummaryOrders));
+  }
+  if (typeof d.monthlySummaryRepeatCustomers === 'number' && Number.isFinite(d.monthlySummaryRepeatCustomers)) {
+    cycle.monthlySummaryRepeatCustomers = Math.max(0, Math.round(d.monthlySummaryRepeatCustomers));
+  }
+  if (typeof d.monthlySyncedSoldUnits === 'number' && Number.isFinite(d.monthlySyncedSoldUnits)) {
+    cycle.monthlySyncedSoldUnits = Math.max(0, Math.round(d.monthlySyncedSoldUnits));
+  }
+  if (typeof d.syncedSourceLabel === 'string') {
+    cycle.syncedSourceLabel = d.syncedSourceLabel;
+  }
+  if (typeof d.lastSyncedAt === 'string') {
+    cycle.lastSyncedAt = d.lastSyncedAt;
+  }
+
+  return cycle;
+}
+
+function buildProductionCycleMutablePayload(
+  cycle: ErpMonthCycle,
+  userUid: string
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
     isActiveCycle: Boolean(cycle.isActiveCycle),
     exchangeRateSyp:
       cycle.exchangeRateSyp > 0
@@ -1304,108 +1371,171 @@ export async function saveErpCycleToFirestore(
       100000,
       Math.max(0, Number(cycle.fixedOverheadTotalUsd) || 0)
     ),
-    linesSummary: cycle.linesSummary.slice(0, 12).map(sanitizeErpLine),
+    linesSummary: (cycle.linesSummary.length > 0
+      ? cycle.linesSummary
+      : createZeroLineSummaries()
+    )
+      .slice(0, 12)
+      .map(sanitizeErpLine),
     modelsInventory: cycle.modelsInventory
-      .slice(0, 40)
+      .slice(0, 80)
       .map(sanitizeErpModelItem),
-    updatedBy: user.uid,
+    updatedBy: userUid,
     updatedAt: serverTimestamp(),
   };
 
-  const ref = doc(db, 'erpCycles', docId);
+  if (typeof cycle.employeeCount === 'number' && Number.isFinite(cycle.employeeCount)) {
+    payload.employeeCount = Math.min(5000, Math.max(0, Math.round(cycle.employeeCount)));
+  }
+  if (Array.isArray(cycle.overheadBreakdown)) {
+    payload.overheadBreakdown = cycle.overheadBreakdown
+      .slice(0, 20)
+      .map((o, idx) => sanitizeOverheadItem(o, idx));
+  }
+  if (typeof cycle.monthlySummarySourceMonth === 'string' && cycle.monthlySummarySourceMonth.trim()) {
+    payload.monthlySummarySourceMonth = cycle.monthlySummarySourceMonth.trim().slice(0, 64);
+  }
+  if (typeof cycle.monthlySummarySalesUsd === 'number' && Number.isFinite(cycle.monthlySummarySalesUsd)) {
+    payload.monthlySummarySalesUsd = Math.min(10000000, Math.max(0, Math.round(cycle.monthlySummarySalesUsd * 100) / 100));
+  }
+  if (typeof cycle.monthlySummaryProfitUsd === 'number' && Number.isFinite(cycle.monthlySummaryProfitUsd)) {
+    payload.monthlySummaryProfitUsd = Math.min(
+      10000000,
+      Math.max(-1000000, Math.round(cycle.monthlySummaryProfitUsd * 100) / 100)
+    );
+  }
+  if (typeof cycle.monthlySummaryVisitors === 'number' && Number.isFinite(cycle.monthlySummaryVisitors)) {
+    payload.monthlySummaryVisitors = Math.min(10000000, Math.max(0, Math.round(cycle.monthlySummaryVisitors)));
+  }
+  if (typeof cycle.monthlySummaryOrders === 'number' && Number.isFinite(cycle.monthlySummaryOrders)) {
+    payload.monthlySummaryOrders = Math.min(10000000, Math.max(0, Math.round(cycle.monthlySummaryOrders)));
+  }
+  if (typeof cycle.monthlySummaryRepeatCustomers === 'number' && Number.isFinite(cycle.monthlySummaryRepeatCustomers)) {
+    payload.monthlySummaryRepeatCustomers = Math.min(
+      10000000,
+      Math.max(0, Math.round(cycle.monthlySummaryRepeatCustomers))
+    );
+  }
+  if (typeof cycle.monthlySyncedSoldUnits === 'number' && Number.isFinite(cycle.monthlySyncedSoldUnits)) {
+    payload.monthlySyncedSoldUnits = Math.min(10000000, Math.max(0, Math.round(cycle.monthlySyncedSoldUnits)));
+  }
+  if (Array.isArray(cycle.salesByModelBreakdown)) {
+    payload.salesByModelBreakdown = cycle.salesByModelBreakdown
+      .slice(0, 60)
+      .map(sanitizeSalesModelSlice);
+  }
+  if (typeof cycle.syncedSourceLabel === 'string' && cycle.syncedSourceLabel.trim()) {
+    payload.syncedSourceLabel = cycle.syncedSourceLabel.trim().slice(0, 160);
+  }
+  if (typeof cycle.lastSyncedAt === 'string' && cycle.lastSyncedAt.trim()) {
+    payload.lastSyncedAt = cycle.lastSyncedAt.trim().slice(0, 64);
+  }
+
+  return payload;
+}
+
+/**
+ * Loads strictly ONE month document from `production_cycles/{year_month}`.
+ * Returns null if that month has never been saved to Firestore (never falls back to other months).
+ */
+export async function loadSingleProductionCycleFromFirestore(
+  monthKeyInput: string
+): Promise<ErpMonthCycle | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) return null;
+
+  const { monthKey } = parseMonthKeyParts(monthKeyInput);
+  const path = `${PRODUCTION_CYCLES_COLLECTION}/${monthKey}`;
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, payload);
-    } else {
-      await setDoc(ref, {
-        id: docId,
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
-    }
-    return true;
+    const snap = await getDoc(doc(db, PRODUCTION_CYCLES_COLLECTION, monthKey));
+    if (!snap.exists()) return null;
+    return mapDocToProductionCycle(snap.id, snap.data() as Record<string, unknown>);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `erpCycles/${docId}`);
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-export async function seedAllErpCyclesToFirestore(
-  cycles: ErpMonthCycle[]
-): Promise<number> {
+export async function loadProductionCyclesFromFirestore(): Promise<
+  ErpMonthCycle[] | null
+> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) return null;
+
+  try {
+    const snap = await getDocs(
+      query(collection(db, PRODUCTION_CYCLES_COLLECTION), limit(36))
+    );
+    if (snap.empty) return null;
+
+    const list: ErpMonthCycle[] = snap.docs
+      .map((docSnap) =>
+        mapDocToProductionCycle(docSnap.id, docSnap.data() as Record<string, unknown>)
+      )
+      .sort((a, b) => a.year - b.year || a.monthIndex - b.monthIndex);
+
+    return list.length > 0 ? list : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, PRODUCTION_CYCLES_COLLECTION);
+  }
+}
+
+export const loadErpCyclesFromFirestore = loadProductionCyclesFromFirestore;
+
+/**
+ * Saves/overwrites strictly ONE active month's document in `production_cycles/{year_month}`
+ * without touching or duplicating any other months.
+ */
+export async function saveSingleProductionCycleToFirestore(
+  cycle: ErpMonthCycle
+): Promise<boolean> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     throw new Error(
-      'Verified Admin Google account required to sync workshop ERP cycles.'
+      'Verified Admin Google account required to save monthly cycle to Firebase.'
     );
   }
 
   const admin = await isStoreAdmin(user);
   if (!admin) {
     throw new Error(
-      'Only the store administrator account can store confidential ERP analytics.'
+      'Only the store administrator account can save confidential ERP monthly cycles.'
     );
   }
 
-  const existingSnap = await getDocs(
-    query(collection(db, 'erpCycles'), limit(24))
+  const { monthKey, year, monthIndex } = parseMonthKeyParts(
+    cycle.monthKey || cycle.id
   );
-  const existingIds = new Set<string>();
-  existingSnap.forEach((d) => existingIds.add(d.id));
+  const mutablePayload = buildProductionCycleMutablePayload(cycle, user.uid);
+  const ref = doc(db, PRODUCTION_CYCLES_COLLECTION, monthKey);
+  const path = `${PRODUCTION_CYCLES_COLLECTION}/${monthKey}`;
 
-  const batch = writeBatch(db);
-  const capped = cycles.slice(0, 12);
-
-  capped.forEach((cycle, idx) => {
-    const docId = sanitizeDocId(cycle.id, 'cycle', idx);
-    const ref = doc(db, 'erpCycles', docId);
-    const payload = {
-      monthKey: clampStr(cycle.monthKey, '2026-11', 32),
-      monthIndex: Math.min(12, Math.max(1, Math.round(cycle.monthIndex))),
-      year: Math.min(2040, Math.max(2024, Math.round(cycle.year))),
-      isActiveCycle: Boolean(cycle.isActiveCycle),
-      exchangeRateSyp:
-        cycle.exchangeRateSyp > 0
-          ? Math.min(cycle.exchangeRateSyp, 1000000)
-          : EXCHANGE_RATE_OLD_SYP,
-      wholesaleMarginPct: Math.min(
-        200,
-        Math.max(0, Number(cycle.wholesaleMarginPct) || 0)
-      ),
-      retailMarginPct: Math.min(
-        300,
-        Math.max(0, Number(cycle.retailMarginPct) || 0)
-      ),
-      fixedOverheadTotalUsd: Math.min(
-        100000,
-        Math.max(0, Number(cycle.fixedOverheadTotalUsd) || 0)
-      ),
-      linesSummary: cycle.linesSummary.slice(0, 12).map(sanitizeErpLine),
-      modelsInventory: cycle.modelsInventory
-        .slice(0, 40)
-        .map(sanitizeErpModelItem),
-      updatedBy: user.uid,
-      updatedAt: serverTimestamp(),
-    };
-
-    if (existingIds.has(docId)) {
-      batch.update(ref, payload);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, mutablePayload);
     } else {
-      batch.set(ref, {
-        id: docId,
-        ...payload,
+      await setDoc(ref, {
+        id: monthKey,
+        monthKey,
+        monthIndex,
+        year,
+        ...mutablePayload,
         createdAt: serverTimestamp(),
       });
     }
-  });
-
-  try {
-    await batch.commit();
-    return capped.length;
+    return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'erpCycles');
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+export const saveErpCycleToFirestore = saveSingleProductionCycleToFirestore;
 
 export async function loadErpConnectorConfig(): Promise<ErpConnectorConfig | null> {
   const user = auth.currentUser;
@@ -2352,26 +2482,36 @@ export function subscribeVerifiedPublicDirectory(
   );
 }
 
+function mapShippingRateDocs(
+  docs: Array<{ id: string; data: () => Record<string, unknown> }>
+): GovernorateShippingRate[] {
+  return docs.map((d) => {
+    const data = d.data();
+    return {
+      id: typeof data.id === 'string' ? data.id : d.id,
+      governorateNameAr:
+        typeof data.governorateNameAr === 'string' ? data.governorateNameAr : d.id,
+      governorateNameEn:
+        typeof data.governorateNameEn === 'string' ? data.governorateNameEn : d.id,
+      feeUsd: typeof data.feeUsd === 'number' ? data.feeUsd : 3.5,
+      estimatedDays:
+        typeof data.estimatedDays === 'string' ? data.estimatedDays : undefined,
+      carrierName:
+        typeof data.carrierName === 'string' ? data.carrierName : undefined,
+      updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+    };
+  });
+}
+
 export async function loadShippingRatesFromFirestore(): Promise<GovernorateShippingRate[]> {
-  const path = 'shippingRates';
+  const path = 'shipping_rates';
   try {
-    const snap = await getDocs(query(collection(db, path), limit(25)));
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: typeof data.id === 'string' ? data.id : d.id,
-        governorateNameAr:
-          typeof data.governorateNameAr === 'string' ? data.governorateNameAr : d.id,
-        governorateNameEn:
-          typeof data.governorateNameEn === 'string' ? data.governorateNameEn : d.id,
-        feeUsd: typeof data.feeUsd === 'number' ? data.feeUsd : 10,
-        estimatedDays:
-          typeof data.estimatedDays === 'string' ? data.estimatedDays : undefined,
-        carrierName:
-          typeof data.carrierName === 'string' ? data.carrierName : undefined,
-        updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
-      };
-    });
+    const snap = await getDocs(query(collection(db, path), limit(30)));
+    if (!snap.empty) {
+      return mapShippingRateDocs(snap.docs);
+    }
+    const legacySnap = await getDocs(query(collection(db, 'shippingRates'), limit(30)));
+    return mapShippingRateDocs(legacySnap.docs);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2384,7 +2524,7 @@ export async function saveShippingRateToFirestore(
   if (!user || !user.emailVerified) return false;
 
   const docId = sanitizeDocId(rate.id, 'gov');
-  const ref = doc(db, 'shippingRates', docId);
+  const ref = doc(db, 'shipping_rates', docId);
   const payload: Record<string, unknown> = {
     governorateNameAr: clampStr(rate.governorateNameAr, docId, 64),
     governorateNameEn: clampStr(rate.governorateNameEn, docId, 64),
@@ -2411,7 +2551,41 @@ export async function saveShippingRateToFirestore(
     }
     return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `shippingRates/${docId}`);
+    handleFirestoreError(error, OperationType.WRITE, `shipping_rates/${docId}`);
+  }
+}
+
+export async function seedShippingRatesBatchToFirestore(
+  rates: GovernorateShippingRate[]
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || rates.length === 0) return false;
+
+  const batch = writeBatch(db);
+  rates.slice(0, 30).forEach((rate) => {
+    const docId = sanitizeDocId(rate.id, 'gov');
+    const payload: Record<string, unknown> = {
+      id: docId,
+      governorateNameAr: clampStr(rate.governorateNameAr, docId, 64),
+      governorateNameEn: clampStr(rate.governorateNameEn, docId, 64),
+      feeUsd: Math.max(0, Math.min(500, Math.round((Number(rate.feeUsd) || 0) * 100) / 100)),
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (rate.estimatedDays?.trim()) {
+      payload.estimatedDays = rate.estimatedDays.trim().slice(0, 40);
+    }
+    if (rate.carrierName?.trim()) {
+      payload.carrierName = rate.carrierName.trim().slice(0, 120);
+    }
+    batch.set(doc(db, 'shipping_rates', docId), payload);
+  });
+
+  try {
+    await batch.commit();
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'shipping_rates');
   }
 }
 
@@ -2938,7 +3112,8 @@ export function subscribeNotificationsForAdmin(
           typeRaw === 'new_partner' ||
           typeRaw === 'new_message' ||
           typeRaw === 'partner_verified' ||
-          typeRaw === 'client_care'
+          typeRaw === 'client_care' ||
+          typeRaw === 'new_order'
             ? typeRaw
             : 'system';
         return {
@@ -3419,5 +3594,283 @@ export async function saveStoreContactPhoneToFirestore(contactPhone: string): Pr
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
 }
+
+function mapDocToCustomerOrder(
+  docId: string,
+  data: Record<string, unknown>
+): CustomerOrderRecord {
+  const tsCreated = data.createdAt as Timestamp | undefined;
+  const tsUpdated = data.updatedAt as Timestamp | undefined;
+  const rawStatus = data.status;
+  const status: CustomerOrderStatus =
+    rawStatus === 'processing' ||
+    rawStatus === 'shipped' ||
+    rawStatus === 'delivered' ||
+    rawStatus === 'cancelled'
+      ? rawStatus
+      : 'pending';
+
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const items: CustomerOrderLineItem[] = rawItems
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry) => ({
+      pieceId: typeof entry.pieceId === 'string' ? entry.pieceId : '',
+      code: typeof entry.code === 'string' ? entry.code : '',
+      name: typeof entry.name === 'string' ? entry.name : '',
+      arabicName: typeof entry.arabicName === 'string' ? entry.arabicName : '',
+      colorId: typeof entry.colorId === 'string' ? entry.colorId : '',
+      size: typeof entry.size === 'string' ? entry.size : '',
+      qty: typeof entry.qty === 'number' ? entry.qty : 1,
+      unitPrice: typeof entry.unitPrice === 'number' ? entry.unitPrice : 0,
+      lineTotal: typeof entry.lineTotal === 'number' ? entry.lineTotal : 0,
+    }));
+
+  return {
+    id: typeof data.id === 'string' ? data.id : docId,
+    orderNumber: typeof data.orderNumber === 'string' ? data.orderNumber : docId,
+    customerName: typeof data.customerName === 'string' ? data.customerName : '',
+    customerPhone: typeof data.customerPhone === 'string' ? data.customerPhone : '',
+    customerAddress: typeof data.customerAddress === 'string' ? data.customerAddress : '',
+    governorateId: typeof data.governorateId === 'string' ? data.governorateId : '',
+    governorateNameAr:
+      typeof data.governorateNameAr === 'string' ? data.governorateNameAr : '',
+    governorateNameEn:
+      typeof data.governorateNameEn === 'string' ? data.governorateNameEn : '',
+    items,
+    itemCount: typeof data.itemCount === 'number' ? data.itemCount : items.length,
+    subtotalUsd: typeof data.subtotalUsd === 'number' ? data.subtotalUsd : 0,
+    discountUsd: typeof data.discountUsd === 'number' ? data.discountUsd : 0,
+    shippingFeeUsd: typeof data.shippingFeeUsd === 'number' ? data.shippingFeeUsd : 0,
+    totalUsd: typeof data.totalUsd === 'number' ? data.totalUsd : 0,
+    status,
+    inventoryDeducted: Boolean(data.inventoryDeducted),
+    deductedMonthKey:
+      typeof data.deductedMonthKey === 'string' ? data.deductedMonthKey : undefined,
+    customerUid: typeof data.customerUid === 'string' ? data.customerUid : undefined,
+    notes: typeof data.notes === 'string' ? data.notes : undefined,
+    createdAtMs: tsCreated?.toMillis ? tsCreated.toMillis() : Date.now(),
+    updatedAtMs: tsUpdated?.toMillis ? tsUpdated.toMillis() : undefined,
+  };
+}
+
+export async function createCustomerOrderInFirestore(input: {
+  orderNumber: string;
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  governorateId: string;
+  governorateNameAr: string;
+  governorateNameEn: string;
+  items: CustomerOrderLineItem[];
+  itemCount: number;
+  subtotalUsd: number;
+  discountUsd: number;
+  shippingFeeUsd: number;
+  totalUsd: number;
+  notes?: string;
+}): Promise<CustomerOrderRecord> {
+  const cleanName = input.customerName.trim().slice(0, 160);
+  const cleanPhone = input.customerPhone.trim().slice(0, 40);
+  const cleanAddress = input.customerAddress.trim().slice(0, 300);
+  if (cleanName.length < 2) {
+    throw new Error('Customer full name is required (min 2 characters).');
+  }
+  if (cleanPhone.length < 6) {
+    throw new Error('Valid customer phone / WhatsApp is required.');
+  }
+  if (cleanAddress.length < 4) {
+    throw new Error('Detailed delivery address is required.');
+  }
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new Error('Shopping cart is empty.');
+  }
+
+  const rand = Math.random().toString(36).slice(2, 7);
+  const orderId = sanitizeDocId(`ord-${Date.now().toString(36)}-${rand}`, 'ord');
+  const orderNumberSafe = clampStr(
+    input.orderNumber.replace(/[^a-zA-Z0-9_-]/g, ''),
+    orderId,
+    40
+  );
+  const govIdSafe = sanitizeDocId(input.governorateId, 'latakia').slice(0, 48);
+  const govArSafe = clampStr(input.governorateNameAr, govIdSafe, 64);
+  const govEnSafe = clampStr(input.governorateNameEn, govIdSafe, 64);
+
+  const sanitizedItems: CustomerOrderLineItem[] = input.items.slice(0, 40).map((item) => ({
+    pieceId: clampStr(item.pieceId, 'piece', 120),
+    code: clampStr(item.code, 'LF', 40),
+    name: clampStr(item.name, 'Capsule Piece', 160),
+    arabicName: clampStr(item.arabicName, 'قطعة', 160),
+    colorId: clampStr(item.colorId, 'pastel-lavender', 40),
+    size: clampStr(item.size, 'M', 24),
+    qty: Math.max(1, Math.min(50, Math.round(Number(item.qty) || 1))),
+    unitPrice: Math.max(0, Math.round((Number(item.unitPrice) || 0) * 100) / 100),
+    lineTotal: Math.max(0, Math.round((Number(item.lineTotal) || 0) * 100) / 100),
+  }));
+
+  const safeItemCount = Math.max(1, Math.min(100, Math.round(Number(input.itemCount) || 1)));
+  const safeSubtotal = Math.max(0, Math.min(500000, Math.round((Number(input.subtotalUsd) || 0) * 100) / 100));
+  const safeDiscount = Math.max(0, Math.min(500000, Math.round((Number(input.discountUsd) || 0) * 100) / 100));
+  const safeShipping = Math.max(0, Math.min(500, Math.round((Number(input.shippingFeeUsd) || 0) * 100) / 100));
+  const safeTotal = Math.max(0, Math.min(500500, Math.round((Number(input.totalUsd) || 0) * 100) / 100));
+
+  const user = auth.currentUser;
+  const hasValidAuthUid = Boolean(user?.uid && VALID_ID_RE.test(user.uid));
+  const customerUidVal = hasValidAuthUid ? user!.uid : undefined;
+
+  const orderDoc: Record<string, unknown> = {
+    id: orderId,
+    orderNumber: orderNumberSafe.length >= 3 ? orderNumberSafe : orderId,
+    customerName: cleanName,
+    customerPhone: cleanPhone,
+    customerAddress: cleanAddress,
+    governorateId: govIdSafe.length >= 2 ? govIdSafe : 'latakia',
+    governorateNameAr: govArSafe.length >= 2 ? govArSafe : 'اللاذقية',
+    governorateNameEn: govEnSafe.length >= 2 ? govEnSafe : 'Latakia',
+    items: sanitizedItems,
+    itemCount: safeItemCount,
+    subtotalUsd: safeSubtotal,
+    discountUsd: safeDiscount,
+    shippingFeeUsd: safeShipping,
+    totalUsd: safeTotal,
+    status: 'pending' as CustomerOrderStatus,
+    inventoryDeducted: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (customerUidVal) {
+    orderDoc.customerUid = customerUidVal;
+  }
+  const cleanNotes = input.notes?.trim().slice(0, 300);
+  if (cleanNotes) {
+    orderDoc.notes = cleanNotes;
+  }
+
+  const notifId = sanitizeDocId(`notif-${Date.now().toString(36)}-${rand}`, 'notif');
+  const notifDoc: Record<string, unknown> = {
+    id: notifId,
+    type: 'new_order' as NotificationType,
+    title: clampStr(`طلب جديد #${orderDoc.orderNumber} · ${cleanName}`, 'New Storefront Order', 160),
+    body: clampStr(
+      `${govArSafe} · ${safeItemCount} قطع · الإجمالي $${safeTotal.toFixed(2)} — ${cleanPhone}`,
+      `New order $${safeTotal.toFixed(2)}`,
+      400
+    ),
+    relatedId: orderId,
+    senderName: cleanName,
+    senderUid: customerUidVal ?? orderId,
+    targetRole: 'super_admin',
+    read: false,
+    createdAt: serverTimestamp(),
+  };
+
+  const docPath = `customer_orders/${orderId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'customer_orders', orderId), orderDoc);
+    batch.set(doc(db, 'notifications', notifId), notifDoc);
+    await batch.commit();
+
+    return {
+      id: orderId,
+      orderNumber: orderDoc.orderNumber as string,
+      customerName: cleanName,
+      customerPhone: cleanPhone,
+      customerAddress: cleanAddress,
+      governorateId: orderDoc.governorateId as string,
+      governorateNameAr: orderDoc.governorateNameAr as string,
+      governorateNameEn: orderDoc.governorateNameEn as string,
+      items: sanitizedItems,
+      itemCount: safeItemCount,
+      subtotalUsd: safeSubtotal,
+      discountUsd: safeDiscount,
+      shippingFeeUsd: safeShipping,
+      totalUsd: safeTotal,
+      status: 'pending',
+      inventoryDeducted: false,
+      customerUid: customerUidVal,
+      notes: cleanNotes,
+      createdAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export function subscribeCustomerOrdersForAdmin(
+  onUpdate: (
+    orders: CustomerOrderRecord[],
+    newlyArrivedPending: CustomerOrderRecord[]
+  ) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'customer_orders';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(80));
+  let isInitialSnapshot = true;
+  const seenIds = new Set<string>();
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) =>
+        mapDocToCustomerOrder(d.id, d.data() as Record<string, unknown>)
+      );
+      const newlyArrivedPending: CustomerOrderRecord[] = [];
+      items.forEach((order) => {
+        if (!isInitialSnapshot && !seenIds.has(order.id) && order.status === 'pending') {
+          newlyArrivedPending.push(order);
+        }
+        seenIds.add(order.id);
+      });
+      isInitialSnapshot = false;
+      onUpdate(items, newlyArrivedPending);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function updateCustomerOrderInFirestore(
+  orderId: string,
+  patch: {
+    status?: CustomerOrderStatus;
+    inventoryDeducted?: boolean;
+    deductedMonthKey?: string;
+    notes?: string;
+  }
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const safeId = sanitizeDocId(orderId, 'ord');
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.status) {
+    payload.status = patch.status;
+  }
+  if (typeof patch.inventoryDeducted === 'boolean') {
+    payload.inventoryDeducted = patch.inventoryDeducted;
+  }
+  if (patch.deductedMonthKey?.trim()) {
+    payload.deductedMonthKey = patch.deductedMonthKey.trim().slice(0, 32);
+  }
+  if (typeof patch.notes === 'string') {
+    payload.notes = patch.notes.trim().slice(0, 300);
+  }
+
+  try {
+    await updateDoc(doc(db, 'customer_orders', safeId), payload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `customer_orders/${safeId}`);
+  }
+}
+
 
 

@@ -16,13 +16,14 @@ import { isValidGoogleSheetsInput } from '../data/sheetsCatalog';
 interface DataScienceBiPanelProps {
   lang: Language;
   cycles: ErpMonthCycle[];
+  activeMonthKey?: string;
   connectorConfig: ErpConnectorConfig;
   isBusy: boolean;
   isSyncingSheet?: boolean;
   lastSheetSyncAt?: string;
   livePricesCount?: number;
   onSaveConnectorConfig: (next: ErpConnectorConfig) => Promise<void>;
-  onSyncNow?: (overrideUrl?: string) => Promise<void>;
+  onSyncNow?: (overrideUrl?: string, targetMonthKey?: string) => Promise<void>;
 }
 
 const TIDY_HEADERS = [
@@ -43,6 +44,7 @@ const TIDY_HEADERS = [
 export function DataScienceBiPanel({
   lang,
   cycles,
+  activeMonthKey = '2026-11',
   connectorConfig,
   isBusy,
   isSyncingSheet = false,
@@ -76,11 +78,15 @@ export function DataScienceBiPanel({
 
   const tidyRows = useMemo(() => buildTidyDataRows(cycles), [cycles]);
 
+  const activeCycle = useMemo(
+    () =>
+      cycles.find((c) => c.monthKey === activeMonthKey) ??
+      cycles.find((c) => c.monthKey === '2026-11') ??
+      cycles[0],
+    [cycles, activeMonthKey]
+  );
+
   const liveMetrics = useMemo(() => {
-    const activeCycle =
-      cycles.find((c) => c.monthIndex === 11) ??
-      cycles.find((c) => c.isActiveCycle) ??
-      cycles[0];
     const monthlySalesUsd =
       activeCycle?.monthlySummarySalesUsd ??
       activeCycle?.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0) ??
@@ -95,10 +101,9 @@ export function DataScienceBiPanel({
         ? Math.round(activeCycle.fixedOverheadTotalUsd * 100) / 100
         : cleanedOverhead.length > 0
           ? Math.round(cleanedOverhead.reduce((s, o) => s + o.amountUsd, 0) * 100) / 100
-          : 1466.36;
-    const employeeCount =
-      activeCycle?.employeeCount ?? connectorConfig.syncedEmployeeCount ?? 5;
-    const syncStamp = lastSheetSyncAt || connectorConfig.lastSyncedAt || activeCycle?.lastSyncedAt;
+          : 0;
+    const employeeCount = activeCycle?.employeeCount ?? 0;
+    const syncStamp = activeCycle?.lastSyncedAt || lastSheetSyncAt;
     return {
       monthlySalesUsd,
       monthlyProfitUsd,
@@ -106,17 +111,18 @@ export function DataScienceBiPanel({
       employeeCount,
       syncStamp,
       exchangeRate: activeCycle?.exchangeRateSyp ?? 15833,
-      monthKey: activeCycle?.monthlySummarySourceMonth ?? activeCycle?.monthKey ?? '2026-11',
+      monthKey: activeCycle?.monthlySummarySourceMonth ?? activeCycle?.monthKey ?? activeMonthKey,
     };
-  }, [cycles, connectorConfig, lastSheetSyncAt]);
+  }, [activeCycle, lastSheetSyncAt, activeMonthKey]);
 
   const globalKpis = useMemo(() => {
-    const activeCycle =
-      cycles.find((c) => c.monthIndex === 11) ??
-      cycles.find((c) => c.isActiveCycle) ??
-      cycles[0];
-
-    const targetCycles = globalScope === 'annual' ? cycles : activeCycle ? [activeCycle] : [];
+    const activeYear = activeCycle?.year ?? 2026;
+    const targetCycles =
+      globalScope === 'annual'
+        ? cycles.filter((c) => c.year === activeYear)
+        : activeCycle
+          ? [activeCycle]
+          : [];
     const exRate = activeCycle?.exchangeRateSyp ?? 15833;
 
     // 1. Realized sales from Column M ("مبيعات الشهر")
@@ -382,8 +388,8 @@ export function DataScienceBiPanel({
     return {
       periodLabel:
         globalScope === 'annual'
-          ? '2026-ALL'
-          : (activeCycle?.monthlySummarySourceMonth ?? activeCycle?.monthKey ?? '2026-11'),
+          ? `${activeYear}-ALL`
+          : (activeCycle?.monthlySummarySourceMonth ?? activeCycle?.monthKey ?? activeMonthKey),
       periodDays,
       exRate,
       realizedSalesUsd: Math.round(realizedSalesUsd * 100) / 100,
@@ -405,7 +411,7 @@ export function DataScienceBiPanel({
       turnoverModels,
       turnoverLines,
     };
-  }, [cycles, globalScope]);
+  }, [cycles, globalScope, activeCycle, activeMonthKey]);
 
   const handleSyncSheetFromPanel = async () => {
     const candidate = liveSheetUrl.trim();
@@ -420,7 +426,7 @@ export function DataScienceBiPanel({
     }
     setStatusIsError(false);
     if (onSyncNow) {
-      await onSyncNow(candidate || undefined);
+      await onSyncNow(candidate || undefined, activeCycle?.monthKey ?? activeMonthKey);
     }
   };
 
@@ -679,7 +685,9 @@ export function DataScienceBiPanel({
               className={`bi-mode-btn${globalScope === 'active' ? ' is-active' : ''}`}
               onClick={() => setGlobalScope('active')}
             >
-              {isAr ? 'الشهر النشط (نوفمبر)' : 'Active Month'}
+              {isAr
+                ? `الشهر النشط (${activeCycle?.monthKey ?? activeMonthKey})`
+                : `Active Month (${activeCycle?.monthKey ?? activeMonthKey})`}
             </button>
             <button
               type="button"

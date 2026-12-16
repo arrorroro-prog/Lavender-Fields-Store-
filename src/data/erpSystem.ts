@@ -112,7 +112,13 @@ export interface TidyDataRow {
 }
 
 export const ERP_CYCLES_STORAGE_KEY = 'lf_erp_cycles_v1';
+export const ERP_MONTH_CYCLE_STORAGE_PREFIX = 'lf_production_cycle_';
+export const ERP_MONTH_CYCLE_STORAGE_SUFFIX = '_v1';
 export const ERP_CONNECTORS_STORAGE_KEY = 'lf_erp_connectors_v1';
+
+export function getMonthCycleStorageKey(monthKey: string): string {
+  return `${ERP_MONTH_CYCLE_STORAGE_PREFIX}${monthKey}${ERP_MONTH_CYCLE_STORAGE_SUFFIX}`;
+}
 
 export const EXCHANGE_RATE_OLD_SYP = 15833;
 export const EXCHANGE_RATE_NEW_SYP = 158.33;
@@ -164,41 +170,48 @@ export const ERP_LINE_META: Record<
   coats: { ar: 'خط المعاطف والجاكيتات', en: 'Coats & Jackets', color: '#2F2C2A' },
 };
 
-export const ERP_MONTH_LABELS: Array<{
+export const ERP_SUPPORTED_YEARS = [2026, 2027] as const;
+
+export function getYearMonthLabels(year = 2026): Array<{
   monthIndex: number;
   monthKey: string;
+  year: number;
   ar: string;
   en: string;
   shortEn: string;
   isActiveDefault?: boolean;
-}> = [
-  { monthIndex: 1, monthKey: '2026-01', ar: 'كانون الثاني', en: 'January', shortEn: 'Jan' },
-  { monthIndex: 2, monthKey: '2026-02', ar: 'شباط', en: 'February', shortEn: 'Feb' },
-  { monthIndex: 3, monthKey: '2026-03', ar: 'آذار', en: 'March', shortEn: 'Mar' },
-  { monthIndex: 4, monthKey: '2026-04', ar: 'نيسان', en: 'April', shortEn: 'Apr' },
-  { monthIndex: 5, monthKey: '2026-05', ar: 'أيار', en: 'May', shortEn: 'May' },
-  { monthIndex: 6, monthKey: '2026-06', ar: 'حزيران', en: 'June', shortEn: 'Jun' },
-  { monthIndex: 7, monthKey: '2026-07', ar: 'تموز', en: 'July', shortEn: 'Jul' },
-  { monthIndex: 8, monthKey: '2026-08', ar: 'آب', en: 'August', shortEn: 'Aug' },
-  { monthIndex: 9, monthKey: '2026-09', ar: 'أيلول', en: 'September', shortEn: 'Sep' },
-  { monthIndex: 10, monthKey: '2026-10', ar: 'تشرين الأول', en: 'October', shortEn: 'Oct' },
-  {
-    monthIndex: 11,
-    monthKey: '2026-11',
-    ar: 'تشرين الثاني',
-    en: 'November',
-    shortEn: 'Nov',
-    isActiveDefault: true,
-  },
-  {
-    monthIndex: 12,
-    monthKey: '2026-12',
-    ar: 'كانون الأول',
-    en: 'December',
-    shortEn: 'Dec',
-    isActiveDefault: true,
-  },
-];
+}> {
+  const base: Array<{
+    monthIndex: number;
+    ar: string;
+    en: string;
+    shortEn: string;
+  }> = [
+    { monthIndex: 1, ar: 'كانون الثاني', en: 'January', shortEn: 'Jan' },
+    { monthIndex: 2, ar: 'شباط', en: 'February', shortEn: 'Feb' },
+    { monthIndex: 3, ar: 'آذار', en: 'March', shortEn: 'Mar' },
+    { monthIndex: 4, ar: 'نيسان', en: 'April', shortEn: 'Apr' },
+    { monthIndex: 5, ar: 'أيار', en: 'May', shortEn: 'May' },
+    { monthIndex: 6, ar: 'حزيران', en: 'June', shortEn: 'Jun' },
+    { monthIndex: 7, ar: 'تموز', en: 'July', shortEn: 'Jul' },
+    { monthIndex: 8, ar: 'آب', en: 'August', shortEn: 'Aug' },
+    { monthIndex: 9, ar: 'أيلول', en: 'September', shortEn: 'Sep' },
+    { monthIndex: 10, ar: 'تشرين الأول', en: 'October', shortEn: 'Oct' },
+    { monthIndex: 11, ar: 'تشرين الثاني', en: 'November', shortEn: 'Nov' },
+    { monthIndex: 12, ar: 'كانون الأول', en: 'December', shortEn: 'Dec' },
+  ];
+  return base.map((item) => {
+    const monthKey = `${year}-${String(item.monthIndex).padStart(2, '0')}`;
+    return {
+      ...item,
+      year,
+      monthKey,
+      isActiveDefault: year === 2026 && item.monthIndex === 11,
+    };
+  });
+}
+
+export const ERP_MONTH_LABELS = getYearMonthLabels(2026);
 
 // Official November 2026 Latakia Workshop Seed (Winter 230 units + Denim 255 units)
 const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
@@ -470,132 +483,229 @@ const NOVEMBER_2026_LINES: ErpLineSummary[] = [
   },
 ];
 
-function createDecember2026Cycle(): ErpMonthCycle {
-  const decModels: ErpModelStockItem[] = NOVEMBER_2026_MODELS.map((m) => ({
-    ...m,
-    producedUnits: Math.max(12, Math.round(m.producedUnits * 0.9)),
-    soldUnits: Math.max(4, Math.round(m.soldUnits * 0.65)),
-    uncollectedUsd: Math.round(m.uncollectedUsd * 0.6),
-  }));
-  const decLines: ErpLineSummary[] = NOVEMBER_2026_LINES.map((l) => ({
-    ...l,
-    rolls: Math.max(2, Math.round(l.rolls * 0.9)),
-    meters: Math.round(l.meters * 0.9),
-    producedUnits: Math.round(l.producedUnits * 0.9),
-    directCostUsd: Math.round(l.directCostUsd * 0.9 * 100) / 100,
-    soldUnits: Math.round(l.soldUnits * 0.7),
-    realizedSalesUsd: Math.round(l.realizedSalesUsd * 0.72 * 100) / 100,
-    uncollectedUsd: Math.round(l.uncollectedUsd * 0.5 * 100) / 100,
-    remainingStockValueUsd: Math.round(l.remainingStockValueUsd * 1.05 * 100) / 100,
-    targetWholesaleProfitUsd: Math.round(l.targetWholesaleProfitUsd * 0.9 * 100) / 100,
-    targetRetailProfitUsd: Math.round(l.targetRetailProfitUsd * 0.9 * 100) / 100,
-  }));
+const ALL_ERP_LINE_IDS: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
 
+export function createZeroLineSummaries(): ErpLineSummary[] {
+  return ALL_ERP_LINE_IDS.map((lineId) => ({
+    lineId,
+    rolls: 0,
+    meters: 0,
+    producedUnits: 0,
+    directCostUsd: 0,
+    fixedOverheadUsd: 0,
+    soldUnits: 0,
+    realizedSalesUsd: 0,
+    uncollectedUsd: 0,
+    remainingStockValueUsd: 0,
+    targetWholesaleProfitUsd: 0,
+    targetRetailProfitUsd: 0,
+  }));
+}
+
+export function parseMonthKeyParts(monthKey: string): {
+  monthKey: string;
+  year: number;
+  monthIndex: number;
+} {
+  const m = monthKey.trim().match(/^(\d{4})-(\d{1,2})$/);
+  if (m) {
+    const year = Math.min(2040, Math.max(2024, Number(m[1])));
+    const monthIndex = Math.min(12, Math.max(1, Number(m[2])));
+    return {
+      monthKey: `${year}-${String(monthIndex).padStart(2, '0')}`,
+      year,
+      monthIndex,
+    };
+  }
+  return { monthKey: '2026-11', year: 2026, monthIndex: 11 };
+}
+
+export function createEmptyZeroErpCycle(monthKeyInput: string): ErpMonthCycle {
+  const { monthKey, year, monthIndex } = parseMonthKeyParts(monthKeyInput);
   return {
-    id: 'cycle-2026-12',
-    monthKey: '2026-12',
-    monthIndex: 12,
+    id: monthKey,
+    monthKey,
+    monthIndex,
+    year,
+    isActiveCycle: false,
+    exchangeRateSyp: EXCHANGE_RATE_OLD_SYP,
+    wholesaleMarginPct: 0,
+    retailMarginPct: 0,
+    fixedOverheadTotalUsd: 0,
+    employeeCount: 0,
+    overheadBreakdown: [],
+    salesByModelBreakdown: [],
+    linesSummary: createZeroLineSummaries(),
+    modelsInventory: [],
+  };
+}
+
+export function createNovember2026SeedCycle(): ErpMonthCycle {
+  return {
+    id: '2026-11',
+    monthKey: '2026-11',
+    monthIndex: 11,
     year: 2026,
     isActiveCycle: true,
     exchangeRateSyp: EXCHANGE_RATE_OLD_SYP,
     wholesaleMarginPct: 15,
     retailMarginPct: 30,
     fixedOverheadTotalUsd: 1466.36,
-    linesSummary: decLines,
-    modelsInventory: decModels,
+    employeeCount: 5,
+    overheadBreakdown: LATAKIA_OVERHEAD_BREAKDOWN.map((o) => ({ ...o })),
+    linesSummary: NOVEMBER_2026_LINES.map((l) => ({ ...l })),
+    modelsInventory: NOVEMBER_2026_MODELS.map((m) => ({ ...m })),
   };
 }
 
-function createHistoricalBaselineCycle(
-  monthIndex: number,
-  monthKey: string
-): ErpMonthCycle {
-  // Realistic seasonal trajectory building up to Nov-Dec winter launch
-  const seasonalCurve: Record<number, number> = {
-    1: 0.35,
-    2: 0.38,
-    3: 0.45,
-    4: 0.48,
-    5: 0.52,
-    6: 0.46,
-    7: 0.42,
-    8: 0.5,
-    9: 0.64,
-    10: 0.82,
-  };
-  const scale = seasonalCurve[monthIndex] ?? 0.5;
-  const overheadPerLine = Math.round((1466.36 / 5) * 100) / 100;
+export function cycleHasSavedData(cycle: ErpMonthCycle | null | undefined): boolean {
+  if (!cycle) return false;
+  if (cycle.modelsInventory.length > 0) return true;
+  if (cycle.fixedOverheadTotalUsd > 0) return true;
+  if ((cycle.monthlySummarySalesUsd ?? 0) > 0) return true;
+  if ((cycle.monthlySyncedSoldUnits ?? 0) > 0) return true;
+  if (cycle.linesSummary.some((l) => l.producedUnits > 0 || l.soldUnits > 0 || l.realizedSalesUsd > 0)) {
+    return true;
+  }
+  return Boolean(cycle.lastSyncedAt);
+}
 
-  return {
-    id: `cycle-${monthKey}`,
+export function loadSingleMonthCycleFromLocalStorage(
+  monthKeyInput: string
+): ErpMonthCycle | null {
+  const { monthKey, year, monthIndex } = parseMonthKeyParts(monthKeyInput);
+  try {
+    const raw = window.localStorage.getItem(getMonthCycleStorageKey(monthKey));
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ErpMonthCycle> | null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const base = createEmptyZeroErpCycle(monthKey);
+        return {
+          ...base,
+          ...parsed,
+          id: monthKey,
+          monthKey,
+          year,
+          monthIndex,
+          linesSummary:
+            Array.isArray(parsed.linesSummary) && parsed.linesSummary.length > 0
+              ? parsed.linesSummary
+              : base.linesSummary,
+          modelsInventory: Array.isArray(parsed.modelsInventory)
+            ? parsed.modelsInventory
+            : [],
+          overheadBreakdown: Array.isArray(parsed.overheadBreakdown)
+            ? parsed.overheadBreakdown
+            : [],
+          salesByModelBreakdown: Array.isArray(parsed.salesByModelBreakdown)
+            ? parsed.salesByModelBreakdown
+            : [],
+        };
+      }
+    }
+
+    // Migrate ONLY November 2026 if a legacy monolithic array exists; never copy legacy cloned Dec/Jan-Oct months
+    if (monthKey === '2026-11') {
+      const legacyRaw = window.localStorage.getItem(ERP_CYCLES_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyList = JSON.parse(legacyRaw);
+        if (Array.isArray(legacyList)) {
+          const novLegacy = legacyList.find(
+            (c: Partial<ErpMonthCycle>) => c?.monthKey === '2026-11'
+          ) as Partial<ErpMonthCycle> | undefined;
+          if (novLegacy) {
+            const migrated: ErpMonthCycle = {
+              ...createNovember2026SeedCycle(),
+              ...novLegacy,
+              id: '2026-11',
+              monthKey: '2026-11',
+              year: 2026,
+              monthIndex: 11,
+            };
+            saveSingleMonthCycleToLocalStorage(migrated);
+            return migrated;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+export function saveSingleMonthCycleToLocalStorage(cycle: ErpMonthCycle): void {
+  const { monthKey, year, monthIndex } = parseMonthKeyParts(cycle.monthKey || cycle.id);
+  const normalized: ErpMonthCycle = {
+    ...cycle,
+    id: monthKey,
     monthKey,
+    year,
     monthIndex,
-    year: 2026,
-    isActiveCycle: false,
-    exchangeRateSyp: EXCHANGE_RATE_OLD_SYP,
-    wholesaleMarginPct: 15,
-    retailMarginPct: 30,
-    fixedOverheadTotalUsd: 1466.36,
-    linesSummary: NOVEMBER_2026_LINES.map((l) => {
-      const rolls = Math.max(1, Math.round(l.rolls * scale));
-      const meters = Math.round(rolls * 55);
-      const producedUnits = Math.max(8, Math.round(l.producedUnits * scale));
-      const directCostUsd = Math.round(l.directCostUsd * scale * 100) / 100;
-      const soldUnits = Math.max(5, Math.round(producedUnits * 0.86));
-      const realizedSalesUsd =
-        Math.round(directCostUsd * 1.24 * 100) / 100;
-      return {
-        lineId: l.lineId,
-        rolls,
-        meters,
-        producedUnits,
-        directCostUsd,
-        fixedOverheadUsd: overheadPerLine,
-        soldUnits,
-        realizedSalesUsd,
-        uncollectedUsd: Math.round(realizedSalesUsd * 0.08 * 100) / 100,
-        remainingStockValueUsd: Math.round(directCostUsd * 0.14 * 100) / 100,
-        targetWholesaleProfitUsd:
-          Math.round(directCostUsd * 0.15 * 100) / 100,
-        targetRetailProfitUsd:
-          Math.round(directCostUsd * 0.3 * 100) / 100,
-      };
-    }),
-    modelsInventory: NOVEMBER_2026_MODELS.slice(0, 5).map((m) => {
-      const producedUnits = Math.max(6, Math.round(m.producedUnits * scale));
-      const soldUnits = Math.max(4, Math.min(producedUnits, producedUnits - 3));
-      return {
-        ...m,
-        producedUnits,
-        soldUnits,
-        uncollectedUsd: 25,
-      };
-    }),
   };
+  try {
+    window.localStorage.setItem(
+      getMonthCycleStorageKey(monthKey),
+      JSON.stringify(normalized)
+    );
+  } catch {
+    // Ignore storage quota
+  }
 }
 
-export function createInitialErpCycles(): ErpMonthCycle[] {
-  return ERP_MONTH_LABELS.map((meta) => {
-    if (meta.monthIndex === 11) {
-      return {
-        id: 'cycle-2026-11',
-        monthKey: '2026-11',
-        monthIndex: 11,
-        year: 2026,
-        isActiveCycle: true,
-        exchangeRateSyp: EXCHANGE_RATE_OLD_SYP,
-        wholesaleMarginPct: 15,
-        retailMarginPct: 30,
-        fixedOverheadTotalUsd: 1466.36,
-        linesSummary: NOVEMBER_2026_LINES,
-        modelsInventory: NOVEMBER_2026_MODELS,
-      };
+export function resolveSingleMonthCycle(monthKeyInput: string): ErpMonthCycle {
+  const { monthKey } = parseMonthKeyParts(monthKeyInput);
+  const stored = loadSingleMonthCycleFromLocalStorage(monthKey);
+  if (stored) return stored;
+  if (monthKey === '2026-11') {
+    const seedNov = createNovember2026SeedCycle();
+    saveSingleMonthCycleToLocalStorage(seedNov);
+    return seedNov;
+  }
+  return createEmptyZeroErpCycle(monthKey);
+}
+
+export function clearAllSavedMonthCyclesFromLocalStorage(): void {
+  try {
+    window.localStorage.removeItem(ERP_CYCLES_STORAGE_KEY);
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(ERP_MONTH_CYCLE_STORAGE_PREFIX)) {
+        keysToRemove.push(k);
+      }
     }
-    if (meta.monthIndex === 12) {
-      return createDecember2026Cycle();
+    keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function createInitialErpCycles(years: readonly number[] = ERP_SUPPORTED_YEARS): ErpMonthCycle[] {
+  const all: ErpMonthCycle[] = [];
+  for (const year of years) {
+    for (const meta of getYearMonthLabels(year)) {
+      all.push(resolveSingleMonthCycle(meta.monthKey));
     }
-    return createHistoricalBaselineCycle(meta.monthIndex, meta.monthKey);
-  });
+  }
+  return all;
+}
+
+export function resetErpCyclesToOfficialNovember(years: readonly number[] = ERP_SUPPORTED_YEARS): ErpMonthCycle[] {
+  clearAllSavedMonthCyclesFromLocalStorage();
+  const novSeed = createNovember2026SeedCycle();
+  saveSingleMonthCycleToLocalStorage(novSeed);
+  const all: ErpMonthCycle[] = [];
+  for (const year of years) {
+    for (const meta of getYearMonthLabels(year)) {
+      if (meta.monthKey === '2026-11') {
+        all.push(novSeed);
+      } else {
+        all.push(createEmptyZeroErpCycle(meta.monthKey));
+      }
+    }
+  }
+  return all;
 }
 
 export const DEFAULT_CONNECTORS_CONFIG: ErpConnectorConfig = {
@@ -746,7 +856,7 @@ export function parseCsvToMonthUpdates(
       const ch = rowStr[i];
       if (ch === '"') {
         inQuotes = !inQuotes;
-      } else if (ch === ',' && !inQuotes) {
+      } else if ((ch === ',' || ch === ';') && !inQuotes) {
         out.push(cur.trim());
         cur = '';
       } else {
@@ -762,73 +872,148 @@ export function parseCsvToMonthUpdates(
     headers.findIndex((h) => names.some((n) => h.includes(n)));
 
   const skuIdx = findCol(['sku', 'code', 'كود', 'الرمز']);
-  const prodIdx = findCol(['units_produced', 'produced', 'منتج', 'الكمية']);
-  const soldIdx = findCol(['units_sold', 'sold', 'مباع']);
-  const costIdx = findCol(['cost', 'التكلفة']);
-  const retailIdx = findCol(['retail', 'price', 'المفرق', 'السعر']);
-  const nameIdx = findCol(['name', 'model', 'category', 'الموديل', 'الاسم']);
+  const prodIdx = findCol(['units_produced', 'produced', 'منتج', 'الإنتاج', 'الكمية المنتجة']);
+  const soldIdx = findCol(['units_sold', 'sold', 'مباع', 'الكمية المباعة', 'الكمية']);
+  const costIdx = findCol(['cost', 'التكلفة', 'تكلفة']);
+  const retailIdx = findCol(['retail', 'sell', 'price', 'سعر البيع', 'المفرق', 'السعر']);
+  const nameIdx = findCol(['name', 'model', 'category', 'الموديل', 'المنتج', 'الاسم']);
+  const lineIdx = findCol(['line', 'category', 'الخط', 'الفئة']);
+  const salesTotalIdx = findCol(['total_sales', 'total sales', 'إجمالي المبيعات', 'المبيعات']);
+  const profitTotalIdx = findCol(['net_profit', 'net profit', 'صافي الربح', 'الربح']);
 
-  if (skuIdx < 0) return baseCycle;
+  if (skuIdx < 0 && nameIdx < 0) return baseCycle;
 
+  const exRate = baseCycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
   const updatedModels = [...baseCycle.modelsInventory];
+  let importedAny = false;
+
   for (let i = 1; i < lines.length; i += 1) {
     const cols = splitRow(lines[i]);
-    const rawSku = (cols[skuIdx] ?? '').trim().toUpperCase();
-    if (!rawSku) continue;
+    const rawSku = ((skuIdx >= 0 ? cols[skuIdx] : cols[nameIdx]) ?? '').trim().toUpperCase();
+    if (!rawSku || ['TOTAL', 'الإجمالي', 'الاجمالي', 'المجموع'].includes(rawSku)) continue;
 
     const produced =
-      prodIdx >= 0 ? Math.max(0, Number(cols[prodIdx]) || 0) : undefined;
-    const sold = soldIdx >= 0 ? Math.max(0, Number(cols[soldIdx]) || 0) : undefined;
-    const costUsd = costIdx >= 0 ? Number(cols[costIdx]) || 0 : 0;
-    const retailUsd = retailIdx >= 0 ? Number(cols[retailIdx]) || 0 : 0;
+      prodIdx >= 0 ? Math.max(0, Math.round(parseErpNumber(cols[prodIdx]) ?? 0)) : undefined;
+    const sold =
+      soldIdx >= 0 ? Math.max(0, Math.round(parseErpNumber(cols[soldIdx]) ?? 0)) : undefined;
+    const costUsd = costIdx >= 0 ? parseCurrencyUsd(cols[costIdx], exRate) ?? 0 : 0;
+    const retailUsd = retailIdx >= 0 ? parseCurrencyUsd(cols[retailIdx], exRate) ?? 0 : 0;
+    const totalSalesUsd = salesTotalIdx >= 0 ? parseCurrencyUsd(cols[salesTotalIdx], exRate) : null;
+    const netProfitUsd = profitTotalIdx >= 0 ? parseCurrencyUsd(cols[profitTotalIdx], exRate) : null;
 
     const existingIdx = updatedModels.findIndex(
       (m) => m.sku.toUpperCase() === rawSku
     );
+    importedAny = true;
+
     if (existingIdx >= 0) {
       const cur = updatedModels[existingIdx];
+      const nextUnitCostSyp =
+        costUsd > 0 ? Math.round(costUsd * exRate) : cur.unitCostSyp;
+      const nextRetailSyp =
+        retailUsd > 0 ? Math.round(retailUsd * exRate) : cur.retailPriceSyp;
+      const nextSold = sold !== undefined ? sold : cur.soldUnits;
+      const nextProduced =
+        produced !== undefined
+          ? Math.max(produced, nextSold)
+          : Math.max(cur.producedUnits, nextSold);
       updatedModels[existingIdx] = {
         ...cur,
-        producedUnits: produced !== undefined ? produced : cur.producedUnits,
-        soldUnits: sold !== undefined ? sold : cur.soldUnits,
-        unitCostSyp:
-          costUsd > 0
-            ? Math.round(costUsd * baseCycle.exchangeRateSyp)
-            : cur.unitCostSyp,
-        retailPriceSyp:
-          retailUsd > 0
-            ? Math.round(retailUsd * baseCycle.exchangeRateSyp)
-            : cur.retailPriceSyp,
+        producedUnits: nextProduced,
+        soldUnits: nextSold,
+        unitCostSyp: nextUnitCostSyp,
+        wholesalePriceSyp:
+          costUsd > 0 ? Math.round(nextUnitCostSyp * 1.15) : cur.wholesalePriceSyp,
+        retailPriceSyp: nextRetailSyp,
+        unitCostUsd: costUsd > 0 ? costUsd : cur.unitCostUsd,
+        unitPriceUsd: retailUsd > 0 ? retailUsd : cur.unitPriceUsd,
+        soldAmountUsd:
+          totalSalesUsd !== null
+            ? totalSalesUsd
+            : retailUsd > 0
+              ? Math.round(retailUsd * nextSold * 100) / 100
+              : cur.soldAmountUsd,
+        netProfitUsd:
+          netProfitUsd !== null
+            ? netProfitUsd
+            : retailUsd > 0 && costUsd > 0
+              ? Math.round((retailUsd - costUsd) * nextSold * 100) / 100
+              : cur.netProfitUsd,
       };
     } else {
       const label = (nameIdx >= 0 ? cols[nameIdx] : rawSku) || rawSku;
-      const unitCostSyp = Math.round(
-        (costUsd > 0 ? costUsd : 18) * baseCycle.exchangeRateSyp
-      );
-      const retailPriceSyp = Math.round(
-        (retailUsd > 0 ? retailUsd : 24) * baseCycle.exchangeRateSyp
-      );
+      const lineHint = lineIdx >= 0 ? cols[lineIdx] ?? '' : '';
+      const lineId = detectLineIdFromHint(`${rawSku} ${label} ${lineHint}`);
+      const effSold = sold ?? 0;
+      const effProduced = produced !== undefined ? Math.max(produced, effSold) : effSold;
+      const unitCostSyp = Math.round(costUsd * exRate);
+      const retailPriceSyp = Math.round(retailUsd * exRate);
       updatedModels.push({
         sku: rawSku,
         nameAr: label,
         nameEn: label,
-        lineId: 'wool',
-        categoryEn: 'Atelier Production',
+        lineId,
+        categoryEn: lineHint || ERP_LINE_META[lineId].en,
         fabricEn: 'Winter Atelier Blend',
         fabricAr: 'قماش أتيليه شتوي',
         sizeSummary: 'S–XL (Series)',
-        producedUnits: produced ?? 20,
-        soldUnits: sold ?? 0,
+        producedUnits: effProduced,
+        soldUnits: effSold,
         unitCostSyp,
         wholesalePriceSyp: Math.round(unitCostSyp * 1.15),
         retailPriceSyp,
         uncollectedUsd: 0,
+        unitCostUsd: costUsd > 0 ? costUsd : undefined,
+        unitPriceUsd: retailUsd > 0 ? retailUsd : undefined,
+        soldAmountUsd:
+          totalSalesUsd !== null
+            ? totalSalesUsd
+            : retailUsd > 0 && effSold > 0
+              ? Math.round(retailUsd * effSold * 100) / 100
+              : undefined,
+        netProfitUsd:
+          netProfitUsd !== null
+            ? netProfitUsd
+            : retailUsd > 0 && costUsd > 0 && effSold > 0
+              ? Math.round((retailUsd - costUsd) * effSold * 100) / 100
+              : undefined,
       });
     }
   }
 
+  if (!importedAny) return baseCycle;
+
+  const zeroOrExistingLines =
+    baseCycle.linesSummary.length > 0 ? baseCycle.linesSummary : createZeroLineSummaries();
+  const nextLines = recomputeLinesFromModels(zeroOrExistingLines, updatedModels, exRate);
+  const slices: SalesModelSlice[] = updatedModels
+    .filter((m) => m.soldUnits > 0)
+    .sort((a, b) => b.soldUnits - a.soldUnits)
+    .map((m, idx) => ({
+      sku: m.sku,
+      nameAr: m.nameAr,
+      nameEn: m.nameEn,
+      soldUnits: m.soldUnits,
+      totalSalesUsd:
+        m.soldAmountUsd ??
+        Math.round(sypToUsd(m.retailPriceSyp, exRate) * m.soldUnits * 100) / 100,
+      netProfitUsd:
+        m.netProfitUsd ??
+        Math.round(sypToUsd(m.retailPriceSyp - m.unitCostSyp, exRate) * m.soldUnits * 100) / 100,
+      colorHex: MODEL_DONUT_PALETTE[idx % MODEL_DONUT_PALETTE.length],
+    }));
+
+  const nowIso = new Date().toISOString();
   return {
     ...baseCycle,
+    isActiveCycle: true,
+    monthlySyncedSoldUnits: updatedModels.reduce((s, m) => s + m.soldUnits, 0),
+    monthlySummarySalesUsd: undefined,
+    monthlySummaryProfitUsd: undefined,
+    salesByModelBreakdown: slices,
+    syncedSourceLabel: 'CSV/Excel Import',
+    lastSyncedAt: nowIso,
+    linesSummary: nextLines,
     modelsInventory: updatedModels,
   };
 }
@@ -853,53 +1038,103 @@ function parseErpNumber(raw: string | undefined): number | null {
 }
 
 const MONTH_TOKEN_MAP: Array<{ monthIndex: number; tokens: string[] }> = [
-  { monthIndex: 1, tokens: ['كانون الثاني', 'يناير', 'january', 'jan', '2026-01', '-01'] },
-  { monthIndex: 2, tokens: ['شباط', 'فبراير', 'february', 'feb', '2026-02', '-02'] },
-  { monthIndex: 3, tokens: ['آذار', 'اذار', 'مارس', 'march', 'mar', '2026-03', '-03'] },
-  { monthIndex: 4, tokens: ['نيسان', 'أبريل', 'ابريل', 'april', 'apr', '2026-04', '-04'] },
-  { monthIndex: 5, tokens: ['أيار', 'ايار', 'مايو', 'may', '2026-05', '-05'] },
-  { monthIndex: 6, tokens: ['حزيران', 'يونيو', 'june', 'jun', '2026-06', '-06'] },
-  { monthIndex: 7, tokens: ['تموز', 'يوليو', 'july', 'jul', '2026-07', '-07'] },
-  { monthIndex: 8, tokens: ['آب', 'اب', 'أغسطس', 'اغسطس', 'august', 'aug', '2026-08', '-08'] },
-  { monthIndex: 9, tokens: ['أيلول', 'ايلول', 'سبتمبر', 'september', 'sep', '2026-09', '-09'] },
-  { monthIndex: 10, tokens: ['تشرين الأول', 'تشرين الاول', 'أكتوبر', 'اكتوبر', 'october', 'oct', '2026-10', '-10'] },
-  { monthIndex: 11, tokens: ['تشرين الثاني', 'نوفمبر', 'november', 'nov', '2026-11', '-11'] },
-  { monthIndex: 12, tokens: ['كانون الأول', 'كانون الاول', 'ديسمبر', 'december', 'dec', '2026-12', '-12'] },
+  { monthIndex: 1, tokens: ['كانون الثاني', 'يناير', 'january', 'jan', '-01'] },
+  { monthIndex: 2, tokens: ['شباط', 'فبراير', 'february', 'feb', '-02'] },
+  { monthIndex: 3, tokens: ['آذار', 'اذار', 'مارس', 'march', 'mar', '-03'] },
+  { monthIndex: 4, tokens: ['نيسان', 'أبريل', 'ابريل', 'april', 'apr', '-04'] },
+  { monthIndex: 5, tokens: ['أيار', 'ايار', 'مايو', 'may', '-05'] },
+  { monthIndex: 6, tokens: ['حزيران', 'يونيو', 'june', 'jun', '-06'] },
+  { monthIndex: 7, tokens: ['تموز', 'يوليو', 'july', 'jul', '-07'] },
+  { monthIndex: 8, tokens: ['آب', 'اب', 'أغسطس', 'اغسطس', 'august', 'aug', '-08'] },
+  { monthIndex: 9, tokens: ['أيلول', 'ايلول', 'سبتمبر', 'september', 'sep', '-09'] },
+  { monthIndex: 10, tokens: ['تشرين الأول', 'تشرين الاول', 'أكتوبر', 'اكتوبر', 'october', 'oct', '-10'] },
+  { monthIndex: 11, tokens: ['تشرين الثاني', 'نوفمبر', 'november', 'nov', '-11'] },
+  { monthIndex: 12, tokens: ['كانون الأول', 'كانون الاول', 'ديسمبر', 'december', 'dec', '-12'] },
 ];
 
-function matchMonthIndex(rawMonth: string | undefined): number | null {
-  if (!rawMonth) return null;
+function matchRowYearMonth(
+  rawMonth: string | undefined
+): { monthKey: string | null; monthIndex: number | null; explicitYear: boolean } {
+  if (!rawMonth) return { monthKey: null, monthIndex: null, explicitYear: false };
   const cleaned = normalizeErpDigits(rawMonth).trim().toLowerCase();
-  if (!cleaned) return null;
+  if (!cleaned) return { monthKey: null, monthIndex: null, explicitYear: false };
 
-  // Match YYYY-MM or YYYY/MM or YYYY-MM-DD first so day digits never confuse month extraction
-  const isoMatch = cleaned.match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?/);
+  // Match YYYY-MM or YYYY/MM or YYYY-MM-DD first
+  const isoMatch = cleaned.match(/(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?/);
   if (isoMatch) {
+    const y = Number(isoMatch[1]);
     const m = Number(isoMatch[2]);
-    if (m >= 1 && m <= 12) return m;
+    if (y >= 2024 && y <= 2040 && m >= 1 && m <= 12) {
+      return {
+        monthKey: `${y}-${String(m).padStart(2, '0')}`,
+        monthIndex: m,
+        explicitYear: true,
+      };
+    }
   }
 
-  // Match DD/MM/YYYY or D-M-YYYY (Syria/Arab standard date ordering)
+  // Match DD/MM/YYYY or D-M-YYYY
   const dmyMatch = cleaned.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
   if (dmyMatch) {
     const first = Number(dmyMatch[1]);
     const second = Number(dmyMatch[2]);
-    if (second >= 1 && second <= 12) return second;
-    if (first >= 1 && first <= 12) return first;
+    const rawYear = Number(dmyMatch[3]);
+    const fullYear = rawYear < 100 ? 2000 + rawYear : rawYear;
+    const m = second >= 1 && second <= 12 ? second : first >= 1 && first <= 12 ? first : null;
+    if (m && fullYear >= 2024 && fullYear <= 2040) {
+      return {
+        monthKey: `${fullYear}-${String(m).padStart(2, '0')}`,
+        monthIndex: m,
+        explicitYear: true,
+      };
+    }
   }
+
+  const explicitYearMatch = cleaned.match(/\b(202[4-9]|203\d|2040)\b/);
+  const explicitYearVal = explicitYearMatch ? Number(explicitYearMatch[1]) : null;
 
   for (const entry of MONTH_TOKEN_MAP) {
     if (entry.tokens.some((tok) => cleaned.includes(tok))) {
-      return entry.monthIndex;
+      return {
+        monthKey:
+          explicitYearVal !== null
+            ? `${explicitYearVal}-${String(entry.monthIndex).padStart(2, '0')}`
+            : null,
+        monthIndex: entry.monthIndex,
+        explicitYear: explicitYearVal !== null,
+      };
     }
   }
 
   const numMatch = cleaned.match(/^\d{1,2}$/);
   if (numMatch) {
     const val = Number(numMatch[0]);
-    if (val >= 1 && val <= 12) return val;
+    if (val >= 1 && val <= 12) {
+      return { monthKey: null, monthIndex: val, explicitYear: false };
+    }
   }
-  return null;
+  return { monthKey: null, monthIndex: null, explicitYear: false };
+}
+
+function doesCellMatchTargetCycle(
+  rawCell: string | undefined,
+  targetCycle: ErpMonthCycle
+): { isMatch: boolean; hasDateToken: boolean } {
+  const parsed = matchRowYearMonth(rawCell);
+  if (parsed.monthIndex === null) {
+    return { isMatch: false, hasDateToken: false };
+  }
+  if (parsed.explicitYear && parsed.monthKey) {
+    return {
+      isMatch: parsed.monthKey === targetCycle.monthKey,
+      hasDateToken: true,
+    };
+  }
+  // Month name/number without explicit year applies only to matching monthIndex within 2026 baseline
+  return {
+    isMatch: parsed.monthIndex === targetCycle.monthIndex && targetCycle.year === 2026,
+    hasDateToken: true,
+  };
 }
 
 function parseCurrencyUsd(rawCell: string | undefined, exRate: number): number | null {
@@ -1027,22 +1262,20 @@ const MODEL_DONUT_PALETTE = [
 ];
 
 /**
- * Parses Google Sheets tab "حساب المبيعات" supporting side-by-side tables:
- * 1) Left Table (Cols B..I):
- *    B: الكود | C: التاريخ | D: اسم المنتج | E: الكمية المباعة | F: سعر البيع | G: التكلفة | H: إجمالي المبيعات | I: صافي الربح
- * 2) Right Monthly Summary (Cols L..N):
- *    L: الشهر (e.g. 2026-11) | M: مبيعات الشهر ($7,051.45) | N: أرباح الشهر ($1,627.18)
+ * Parses Google Sheets tab "حساب المبيعات" STRICTLY for a SINGLE target month cycle.
+ * Never mutates, copies into, or reads into other months.
  */
-export function parseSalesTabRowsToErpCycles(
+export function parseSalesTabRowsToSingleCycle(
   rows: string[][],
-  existingCycles: ErpMonthCycle[]
+  targetCycle: ErpMonthCycle
 ): {
-  cycles: ErpMonthCycle[];
-  updatedMonthsCount: number;
+  cycle: ErpMonthCycle;
+  updated: boolean;
   updatedModelsCount: number;
+  matchedRowsCount: number;
 } {
   if (rows.length < 2) {
-    return { cycles: existingCycles, updatedMonthsCount: 0, updatedModelsCount: 0 };
+    return { cycle: targetCycle, updated: false, updatedModelsCount: 0, matchedRowsCount: 0 };
   }
 
   const headerIdx = findBestHeaderIdx(rows, [
@@ -1078,7 +1311,6 @@ export function parseSalesTabRowsToErpCycles(
     return -1;
   };
 
-  // Detect whether Column A is empty (or label offset) -> B is col 1, L is col 11
   const colBHeader = headers[1] ?? '';
   const colAHeader = headers[0] ?? '';
   const hasColAShift =
@@ -1088,7 +1320,6 @@ export function parseSalesTabRowsToErpCycles(
       colBHeader.includes('sku') ||
       headers.length >= 12);
 
-  // Left table column indices (B..I)
   const leftMaxCol = Math.min(10, headers.length - 1);
   const skuIdxHeader = findColInRange(['الكود', 'كود', 'sku', 'code', 'رمز'], 0, leftMaxCol);
   const dateIdxHeader = findColInRange(['التاريخ', 'تاريخ', 'date', 'الشهر', 'month'], 0, leftMaxCol);
@@ -1111,7 +1342,6 @@ export function parseSalesTabRowsToErpCycles(
   const totalSalesIdx = totalSalesIdxHeader >= 0 ? totalSalesIdxHeader : hasColAShift ? 7 : 6;
   const netProfitIdx = netProfitIdxHeader >= 0 ? netProfitIdxHeader : hasColAShift ? 8 : 7;
 
-  // Right summary table column indices (L=11, M=12, N=13, O=14, P=15, Q=16)
   const rightMinCol = 9;
   const sumMonthIdxHeader = findColInRange(['الشهر', 'month', 'الدورة'], rightMinCol);
   const sumSalesIdxHeader = findColInRange(['مبيعات الشهر', 'المبيعات', 'monthly sales', 'sales'], rightMinCol);
@@ -1127,14 +1357,27 @@ export function parseSalesTabRowsToErpCycles(
   const sumOrdersIdx = sumOrdersIdxHeader >= 0 ? sumOrdersIdxHeader : 15;
   const sumRepeatIdx = sumRepeatIdxHeader >= 0 ? sumRepeatIdxHeader : 16;
 
-  const nextCycles = existingCycles.map((c) => ({
-    ...c,
-    linesSummary: c.linesSummary.map((l) => ({ ...l })),
-    modelsInventory: c.modelsInventory.map((m) => ({ ...m })),
-  }));
+  const workingCycle: ErpMonthCycle = {
+    ...targetCycle,
+    linesSummary:
+      targetCycle.linesSummary.length > 0
+        ? targetCycle.linesSummary.map((l) => ({ ...l }))
+        : createZeroLineSummaries(),
+    modelsInventory: targetCycle.modelsInventory.map((m) => ({ ...m })),
+  };
 
-  const touchedMonths = new Set<number>();
   const nowIso = new Date().toISOString();
+  let summaryMatched = false;
+
+  // Scan first to check whether left product rows carry explicit date/month tokens anywhere
+  let sheetHasExplicitProductDates = false;
+  for (let r = headerIdx + 1; r < rows.length; r += 1) {
+    const rawDateCell = (rows[r]?.[dateIdx] ?? '').trim();
+    if (matchRowYearMonth(rawDateCell).monthIndex !== null) {
+      sheetHasExplicitProductDates = true;
+      break;
+    }
+  }
 
   interface AggregatedSkuSale {
     sku: string;
@@ -1150,64 +1393,57 @@ export function parseSalesTabRowsToErpCycles(
     rowCount: number;
   }
 
-  const perMonthSkuAgg = new Map<number, Map<string, AggregatedSkuSale>>();
-  const perMonthColESoldTotal = new Map<number, number>();
+  const skuAggMap = new Map<string, AggregatedSkuSale>();
+  let colESoldTotal = 0;
+  let matchedLeftRows = 0;
 
   for (let r = headerIdx + 1; r < rows.length; r += 1) {
     const cols = rows[r].map((c) => (c ?? '').trim());
     if (cols.every((c) => !c)) continue;
 
-    // Detect global rate if provided in row
     const maybeRate = rateIdxHeader >= 0 ? parseErpNumber(cols[rateIdxHeader]) : null;
-    const defaultExRate =
+    const exRate =
       maybeRate && maybeRate > 100
         ? maybeRate
-        : nextCycles.find((c) => c.monthIndex === 11)?.exchangeRateSyp ?? EXCHANGE_RATE_OLD_SYP;
+        : workingCycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
 
-    // 1) Parse Right Monthly Summary columns L..Q independently of Left table rows
+    // 1) Right Monthly Summary columns L..Q -> ONLY if row month matches targetCycle!
     const rawSumMonth = cols[sumMonthIdx] ?? '';
-    const sumMonthIdxMatched = matchMonthIndex(rawSumMonth);
-    if (sumMonthIdxMatched !== null) {
-      const sumCycle = nextCycles.find((c) => c.monthIndex === sumMonthIdxMatched);
-      if (sumCycle) {
-        const exRate = sumCycle.exchangeRateSyp || defaultExRate;
-        const mSalesUsd = parseCurrencyUsd(cols[sumSalesIdx], exRate);
-        const nProfitUsd = parseCurrencyUsd(cols[sumProfitIdx], exRate);
-        const oVisitors = parseErpNumber(cols[sumVisitorsIdx]);
-        const pOrders = parseErpNumber(cols[sumOrdersIdx]);
-        const qRepeat = parseErpNumber(cols[sumRepeatIdx]);
+    const sumMonthCheck = doesCellMatchTargetCycle(rawSumMonth, targetCycle);
+    if (sumMonthCheck.isMatch) {
+      const mSalesUsd = parseCurrencyUsd(cols[sumSalesIdx], exRate);
+      const nProfitUsd = parseCurrencyUsd(cols[sumProfitIdx], exRate);
+      const oVisitors = parseErpNumber(cols[sumVisitorsIdx]);
+      const pOrders = parseErpNumber(cols[sumOrdersIdx]);
+      const qRepeat = parseErpNumber(cols[sumRepeatIdx]);
 
-        if (
-          mSalesUsd !== null ||
-          nProfitUsd !== null ||
-          oVisitors !== null ||
-          pOrders !== null ||
-          qRepeat !== null
-        ) {
-          sumCycle.monthlySummarySourceMonth = rawSumMonth;
-          if (mSalesUsd !== null) {
-            sumCycle.monthlySummarySalesUsd = mSalesUsd;
-          }
-          if (nProfitUsd !== null) {
-            sumCycle.monthlySummaryProfitUsd = nProfitUsd;
-          }
-          if (oVisitors !== null && oVisitors >= 0) {
-            sumCycle.monthlySummaryVisitors = Math.round(oVisitors);
-          }
-          if (pOrders !== null && pOrders >= 0) {
-            sumCycle.monthlySummaryOrders = Math.round(pOrders);
-          }
-          if (qRepeat !== null && qRepeat >= 0) {
-            sumCycle.monthlySummaryRepeatCustomers = Math.round(qRepeat);
-          }
-          sumCycle.syncedSourceLabel = 'Google Sheets (حساب المبيعات)';
-          sumCycle.lastSyncedAt = nowIso;
-          touchedMonths.add(sumMonthIdxMatched);
+      if (
+        mSalesUsd !== null ||
+        nProfitUsd !== null ||
+        oVisitors !== null ||
+        pOrders !== null ||
+        qRepeat !== null
+      ) {
+        workingCycle.monthlySummarySourceMonth = rawSumMonth;
+        if (mSalesUsd !== null) workingCycle.monthlySummarySalesUsd = mSalesUsd;
+        if (nProfitUsd !== null) workingCycle.monthlySummaryProfitUsd = nProfitUsd;
+        if (oVisitors !== null && oVisitors >= 0) {
+          workingCycle.monthlySummaryVisitors = Math.round(oVisitors);
         }
+        if (pOrders !== null && pOrders >= 0) {
+          workingCycle.monthlySummaryOrders = Math.round(pOrders);
+        }
+        if (qRepeat !== null && qRepeat >= 0) {
+          workingCycle.monthlySummaryRepeatCustomers = Math.round(qRepeat);
+        }
+        workingCycle.isActiveCycle = true;
+        workingCycle.syncedSourceLabel = 'Google Sheets (حساب المبيعات)';
+        workingCycle.lastSyncedAt = nowIso;
+        summaryMatched = true;
       }
     }
 
-    // 2) Parse Left Per-Product Sales Rows (B..I)
+    // 2) Left Per-Product Sales Rows (B..I)
     const rawSkuCell = (cols[skuIdx] ?? '').trim();
     const rawDateCell = (cols[dateIdx] ?? '').trim();
     const rawNameCell = (cols[nameIdx] ?? '').trim();
@@ -1224,7 +1460,6 @@ export function parseSalesTabRowsToErpCycles(
     }
 
     if (!rawSkuCell && !rawNameCell) continue;
-    // Skip accidental right-table-only or header repeat rows
     const normalizedSku = (rawSkuCell || rawNameCell).toUpperCase();
     if (
       normalizedSku === 'الكود' ||
@@ -1235,10 +1470,13 @@ export function parseSalesTabRowsToErpCycles(
       continue;
     }
 
-    const rowMonthIdx = matchMonthIndex(rawDateCell) ?? 11;
-    const cycleRef = nextCycles.find((c) => c.monthIndex === rowMonthIdx);
-    if (!cycleRef) continue;
-    const exRate = cycleRef.exchangeRateSyp || defaultExRate;
+    // Strict isolation: if rows carry explicit dates, keep ONLY rows belonging to targetCycle
+    if (sheetHasExplicitProductDates) {
+      const dateCheck = doesCellMatchTargetCycle(rawDateCell, targetCycle);
+      if (!dateCheck.isMatch) {
+        continue;
+      }
+    }
 
     const soldQty = parseErpNumber(cols[soldIdx]);
     const unitSellUsd = parseCurrencyUsd(cols[sellPriceIdx], exRate);
@@ -1248,7 +1486,6 @@ export function parseSalesTabRowsToErpCycles(
     const rowProducedOpt =
       prodIdxHeader >= 0 && prodIdxHeader !== nameIdx ? parseErpNumber(cols[prodIdxHeader]) : null;
 
-    // Require at least one sales numeric indicator so stray notes don't count as products
     if (
       soldQty === null &&
       rowTotalSalesUsd === null &&
@@ -1258,11 +1495,10 @@ export function parseSalesTabRowsToErpCycles(
       continue;
     }
 
+    matchedLeftRows += 1;
     const unitsSoldVal = soldQty !== null ? Math.max(0, Math.round(soldQty)) : 0;
-    perMonthColESoldTotal.set(
-      rowMonthIdx,
-      (perMonthColESoldTotal.get(rowMonthIdx) ?? 0) + unitsSoldVal
-    );
+    colESoldTotal += unitsSoldVal;
+
     const computedSalesUsd =
       rowTotalSalesUsd !== null
         ? rowTotalSalesUsd
@@ -1276,13 +1512,7 @@ export function parseSalesTabRowsToErpCycles(
           ? Math.round((unitSellUsd - unitCostUsd) * unitsSoldVal * 100) / 100
           : 0;
 
-    let monthMap = perMonthSkuAgg.get(rowMonthIdx);
-    if (!monthMap) {
-      monthMap = new Map<string, AggregatedSkuSale>();
-      perMonthSkuAgg.set(rowMonthIdx, monthMap);
-    }
-
-    const prev = monthMap.get(normalizedSku);
+    const prev = skuAggMap.get(normalizedSku);
     if (prev) {
       prev.soldUnits += unitsSoldVal;
       prev.totalSalesUsd = Math.round((prev.totalSalesUsd + computedSalesUsd) * 100) / 100;
@@ -1296,7 +1526,7 @@ export function parseSalesTabRowsToErpCycles(
       }
       prev.rowCount += 1;
     } else {
-      monthMap.set(normalizedSku, {
+      skuAggMap.set(normalizedSku, {
         sku: normalizedSku,
         name: rawNameCell || normalizedSku,
         latestDate: rawDateCell,
@@ -1314,17 +1544,11 @@ export function parseSalesTabRowsToErpCycles(
 
   let updatedModelsCount = 0;
 
-  // Apply aggregated per-SKU sales rows cleanly per month
-  for (const [monthIndex, skuMap] of perMonthSkuAgg.entries()) {
-    const cycleIdx = nextCycles.findIndex((c) => c.monthIndex === monthIndex);
-    if (cycleIdx < 0) continue;
+  if (skuAggMap.size > 0) {
+    const exRate = workingCycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
+    workingCycle.monthlySyncedSoldUnits = colESoldTotal;
 
-    const targetCycle = nextCycles[cycleIdx];
-    const exRate = targetCycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
-    targetCycle.monthlySyncedSoldUnits = perMonthColESoldTotal.get(monthIndex) ?? 0;
-
-    // Reset stale seed soldUnits on models for this synced month so total sold units match sheet (e.g. 230)
-    targetCycle.modelsInventory = targetCycle.modelsInventory.map((m) => ({
+    workingCycle.modelsInventory = workingCycle.modelsInventory.map((m) => ({
       ...m,
       soldUnits: 0,
       soldAmountUsd: undefined,
@@ -1334,8 +1558,8 @@ export function parseSalesTabRowsToErpCycles(
     const slices: SalesModelSlice[] = [];
     let colorCounter = 0;
 
-    for (const agg of skuMap.values()) {
-      const existingModelIdx = targetCycle.modelsInventory.findIndex(
+    for (const agg of skuAggMap.values()) {
+      const existingModelIdx = workingCycle.modelsInventory.findIndex(
         (m) =>
           m.sku.trim().toUpperCase() === agg.sku ||
           (agg.name &&
@@ -1347,7 +1571,7 @@ export function parseSalesTabRowsToErpCycles(
       let displayNameEn = agg.name;
 
       if (existingModelIdx >= 0) {
-        const cur = targetCycle.modelsInventory[existingModelIdx];
+        const cur = workingCycle.modelsInventory[existingModelIdx];
         const nextUnitCostSyp =
           agg.unitCostUsd !== null && agg.unitCostUsd > 0
             ? Math.round(agg.unitCostUsd * exRate)
@@ -1364,7 +1588,7 @@ export function parseSalesTabRowsToErpCycles(
         displayNameAr = agg.name || cur.nameAr;
         displayNameEn = cur.nameEn || agg.name;
 
-        targetCycle.modelsInventory[existingModelIdx] = {
+        workingCycle.modelsInventory[existingModelIdx] = {
           ...cur,
           nameAr: displayNameAr,
           producedUnits: nextProduced,
@@ -1405,7 +1629,7 @@ export function parseSalesTabRowsToErpCycles(
             ? Math.max(agg.producedUnitsOpt, agg.soldUnits)
             : agg.soldUnits;
 
-        targetCycle.modelsInventory.push({
+        workingCycle.modelsInventory.push({
           sku: agg.sku,
           nameAr: displayNameAr,
           nameEn: displayNameEn,
@@ -1444,28 +1668,27 @@ export function parseSalesTabRowsToErpCycles(
       updatedModelsCount += 1;
     }
 
-    // Sort donut slices descending by soldUnits and normalize colors
     slices.sort((a, b) => b.soldUnits - a.soldUnits);
-    targetCycle.salesByModelBreakdown = slices.map((s, idx) => ({
+    workingCycle.salesByModelBreakdown = slices.map((s, idx) => ({
       ...s,
       colorHex: MODEL_DONUT_PALETTE[idx % MODEL_DONUT_PALETTE.length],
     }));
 
-    // Recompute line summaries while keeping monthlySummarySalesUsd & monthlySummaryProfitUsd intact
-    targetCycle.linesSummary = recomputeLinesFromModels(
-      targetCycle.linesSummary,
-      targetCycle.modelsInventory,
+    workingCycle.linesSummary = recomputeLinesFromModels(
+      workingCycle.linesSummary,
+      workingCycle.modelsInventory,
       exRate
     );
-    targetCycle.syncedSourceLabel = 'Google Sheets (حساب المبيعات)';
-    targetCycle.lastSyncedAt = nowIso;
-    touchedMonths.add(monthIndex);
+    workingCycle.isActiveCycle = true;
+    workingCycle.syncedSourceLabel = 'Google Sheets (حساب المبيعات)';
+    workingCycle.lastSyncedAt = nowIso;
   }
 
   return {
-    cycles: nextCycles,
-    updatedMonthsCount: touchedMonths.size,
+    cycle: workingCycle,
+    updated: summaryMatched || updatedModelsCount > 0,
     updatedModelsCount,
+    matchedRowsCount: matchedLeftRows + (summaryMatched ? 1 : 0),
   };
 }
 
@@ -1757,63 +1980,61 @@ export function parseExpensesTabRows(
   };
 }
 
-export function applyOverheadToErpCycles(
-  cycles: ErpMonthCycle[],
+export function applyOverheadToSingleCycle(
+  cycle: ErpMonthCycle,
   overheadResult: {
     overheadBreakdown: OverheadCategory[];
     totalMonthlyUsd: number;
     employeeCount: number;
   },
   syncedAt = new Date().toISOString()
-): ErpMonthCycle[] {
-  return cycles.map((cycle) => {
-    const perLineOverhead =
-      Math.round(
-        (overheadResult.totalMonthlyUsd / Math.max(1, cycle.linesSummary.length)) * 100
-      ) / 100;
+): ErpMonthCycle {
+  const baseLines =
+    cycle.linesSummary.length > 0 ? cycle.linesSummary : createZeroLineSummaries();
+  const perLineOverhead =
+    Math.round(
+      (overheadResult.totalMonthlyUsd / Math.max(1, baseLines.length)) * 100
+    ) / 100;
 
-    return {
-      ...cycle,
-      fixedOverheadTotalUsd: overheadResult.totalMonthlyUsd,
-      employeeCount: overheadResult.employeeCount,
-      overheadBreakdown: overheadResult.overheadBreakdown,
-      lastSyncedAt: syncedAt,
-      linesSummary: cycle.linesSummary.map((line) => ({
-        ...line,
-        fixedOverheadUsd: perLineOverhead,
-      })),
-    };
-  });
+  return {
+    ...cycle,
+    isActiveCycle: true,
+    fixedOverheadTotalUsd: overheadResult.totalMonthlyUsd,
+    employeeCount: overheadResult.employeeCount,
+    overheadBreakdown: overheadResult.overheadBreakdown,
+    lastSyncedAt: syncedAt,
+    linesSummary: baseLines.map((line) => ({
+      ...line,
+      fixedOverheadUsd: perLineOverhead,
+    })),
+  };
 }
 
-export function syncStorefrontPricesToErpCycles(
-  cycles: ErpMonthCycle[],
+export function syncStorefrontPricesToSingleCycle(
+  cycle: ErpMonthCycle,
   livePricesByCode: Record<string, { price: number }>
-): ErpMonthCycle[] {
+): ErpMonthCycle {
   const keys = Object.keys(livePricesByCode);
-  if (keys.length === 0) return cycles;
+  if (keys.length === 0 || cycle.modelsInventory.length === 0) return cycle;
 
-  return cycles.map((cycle) => {
-    const exRate = cycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
-    let changed = false;
-    const nextModels = cycle.modelsInventory.map((item) => {
-      const match = livePricesByCode[item.sku.trim().toUpperCase()];
-      if (!match || match.price <= 0) return item;
-      const nextRetailSyp = Math.round(match.price * exRate);
-      if (Math.abs(nextRetailSyp - item.retailPriceSyp) <= 10) return item;
-      changed = true;
-      return {
-        ...item,
-        retailPriceSyp: nextRetailSyp,
-      };
-    });
-
-    if (!changed) return cycle;
+  const exRate = cycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
+  let changed = false;
+  const nextModels = cycle.modelsInventory.map((item) => {
+    const match = livePricesByCode[item.sku.trim().toUpperCase()];
+    if (!match || match.price <= 0) return item;
+    const nextRetailSyp = Math.round(match.price * exRate);
+    if (Math.abs(nextRetailSyp - item.retailPriceSyp) <= 10) return item;
+    changed = true;
     return {
-      ...cycle,
-      modelsInventory: nextModels,
-      linesSummary: recomputeLinesFromModels(cycle.linesSummary, nextModels, exRate),
+      ...item,
+      retailPriceSyp: nextRetailSyp,
     };
   });
-}
 
+  if (!changed) return cycle;
+  return {
+    ...cycle,
+    modelsInventory: nextModels,
+    linesSummary: recomputeLinesFromModels(cycle.linesSummary, nextModels, exRate),
+  };
+}

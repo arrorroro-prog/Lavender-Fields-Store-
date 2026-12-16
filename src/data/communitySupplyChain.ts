@@ -41,7 +41,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Latakia',
     lat: 35.5317,
     lng: 35.7915,
-    defaultShippingFeeUsd: 4,
+    defaultShippingFeeUsd: 2.0,
     defaultDaysAr: 'خلال 24 ساعة (المقر الرئيسي)',
     defaultDaysEn: 'Within 24h (Atelier Hub)',
     sampleDistrictsAr: ['الزراعة', 'الأمريكان', 'المشروع السابع', 'الصليبة', 'الكورنيش الغربي'],
@@ -53,7 +53,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Damascus',
     lat: 33.5138,
     lng: 36.2765,
-    defaultShippingFeeUsd: 7,
+    defaultShippingFeeUsd: 3.5,
     defaultDaysAr: '1 - 2 يوم عمل',
     defaultDaysEn: '1 - 2 Business Days',
     sampleDistrictsAr: ['أبو رمانة', 'المالكي', 'الشعلان', 'المزة', 'الحميدية', 'باب توما'],
@@ -65,7 +65,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Rif Dimashq',
     lat: 33.55,
     lng: 36.38,
-    defaultShippingFeeUsd: 9,
+    defaultShippingFeeUsd: 3.5,
     defaultDaysAr: '2 - 3 أيام عمل',
     defaultDaysEn: '2 - 3 Business Days',
     sampleDistrictsAr: ['جرمانا', 'صحنايا', 'قدسيا', 'التل', 'دوما'],
@@ -77,7 +77,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Aleppo',
     lat: 36.2021,
     lng: 37.1343,
-    defaultShippingFeeUsd: 8,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '2 - 3 أيام عمل',
     defaultDaysEn: '2 - 3 Business Days',
     sampleDistrictsAr: ['الفرقان', 'الموكامبو', 'العزيزية', 'الحمدانية', 'الجميلية'],
@@ -89,7 +89,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Homs',
     lat: 34.7324,
     lng: 36.7137,
-    defaultShippingFeeUsd: 6,
+    defaultShippingFeeUsd: 3.5,
     defaultDaysAr: '1 - 2 يوم عمل',
     defaultDaysEn: '1 - 2 Business Days',
     sampleDistrictsAr: ['الإنشاءات', 'الحمرا', 'الوعر', 'الغوطة', 'عكرمة'],
@@ -101,7 +101,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Hama',
     lat: 35.1318,
     lng: 36.7578,
-    defaultShippingFeeUsd: 6,
+    defaultShippingFeeUsd: 3.5,
     defaultDaysAr: '1 - 2 يوم عمل',
     defaultDaysEn: '1 - 2 Business Days',
     sampleDistrictsAr: ['العليليات', 'القصور', 'الحاضر', 'المرابط', 'طريق حلب'],
@@ -113,7 +113,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Tartous',
     lat: 34.889,
     lng: 35.8866,
-    defaultShippingFeeUsd: 5,
+    defaultShippingFeeUsd: 3.5,
     defaultDaysAr: '24 - 48 ساعة',
     defaultDaysEn: '24 - 48 Hours',
     sampleDistrictsAr: ['الكورنيش البحري', 'الثورة', 'الإنشاءات', 'المشبكة', 'صافيتا'],
@@ -125,7 +125,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Idlib',
     lat: 35.9306,
     lng: 36.6339,
-    defaultShippingFeeUsd: 9,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '2 - 4 أيام عمل',
     defaultDaysEn: '2 - 4 Business Days',
     sampleDistrictsAr: ['وسط المدينة', 'الحي الغربي', 'الثورة', 'معرة مصرين'],
@@ -137,7 +137,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Daraa',
     lat: 32.6189,
     lng: 36.1021,
-    defaultShippingFeeUsd: 10,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '2 - 4 أيام عمل',
     defaultDaysEn: '2 - 4 Business Days',
     sampleDistrictsAr: ['المحطة', 'السبيل', 'الكاشف', 'إزرع'],
@@ -149,7 +149,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'As-Suwayda',
     lat: 32.7089,
     lng: 36.5695,
-    defaultShippingFeeUsd: 10,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '2 - 4 أيام عمل',
     defaultDaysEn: '2 - 4 Business Days',
     sampleDistrictsAr: ['طريق قنوات', 'المشروع', 'شهبا', 'صلخد'],
@@ -161,7 +161,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Deir ez-Zor',
     lat: 35.3359,
     lng: 40.1408,
-    defaultShippingFeeUsd: 14,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '3 - 5 أيام عمل',
     defaultDaysEn: '3 - 5 Business Days',
     sampleDistrictsAr: ['الجورة', 'القصور', 'الميادين', 'البوكمال'],
@@ -173,7 +173,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Raqqa',
     lat: 35.95,
     lng: 39.01,
-    defaultShippingFeeUsd: 13,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '3 - 5 أيام عمل',
     defaultDaysEn: '3 - 5 Business Days',
     sampleDistrictsAr: ['الرشيد', 'المشلب', 'الثكنة', 'الطبقة'],
@@ -185,7 +185,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Al-Hasakah',
     lat: 36.5071,
     lng: 40.7485,
-    defaultShippingFeeUsd: 15,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '4 - 6 أيام عمل',
     defaultDaysEn: '4 - 6 Business Days',
     sampleDistrictsAr: ['العزيزية', 'المفتي', 'القامشلي', 'رأس العين'],
@@ -197,7 +197,7 @@ export const SYRIAN_GOVERNORATES: SyrianGovernorate[] = [
     nameEn: 'Quneitra',
     lat: 33.1257,
     lng: 35.8235,
-    defaultShippingFeeUsd: 11,
+    defaultShippingFeeUsd: 4.5,
     defaultDaysAr: '2 - 4 أيام عمل',
     defaultDaysEn: '2 - 4 Business Days',
     sampleDistrictsAr: ['خان أرنبة', 'مدينة البعث', 'حضر'],
@@ -420,6 +420,60 @@ export interface OrderFulfillmentRecord {
   createdAtMs: number;
 }
 
+export type CustomerOrderStatus =
+  | 'pending'
+  | 'processing'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export interface CustomerOrderLineItem {
+  pieceId: string;
+  code: string;
+  name: string;
+  arabicName: string;
+  colorId: string;
+  size: string;
+  qty: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface CustomerOrderRecord {
+  id: string;
+  orderNumber: string;
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  governorateId: string;
+  governorateNameAr: string;
+  governorateNameEn: string;
+  items: CustomerOrderLineItem[];
+  itemCount: number;
+  subtotalUsd: number;
+  discountUsd: number;
+  shippingFeeUsd: number;
+  totalUsd: number;
+  status: CustomerOrderStatus;
+  inventoryDeducted: boolean;
+  deductedMonthKey?: string;
+  customerUid?: string;
+  notes?: string;
+  createdAtMs: number;
+  updatedAtMs?: number;
+}
+
+export const CUSTOMER_ORDER_STATUS_META: Record<
+  CustomerOrderStatus,
+  { ar: string; en: string; tone: 'pending' | 'processing' | 'shipped' | 'delivered' | 'cancelled' }
+> = {
+  pending: { ar: 'قيد الانتظار', en: 'Pending', tone: 'pending' },
+  processing: { ar: 'قيد التجهيز', en: 'Processing', tone: 'processing' },
+  shipped: { ar: 'تم الشحن', en: 'Shipped', tone: 'shipped' },
+  delivered: { ar: 'تم التسليم', en: 'Delivered', tone: 'delivered' },
+  cancelled: { ar: 'ملغى', en: 'Cancelled', tone: 'cancelled' },
+};
+
 export const SHIPMENT_STATUS_LABELS: Record<
   ShipmentStatus,
   { ar: string; en: string; stepIndex: number }
@@ -584,10 +638,11 @@ export const DEFAULT_SHIPPING_RATES: GovernorateShippingRate[] = SYRIAN_GOVERNOR
 
 export const LF_COMMUNITY_USERS_KEY = 'lf_rbac_community_users_v1';
 export const LF_COMMUNITY_DIR_KEY = 'lf_rbac_public_directory_v1';
-export const LF_SHIPPING_RATES_KEY = 'lf_rbac_shipping_rates_v1';
+export const LF_SHIPPING_RATES_KEY = 'lf_rbac_shipping_rates_v2';
 export const LF_STAFF_LOCAL_KEY = 'lf_rbac_partner_staff_v1';
 export const LF_SHIPMENTS_LOCAL_KEY = 'lf_rbac_shipments_v1';
-export const LF_SELECTED_GOV_KEY = 'lf_bag_selected_governorate_v1';
+export const LF_CUSTOMER_ORDERS_KEY = 'lf_customer_orders_v1';
+export const LF_SELECTED_GOV_KEY = 'lf_bag_selected_governorate_v2';
 export const LF_MOCK_PARTNER_REQUESTS_KEY = 'lf_mock_partner_requests_v1';
 export const LF_PARTNER_MOCK_MODE_KEY = 'lf_partner_mock_mode_v1';
 

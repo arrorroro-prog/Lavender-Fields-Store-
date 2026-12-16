@@ -17,12 +17,13 @@ import {
   StorefrontLivePriceEntry,
 } from '../data/sheetsCatalog';
 import {
-  applyOverheadToErpCycles,
+  applyOverheadToSingleCycle,
+  cycleHasSavedData,
   ErpMonthCycle,
   OverheadCategory,
   parseExpensesTabRows,
-  parseSalesTabRowsToErpCycles,
-  syncStorefrontPricesToErpCycles,
+  parseSalesTabRowsToSingleCycle,
+  syncStorefrontPricesToSingleCycle,
 } from '../data/erpSystem';
 
 export const LIVE_PRICES_STORAGE_KEY = 'lf_live_prices_by_code_v1';
@@ -339,7 +340,9 @@ export interface FullWorkbookSyncResult {
   };
   storefrontPieces: CapsulePiece[];
   livePricesByCode: Record<string, StorefrontLivePriceEntry>;
-  updatedCycles: ErpMonthCycle[];
+  targetMonthKey: string;
+  updatedCycle: ErpMonthCycle;
+  cycleMutated: boolean;
   updatedMonthsCount: number;
   updatedModelsCount: number;
   overheadResult: {
@@ -378,8 +381,10 @@ export function findMatchingTabTitle(
 export async function syncFullWorkbookWithToken(
   accessToken: string,
   spreadsheetId: string,
-  existingCycles: ErpMonthCycle[]
+  targetCycle: ErpMonthCycle,
+  options?: { isManualSync?: boolean }
 ): Promise<FullWorkbookSyncResult> {
+  const isManualSync = options?.isManualSync ?? true;
   const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
   const storefrontTab =
     findMatchingTabTitle(meta.sheetTitles, [
@@ -443,28 +448,40 @@ export async function syncFullWorkbookWithToken(
     ...(storefrontRows.length > 1 ? extractStorefrontPricesByCode(storefrontRows) : {}),
   };
 
-  let workingCycles = existingCycles;
+  let workingCycle = targetCycle;
   let updatedMonthsCount = 0;
   let updatedModelsCount = 0;
+  let cycleMutated = false;
 
   if (salesRows.length > 1) {
-    const salesParsed = parseSalesTabRowsToErpCycles(salesRows, workingCycles);
-    workingCycles = salesParsed.cycles;
-    updatedMonthsCount = salesParsed.updatedMonthsCount;
-    updatedModelsCount = salesParsed.updatedModelsCount;
+    const salesParsed = parseSalesTabRowsToSingleCycle(salesRows, workingCycle);
+    workingCycle = salesParsed.cycle;
+    if (salesParsed.updated) {
+      updatedMonthsCount = 1;
+      updatedModelsCount = salesParsed.updatedModelsCount;
+      cycleMutated = true;
+    }
   }
 
-  if (Object.keys(livePricesByCode).length > 0) {
-    workingCycles = syncStorefrontPricesToErpCycles(workingCycles, livePricesByCode);
+  if (Object.keys(livePricesByCode).length > 0 && workingCycle.modelsInventory.length > 0) {
+    const syncedPricesCycle = syncStorefrontPricesToSingleCycle(workingCycle, livePricesByCode);
+    if (syncedPricesCycle !== workingCycle) {
+      workingCycle = syncedPricesCycle;
+      cycleMutated = true;
+    }
   }
 
-  const activeRate = workingCycles.find((c) => c.isActiveCycle)?.exchangeRateSyp ?? 15833;
+  const activeRate = workingCycle.exchangeRateSyp || 15833;
   const overheadResult =
     expensesRows.length > 1 ? parseExpensesTabRows(expensesRows, activeRate) : null;
 
   const syncedAt = new Date().toISOString();
-  if (overheadResult) {
-    workingCycles = applyOverheadToErpCycles(workingCycles, overheadResult, syncedAt);
+  const shouldApplyOverhead =
+    overheadResult !== null &&
+    (isManualSync || cycleMutated || cycleHasSavedData(workingCycle));
+  if (overheadResult && shouldApplyOverhead) {
+    workingCycle = applyOverheadToSingleCycle(workingCycle, overheadResult, syncedAt);
+    cycleMutated = true;
   }
 
   return {
@@ -479,7 +496,9 @@ export async function syncFullWorkbookWithToken(
     },
     storefrontPieces,
     livePricesByCode,
-    updatedCycles: workingCycles,
+    targetMonthKey: workingCycle.monthKey,
+    updatedCycle: workingCycle,
+    cycleMutated,
     updatedMonthsCount,
     updatedModelsCount,
     overheadResult,
@@ -489,9 +508,11 @@ export async function syncFullWorkbookWithToken(
 
 export async function syncFullWorkbookPublic(
   sheetUrlOrId: string,
-  existingCycles: ErpMonthCycle[],
-  signal?: AbortSignal
+  targetCycle: ErpMonthCycle,
+  signal?: AbortSignal,
+  options?: { isManualSync?: boolean }
 ): Promise<FullWorkbookSyncResult | null> {
+  const isManualSync = options?.isManualSync ?? false;
   const spreadsheetId = extractSpreadsheetId(sheetUrlOrId);
   if (!spreadsheetId) return null;
 
@@ -535,35 +556,46 @@ export async function syncFullWorkbookPublic(
     }
   }
 
-  let workingCycles = existingCycles;
+  let workingCycle = targetCycle;
   let updatedMonthsCount = 0;
   let updatedModelsCount = 0;
+  let cycleMutated = false;
 
   if (salesRows.length > 1) {
-    const salesParsed = parseSalesTabRowsToErpCycles(salesRows, workingCycles);
-    workingCycles = salesParsed.cycles;
-    updatedMonthsCount = salesParsed.updatedMonthsCount;
-    updatedModelsCount = salesParsed.updatedModelsCount;
+    const salesParsed = parseSalesTabRowsToSingleCycle(salesRows, workingCycle);
+    workingCycle = salesParsed.cycle;
+    if (salesParsed.updated) {
+      updatedMonthsCount = 1;
+      updatedModelsCount = salesParsed.updatedModelsCount;
+      cycleMutated = true;
+    }
   }
 
-  if (Object.keys(livePricesByCode).length > 0) {
-    workingCycles = syncStorefrontPricesToErpCycles(workingCycles, livePricesByCode);
+  if (Object.keys(livePricesByCode).length > 0 && workingCycle.modelsInventory.length > 0) {
+    const syncedPricesCycle = syncStorefrontPricesToSingleCycle(workingCycle, livePricesByCode);
+    if (syncedPricesCycle !== workingCycle) {
+      workingCycle = syncedPricesCycle;
+      cycleMutated = true;
+    }
   }
 
-  const activeRate = workingCycles.find((c) => c.isActiveCycle)?.exchangeRateSyp ?? 15833;
+  const activeRate = workingCycle.exchangeRateSyp || 15833;
   const overheadResult =
     expensesRows.length > 1 ? parseExpensesTabRows(expensesRows, activeRate) : null;
 
   const syncedAt = new Date().toISOString();
-  if (overheadResult) {
-    workingCycles = applyOverheadToErpCycles(workingCycles, overheadResult, syncedAt);
+  const shouldApplyOverhead =
+    overheadResult !== null &&
+    (isManualSync || cycleMutated || cycleHasSavedData(workingCycle));
+  if (overheadResult && shouldApplyOverhead) {
+    workingCycle = applyOverheadToSingleCycle(workingCycle, overheadResult, syncedAt);
+    cycleMutated = true;
   }
 
   if (
     storefrontPieces.length === 0 &&
     Object.keys(livePricesByCode).length === 0 &&
-    updatedMonthsCount === 0 &&
-    updatedModelsCount === 0 &&
+    !cycleMutated &&
     !overheadResult
   ) {
     return null;
@@ -580,7 +612,9 @@ export async function syncFullWorkbookPublic(
     },
     storefrontPieces,
     livePricesByCode,
-    updatedCycles: workingCycles,
+    targetMonthKey: workingCycle.monthKey,
+    updatedCycle: workingCycle,
+    cycleMutated,
     updatedMonthsCount,
     updatedModelsCount,
     overheadResult,

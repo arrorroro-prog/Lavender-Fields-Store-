@@ -1,17 +1,19 @@
 import { ChangeEvent, useEffect, useMemo, useState } from 'react';
 import { Language } from '../data/capsule';
 import {
+  createEmptyZeroErpCycle,
   ERP_LINE_META,
-  ERP_MONTH_LABELS,
+  ERP_SUPPORTED_YEARS,
   ErpCurrency,
   ErpLineId,
   ErpLineSummary,
   ErpModelStockItem,
   ErpMonthCycle,
   formatCurrencyAmount,
-  LATAKIA_OVERHEAD_BREAKDOWN,
+  getYearMonthLabels,
   LOW_STOCK_THRESHOLD,
   parseCsvToMonthUpdates,
+  parseMonthKeyParts,
   SalesModelSlice,
   sanitizeOverheadBreakdown,
   sypToUsd,
@@ -21,26 +23,35 @@ import { isValidGoogleSheetsInput } from '../data/sheetsCatalog';
 interface WorkshopErpBiPanelProps {
   lang: Language;
   cycles: ErpMonthCycle[];
+  activeMonthKey?: string;
   isAdminUser: boolean;
   isBusy: boolean;
   liveSheetUrl?: string;
   isSyncingSheet?: boolean;
   lastSheetSyncAt?: string;
+  onSelectMonthKey?: (monthKey: string) => void;
   onUpdateCycle: (updated: ErpMonthCycle) => void;
-  onSyncAllToFirebase: () => Promise<void>;
+  onSyncActiveMonthToFirebase: (cycle: ErpMonthCycle) => Promise<void>;
   onResetDefaults: () => void;
-  onSyncNow?: (overrideUrl?: string) => Promise<void>;
+  onSyncNow?: (overrideUrl?: string, targetMonthKey?: string) => Promise<void>;
   onLiveSheetUrlChange?: (nextUrl: string) => void;
 }
 
 const LINE_ORDER: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
 
-function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
-  const sorted = [...cycles].sort((a, b) => a.monthIndex - b.monthIndex);
-  const nov =
-    sorted.find((c) => c.overheadBreakdown && c.overheadBreakdown.length > 0) ??
-    sorted.find((c) => c.monthIndex === 11) ??
-    sorted[0];
+function aggregateAnnualCycle(cycles: ErpMonthCycle[], targetYear: number): ErpMonthCycle {
+  const yearCycles = cycles
+    .filter((c) => c.year === targetYear)
+    .sort((a, b) => a.monthIndex - b.monthIndex);
+  const referenceCycle =
+    [...yearCycles]
+      .reverse()
+      .find(
+        (c) =>
+          (c.overheadBreakdown && c.overheadBreakdown.length > 0) ||
+          (c.employeeCount ?? 0) > 0 ||
+          c.modelsInventory.length > 0
+      ) ?? yearCycles[0];
 
   const linesMap = new Map<ErpLineId, ErpLineSummary>();
   for (const lineId of LINE_ORDER) {
@@ -60,7 +71,7 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
     });
   }
 
-  for (const cycle of sorted) {
+  for (const cycle of yearCycles) {
     for (const line of cycle.linesSummary) {
       const target = linesMap.get(line.lineId);
       if (!target) continue;
@@ -79,7 +90,7 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
   }
 
   const modelsMap = new Map<string, ErpModelStockItem>();
-  for (const cycle of sorted) {
+  for (const cycle of yearCycles) {
     for (const item of cycle.modelsInventory) {
       const existing = modelsMap.get(item.sku);
       if (!existing) {
@@ -101,14 +112,11 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
     }
   }
 
-  const novModels = nov?.modelsInventory ?? [];
-  const remainingFromNovMap = new Map(
-    novModels.map((m) => [m.sku, m])
-  );
+  const refModels = referenceCycle?.modelsInventory ?? [];
+  const latestBySkuMap = new Map(refModels.map((m) => [m.sku, m]));
 
-  // Use latest prices for consolidated SKUs while showing annual cumulative totals
   const mergedModels = Array.from(modelsMap.values()).map((m) => {
-    const latest = remainingFromNovMap.get(m.sku);
+    const latest = latestBySkuMap.get(m.sku);
     return latest
       ? {
           ...m,
@@ -119,15 +127,15 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
       : m;
   });
 
-  const summarySalesCycles = sorted.filter((c) => c.monthlySummarySalesUsd !== undefined);
-  const summaryProfitCycles = sorted.filter((c) => c.monthlySummaryProfitUsd !== undefined);
-  const summaryVisitorsCycles = sorted.filter((c) => c.monthlySummaryVisitors !== undefined);
-  const summaryOrdersCycles = sorted.filter((c) => c.monthlySummaryOrders !== undefined);
-  const summaryRepeatCycles = sorted.filter((c) => c.monthlySummaryRepeatCustomers !== undefined);
-  const summarySyncedSoldCycles = sorted.filter((c) => c.monthlySyncedSoldUnits !== undefined);
+  const summarySalesCycles = yearCycles.filter((c) => c.monthlySummarySalesUsd !== undefined);
+  const summaryProfitCycles = yearCycles.filter((c) => c.monthlySummaryProfitUsd !== undefined);
+  const summaryVisitorsCycles = yearCycles.filter((c) => c.monthlySummaryVisitors !== undefined);
+  const summaryOrdersCycles = yearCycles.filter((c) => c.monthlySummaryOrders !== undefined);
+  const summaryRepeatCycles = yearCycles.filter((c) => c.monthlySummaryRepeatCustomers !== undefined);
+  const summarySyncedSoldCycles = yearCycles.filter((c) => c.monthlySyncedSoldUnits !== undefined);
 
   const donutColors = ['#4A3945', '#A6947A', '#7A6888', '#3E5573', '#7D4F2A', '#6E4C66', '#5B7065', '#8F7AA3'];
-  const exRate = nov?.exchangeRateSyp ?? 15833;
+  const exRate = referenceCycle?.exchangeRateSyp ?? 15833;
   const salesByModelBreakdown: SalesModelSlice[] = mergedModels
     .filter((m) => m.soldUnits > 0)
     .sort((a, b) => b.soldUnits - a.soldUnits)
@@ -145,21 +153,26 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
       colorHex: donutColors[idx % donutColors.length],
     }));
 
+  const maxStaffInYear = yearCycles.reduce(
+    (maxVal, c) => Math.max(maxVal, c.employeeCount ?? 0),
+    0
+  );
+
   return {
-    id: 'annual-2026',
-    monthKey: '2026-ALL',
+    id: `annual-${targetYear}`,
+    monthKey: `${targetYear}-ALL`,
     monthIndex: 0,
-    year: nov?.year ?? 2026,
-    isActiveCycle: true,
+    year: targetYear,
+    isActiveCycle: yearCycles.some((c) => c.isActiveCycle),
     exchangeRateSyp: exRate,
-    wholesaleMarginPct: nov?.wholesaleMarginPct ?? 15,
-    retailMarginPct: nov?.retailMarginPct ?? 30,
-    fixedOverheadTotalUsd: sorted.reduce(
+    wholesaleMarginPct: referenceCycle?.wholesaleMarginPct ?? 0,
+    retailMarginPct: referenceCycle?.retailMarginPct ?? 0,
+    fixedOverheadTotalUsd: yearCycles.reduce(
       (sum, c) => sum + c.fixedOverheadTotalUsd,
       0
     ),
-    employeeCount: nov?.employeeCount,
-    overheadBreakdown: nov?.overheadBreakdown,
+    employeeCount: maxStaffInYear,
+    overheadBreakdown: referenceCycle?.overheadBreakdown ?? [],
     monthlySummarySalesUsd:
       summarySalesCycles.length > 0
         ? Math.round(summarySalesCycles.reduce((s, c) => s + (c.monthlySummarySalesUsd ?? 0), 0) * 100) / 100
@@ -185,8 +198,8 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[]): ErpMonthCycle {
         ? summarySyncedSoldCycles.reduce((s, c) => s + (c.monthlySyncedSoldUnits ?? 0), 0)
         : undefined,
     salesByModelBreakdown,
-    syncedSourceLabel: nov?.syncedSourceLabel,
-    lastSyncedAt: nov?.lastSyncedAt,
+    syncedSourceLabel: referenceCycle?.syncedSourceLabel,
+    lastSyncedAt: referenceCycle?.lastSyncedAt,
     linesSummary: LINE_ORDER.map((id) => linesMap.get(id)!),
     modelsInventory: mergedModels,
   };
@@ -210,19 +223,23 @@ const ARABIC_DONUT_MONTH_NAMES: Record<number, string> = {
 export function WorkshopErpBiPanel({
   lang,
   cycles,
+  activeMonthKey = '2026-11',
   isAdminUser,
   isBusy,
   liveSheetUrl = '',
   isSyncingSheet = false,
   lastSheetSyncAt,
+  onSelectMonthKey,
   onUpdateCycle,
-  onSyncAllToFirebase,
+  onSyncActiveMonthToFirebase,
   onResetDefaults,
   onSyncNow,
   onLiveSheetUrlChange,
 }: WorkshopErpBiPanelProps) {
   const isAr = lang === 'ar';
-  const [selectedTab, setSelectedTab] = useState<'annual' | number>(11); // Highlight Nov 2026 active cycle first
+  const initialParsed = parseMonthKeyParts(activeMonthKey);
+  const [selectedYear, setSelectedYear] = useState<number>(initialParsed.year);
+  const [selectedTab, setSelectedTab] = useState<'annual' | string>(initialParsed.monthKey);
   const [currency, setCurrency] = useState<ErpCurrency>('USD');
   const [donutMode, setDonutMode] = useState<'sales' | 'overhead'>('sales');
   const [hoveredOverheadId, setHoveredOverheadId] = useState<string | null>(null);
@@ -238,50 +255,57 @@ export function WorkshopErpBiPanel({
     }
   }, [liveSheetUrl]);
 
-  const sortedCycles = useMemo(
-    () => [...cycles].sort((a, b) => a.monthIndex - b.monthIndex),
-    [cycles]
+  useEffect(() => {
+    if (activeMonthKey && selectedTab !== 'annual') {
+      const parsed = parseMonthKeyParts(activeMonthKey);
+      setSelectedYear(parsed.year);
+      setSelectedTab(parsed.monthKey);
+    }
+  }, [activeMonthKey]);
+
+  const yearMonthMetaList = useMemo(
+    () => getYearMonthLabels(selectedYear),
+    [selectedYear]
+  );
+
+  const sortedYearCycles = useMemo(
+    () =>
+      cycles
+        .filter((c) => c.year === selectedYear)
+        .sort((a, b) => a.monthIndex - b.monthIndex),
+    [cycles, selectedYear]
   );
 
   const activeCycle = useMemo(() => {
     if (selectedTab === 'annual') {
-      return aggregateAnnualCycle(sortedCycles);
+      return aggregateAnnualCycle(cycles, selectedYear);
     }
     return (
-      sortedCycles.find((c) => c.monthIndex === selectedTab) ??
-      sortedCycles.find((c) => c.monthIndex === 11) ??
-      sortedCycles[0]
+      cycles.find((c) => c.monthKey === selectedTab) ??
+      createEmptyZeroErpCycle(selectedTab)
     );
-  }, [selectedTab, sortedCycles]);
+  }, [selectedTab, cycles, selectedYear]);
 
   const activeOverheadList = useMemo(() => {
-    const cleaned = sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown);
-    if (cleaned.length > 0) {
-      return cleaned;
-    }
-    return LATAKIA_OVERHEAD_BREAKDOWN;
+    return sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown);
   }, [activeCycle]);
 
   const activeOverheadTotalUsd = useMemo(() => {
-    if (
-      selectedTab !== 'annual' &&
-      activeCycle?.fixedOverheadTotalUsd &&
-      activeCycle.fixedOverheadTotalUsd > 0
-    ) {
-      return Math.round(activeCycle.fixedOverheadTotalUsd * 100) / 100;
-    }
-    if (selectedTab === 'annual' && activeCycle?.fixedOverheadTotalUsd && activeCycle.fixedOverheadTotalUsd > 0) {
+    if (activeCycle?.fixedOverheadTotalUsd && activeCycle.fixedOverheadTotalUsd > 0) {
       return Math.round(activeCycle.fixedOverheadTotalUsd * 100) / 100;
     }
     const sumFromList =
       Math.round(activeOverheadList.reduce((s, o) => s + o.amountUsd, 0) * 100) / 100;
-    return sumFromList > 0 ? sumFromList : 1466.36;
-  }, [activeCycle, activeOverheadList, selectedTab]);
+    return sumFromList > 0 ? sumFromList : 0;
+  }, [activeCycle, activeOverheadList]);
 
-  const activeEmployeeCount = activeCycle?.employeeCount ?? 5;
-  const effectiveSyncTimestamp = lastSheetSyncAt || activeCycle?.lastSyncedAt;
+  const activeEmployeeCount = activeCycle?.employeeCount ?? 0;
+  const effectiveSyncTimestamp =
+    selectedTab === 'annual'
+      ? lastSheetSyncAt || activeCycle?.lastSyncedAt
+      : activeCycle?.lastSyncedAt;
 
-  const exchangeRate = activeCycle?.exchangeRateSyp ?? 15833;
+  const exchangeRate = activeCycle?.exchangeRateSyp || 15833;
   const fmt = (usd: number) =>
     formatCurrencyAmount(usd, currency, lang, exchangeRate);
 
@@ -389,29 +413,28 @@ export function WorkshopErpBiPanel({
     [chartModels]
   );
 
-  // 12-Month Growth Line Chart points
+  // 12-Month Growth Line Chart points strictly for the selected year
   const monthlySeries = useMemo(
     () =>
-      sortedCycles.map((c) => {
-        const meta = ERP_MONTH_LABELS.find(
-          (m) => m.monthIndex === c.monthIndex
-        );
-        const produced = c.linesSummary.reduce(
-          (s, l) => s + l.producedUnits,
-          0
-        );
-        const salesUsd =
-          c.monthlySummarySalesUsd ??
-          c.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0);
+      yearMonthMetaList.map((meta) => {
+        const c = sortedYearCycles.find((item) => item.monthKey === meta.monthKey);
+        const produced = c
+          ? c.linesSummary.reduce((s, l) => s + l.producedUnits, 0)
+          : 0;
+        const salesUsd = c
+          ? (c.monthlySummarySalesUsd ??
+            c.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0))
+          : 0;
         return {
-          monthIndex: c.monthIndex,
-          shortLabel: isAr ? (meta?.ar ?? c.monthKey) : (meta?.shortEn ?? c.monthKey),
+          monthIndex: meta.monthIndex,
+          monthKey: meta.monthKey,
+          shortLabel: isAr ? meta.ar : meta.shortEn,
           produced,
           salesUsd,
-          isActive: c.isActiveCycle,
+          isActive: c?.isActiveCycle ?? false,
         };
       }),
-    [sortedCycles, isAr]
+    [yearMonthMetaList, sortedYearCycles, isAr]
   );
 
   const handleModelStockChange = (
@@ -568,12 +591,12 @@ export function WorkshopErpBiPanel({
 
   const activeDonutMonthTitleAr =
     selectedTab === 'annual'
-      ? 'السنوي'
+      ? `السنوي (${selectedYear})`
       : ARABIC_DONUT_MONTH_NAMES[activeCycle.monthIndex] ?? activeCycle.monthKey;
   const activeDonutMonthTitleEn =
     selectedTab === 'annual'
-      ? '2026'
-      : ERP_MONTH_LABELS.find((m) => m.monthIndex === activeCycle.monthIndex)?.en ?? activeCycle.monthKey;
+      ? String(selectedYear)
+      : yearMonthMetaList.find((m) => m.monthIndex === activeCycle.monthIndex)?.en ?? activeCycle.monthKey;
 
   const maxLineProduced = Math.max(
     1,
@@ -654,6 +677,14 @@ export function WorkshopErpBiPanel({
               className="btn btn-primary erp-btn-sm"
               disabled={isBusy || isSyncingSheet}
               onClick={() => {
+                if (selectedTab === 'annual') {
+                  setLocalNotice(
+                    isAr
+                      ? 'يرجى تحديد تبويب شهر محدد أولاً ليتم حفظ بيانات الجدول لهذا الشهر فقط.'
+                      : 'Please select a specific month tab first so synced data is assigned strictly to that month.'
+                  );
+                  return;
+                }
                 const candidate = sheetUrlDraft.trim();
                 if (candidate && !isValidGoogleSheetsInput(candidate)) {
                   setLocalNotice(
@@ -664,7 +695,7 @@ export function WorkshopErpBiPanel({
                   return;
                 }
                 setLocalNotice(null);
-                onSyncNow(candidate || undefined);
+                onSyncNow(candidate || undefined, activeCycle.monthKey);
               }}
             >
               {isSyncingSheet
@@ -704,14 +735,27 @@ export function WorkshopErpBiPanel({
           <button
             type="button"
             className="btn btn-gold-outline erp-btn-sm"
-            onClick={onSyncAllToFirebase}
+            onClick={() => {
+              if (selectedTab === 'annual') {
+                setLocalNotice(
+                  isAr
+                    ? 'اختاري تبويب الشهر المطلوب أولاً لحفظه بشكل مستقل في Firebase دون تعديل بقية الأشهر.'
+                    : 'Select a specific month tab first to save only that month to Firebase.'
+                );
+                return;
+              }
+              setLocalNotice(null);
+              onSyncActiveMonthToFirebase(activeCycle);
+            }}
             disabled={isBusy || !isAdminUser}
             title={
               !isAdminUser
                 ? isAr
                   ? 'سجّلي الدخول بحساب الإدارة لحفظ التغييرات في Firebase'
                   : 'Sign in with verified Admin Google account to sync Firebase'
-                : undefined
+                : isAr
+                  ? `حفظ سجل ${activeCycle.monthKey} فقط في production_cycles/${activeCycle.monthKey}`
+                  : `Save only production_cycles/${activeCycle.monthKey}`
             }
           >
             {isAr
@@ -724,10 +768,13 @@ export function WorkshopErpBiPanel({
             className="filter-reset-btn"
             onClick={() => {
               onResetDefaults();
+              setSelectedYear(2026);
+              setSelectedTab('2026-11');
+              onSelectMonthKey?.('2026-11');
               setLocalNotice(
                 isAr
-                  ? 'تمت استعادة بيانات تشرين الثاني وجميع الأشهر الافتراضية.'
-                  : 'Restored official November 2026 Latakia dataset.'
+                  ? 'تمت استعادة بيانات تشرين الثاني الرسمية وتهيئة بقية الأشهر بقيم صفرية نظيفة.'
+                  : 'Restored official November 2026 seed and zero-initialized all other months.'
               );
             }}
           >
@@ -761,8 +808,8 @@ export function WorkshopErpBiPanel({
             {effectiveSyncTimestamp && (
               <span className="erp-sync-stamp tabular-nums">
                 {isAr
-                  ? `متزامن: ${new Date(effectiveSyncTimestamp).toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit' })}`
-                  : `Synced: ${new Date(effectiveSyncTimestamp).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`}
+                  ? `متزامن (${activeCycle.monthKey}): ${new Date(effectiveSyncTimestamp).toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit' })}`
+                  : `Synced (${activeCycle.monthKey}): ${new Date(effectiveSyncTimestamp).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`}
               </span>
             )}
           </div>
@@ -775,12 +822,37 @@ export function WorkshopErpBiPanel({
         )}
       </div>
 
-      {/* 12-Month & Annual Summary Strip */}
+      {/* Year & 12-Month Isolated Cycle Strip */}
       <div
         className="erp-months-strip"
         role="tablist"
         aria-label={isAr ? 'تبويبات الأشهر والملخص السنوي' : 'Monthly and Annual Tabs'}
       >
+        <div
+          className="erp-currency-toggle"
+          role="group"
+          aria-label={isAr ? 'السنة المالية' : 'Fiscal Year'}
+        >
+          {ERP_SUPPORTED_YEARS.map((yr) => (
+            <button
+              key={yr}
+              type="button"
+              className={`erp-curr-btn${selectedYear === yr ? ' is-active' : ''}`}
+              onClick={() => {
+                setSelectedYear(yr);
+                if (selectedTab !== 'annual') {
+                  const curMonth = parseMonthKeyParts(selectedTab).monthIndex;
+                  const nextKey = `${yr}-${String(curMonth).padStart(2, '0')}`;
+                  setSelectedTab(nextKey);
+                  onSelectMonthKey?.(nextKey);
+                }
+              }}
+            >
+              {yr}
+            </button>
+          ))}
+        </div>
+
         <button
           type="button"
           role="tab"
@@ -790,15 +862,23 @@ export function WorkshopErpBiPanel({
           }`}
           onClick={() => setSelectedTab('annual')}
         >
-          <span>{isAr ? 'الملخص السنوي الشامل' : 'Annual Summary'}</span>
+          <span>
+            {isAr
+              ? `الملخص السنوي الشامل (${selectedYear})`
+              : `Annual Summary (${selectedYear})`}
+          </span>
         </button>
 
-        {ERP_MONTH_LABELS.map((meta) => {
-          const cycle = sortedCycles.find(
-            (c) => c.monthIndex === meta.monthIndex
+        {yearMonthMetaList.map((meta) => {
+          const cycle = cycles.find((c) => c.monthKey === meta.monthKey);
+          const hasData = Boolean(
+            cycle &&
+              (cycle.isActiveCycle ||
+                cycle.modelsInventory.length > 0 ||
+                cycle.fixedOverheadTotalUsd > 0 ||
+                (cycle.monthlySummarySalesUsd ?? 0) > 0)
           );
-          const isActiveCycle = cycle?.isActiveCycle ?? meta.isActiveDefault;
-          const isSelected = selectedTab === meta.monthIndex;
+          const isSelected = selectedTab === meta.monthKey;
           return (
             <button
               key={meta.monthKey}
@@ -806,12 +886,16 @@ export function WorkshopErpBiPanel({
               role="tab"
               aria-selected={isSelected}
               className={`erp-month-btn${isSelected ? ' is-active' : ''}${
-                isActiveCycle ? ' is-highlighted-cycle' : ''
+                hasData ? ' is-highlighted-cycle' : ''
               }`}
-              onClick={() => setSelectedTab(meta.monthIndex)}
+              onClick={() => {
+                setSelectedTab(meta.monthKey);
+                setLocalNotice(null);
+                onSelectMonthKey?.(meta.monthKey);
+              }}
             >
               <span>{isAr ? meta.ar : meta.shortEn}</span>
-              {isActiveCycle && (
+              {hasData && (
                 <em className="erp-active-dot">
                   {isAr ? 'نشطة' : 'Active'}
                 </em>
@@ -917,8 +1001,8 @@ export function WorkshopErpBiPanel({
           <h3 className="sheets-section-title">
             {selectedTab === 'annual'
               ? isAr
-                ? 'ملخص خطوط الإنتاج الخمسة — الإجمالي السنوي (2026)'
-                : '5-Line Production & Financials — 2026 Annual Summary'
+                ? `ملخص خطوط الإنتاج الخمسة — الإجمالي السنوي (${selectedYear})`
+                : `5-Line Production & Financials — ${selectedYear} Annual Summary`
               : isAr
                 ? `تفاصيل خطوط الإنتاج الخمسة (${activeCycle.monthKey})`
                 : `5-Line Monthly Breakdown (${activeCycle.monthKey})`}
@@ -1286,8 +1370,8 @@ export function WorkshopErpBiPanel({
           <div className="bi-chart-head">
             <h4 className="sheets-section-title">
               {isAr
-                ? 'منحنى نمو الإنتاج والمبيعات عبر الـ 12 شهراً (2026)'
-                : '12-Month Production & Sales Growth Trajectory (2026)'}
+                ? `منحنى نمو الإنتاج والمبيعات عبر الـ 12 شهراً (${selectedYear})`
+                : `12-Month Production & Sales Growth Trajectory (${selectedYear})`}
             </h4>
             <span className="bi-chart-caption">
               {hoveredLineMonth
@@ -1421,113 +1505,125 @@ export function WorkshopErpBiPanel({
               </tr>
             </thead>
             <tbody>
-              {activeCycle.modelsInventory.map((item) => {
-                const remaining = Math.max(
-                  0,
-                  item.producedUnits - item.soldUnits
-                );
-                const isLow = remaining < LOW_STOCK_THRESHOLD;
-                const unitCostUsd =
-                  item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRate);
-                const sellPriceUsd =
-                  item.unitPriceUsd ?? sypToUsd(item.retailPriceSyp, exchangeRate);
-                const rowSalesUsd =
-                  item.soldAmountUsd ??
-                  Math.round(sellPriceUsd * item.soldUnits * 100) / 100;
-                const rowProfitUsd =
-                  item.netProfitUsd ??
-                  Math.round((sellPriceUsd - unitCostUsd) * item.soldUnits * 100) / 100;
+              {activeCycle.modelsInventory.length === 0 ? (
+                <tr>
+                  <td colSpan={10}>
+                    <div style={{ textAlign: 'center', padding: '1.25rem 0.5rem', color: '#7D756D' }}>
+                      {isAr
+                        ? `لا توجد بيانات مبيعات أو موديلات مسجلة لشهر ${activeCycle.monthKey} بعد (0). يمكنك استيراد ملف Excel/CSV أو الضغط على Sync Now لتعبئة هذا الشهر فقط.`
+                        : `No models or sales recorded for ${activeCycle.monthKey} yet (0). Import Excel/CSV or click Sync Now to assign data to this month.`}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                activeCycle.modelsInventory.map((item) => {
+                  const remaining = Math.max(
+                    0,
+                    item.producedUnits - item.soldUnits
+                  );
+                  const isLow = remaining < LOW_STOCK_THRESHOLD;
+                  const unitCostUsd =
+                    item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRate);
+                  const sellPriceUsd =
+                    item.unitPriceUsd ?? sypToUsd(item.retailPriceSyp, exchangeRate);
+                  const rowSalesUsd =
+                    item.soldAmountUsd ??
+                    Math.round(sellPriceUsd * item.soldUnits * 100) / 100;
+                  const rowProfitUsd =
+                    item.netProfitUsd ??
+                    Math.round((sellPriceUsd - unitCostUsd) * item.soldUnits * 100) / 100;
 
-                return (
-                  <tr
-                    key={item.sku}
-                    className={isLow ? 'is-low-stock-row' : undefined}
-                  >
-                    <td className="tabular-nums">
-                      <strong>{item.sku}</strong>
-                    </td>
-                    <td>
-                      <div className="erp-sku-cell">
-                        <strong>{isAr ? item.nameAr : item.nameEn}</strong>
-                        <span>
-                          {item.saleDate ? `${item.saleDate} · ` : ''}
-                          {isAr ? item.fabricAr : item.fabricEn} · {item.sizeSummary}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="tabular-nums">
-                      {fmt(unitCostUsd)}
-                    </td>
-                    <td className="tabular-nums">
-                      {fmt(sellPriceUsd)}
-                    </td>
-                    <td>
-                      {selectedTab === 'annual' ? (
-                        <span className="tabular-nums">{item.producedUnits}</span>
-                      ) : (
-                        <input
-                          type="number"
-                          min={0}
-                          max={9999}
-                          className="erp-inline-num-input tabular-nums"
-                          value={item.producedUnits}
-                          aria-label={`${item.sku} produced`}
-                          onChange={(e) =>
-                            handleModelStockChange(
-                              item.sku,
-                              'producedUnits',
-                              Number(e.target.value)
-                            )
-                          }
-                        />
-                      )}
-                    </td>
-                    <td>
-                      {selectedTab === 'annual' ? (
-                        <span className="tabular-nums">{item.soldUnits}</span>
-                      ) : (
-                        <input
-                          type="number"
-                          min={0}
-                          max={item.producedUnits}
-                          className="erp-inline-num-input tabular-nums"
-                          value={item.soldUnits}
-                          aria-label={`${item.sku} sold`}
-                          onChange={(e) =>
-                            handleModelStockChange(
-                              item.sku,
-                              'soldUnits',
-                              Number(e.target.value)
-                            )
-                          }
-                        />
-                      )}
-                    </td>
-                    <td className="tabular-nums">
-                      <strong>{fmt(rowSalesUsd)}</strong>
-                    </td>
-                    <td className="tabular-nums">
-                      <span className="erp-profit-pair">{fmt(rowProfitUsd)}</span>
-                    </td>
-                    <td className="tabular-nums">
-                      <strong>{remaining}</strong>
-                    </td>
-                    <td>
-                      {isLow ? (
-                        <span className="low-stock-flag">
-                          {isAr
-                            ? `تنبيه نقص (< 3)`
-                            : `Low Stock (${remaining})`}
-                        </span>
-                      ) : (
-                        <span className="stock-ok-flag">
-                          {isAr ? 'متوفر' : 'Healthy'}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                  return (
+                    <tr
+                      key={item.sku}
+                      className={isLow ? 'is-low-stock-row' : undefined}
+                    >
+                      <td className="tabular-nums">
+                        <strong>{item.sku}</strong>
+                      </td>
+                      <td>
+                        <div className="erp-sku-cell">
+                          <strong>{isAr ? item.nameAr : item.nameEn}</strong>
+                          <span>
+                            {item.saleDate ? `${item.saleDate} · ` : ''}
+                            {isAr ? item.fabricAr : item.fabricEn} · {item.sizeSummary}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="tabular-nums">
+                        {fmt(unitCostUsd)}
+                      </td>
+                      <td className="tabular-nums">
+                        {fmt(sellPriceUsd)}
+                      </td>
+                      <td>
+                        {selectedTab === 'annual' ? (
+                          <span className="tabular-nums">{item.producedUnits}</span>
+                        ) : (
+                          <input
+                            type="number"
+                            min={0}
+                            max={9999}
+                            className="erp-inline-num-input tabular-nums"
+                            value={item.producedUnits}
+                            aria-label={`${item.sku} produced`}
+                            onChange={(e) =>
+                              handleModelStockChange(
+                                item.sku,
+                                'producedUnits',
+                                Number(e.target.value)
+                              )
+                            }
+                          />
+                        )}
+                      </td>
+                      <td>
+                        {selectedTab === 'annual' ? (
+                          <span className="tabular-nums">{item.soldUnits}</span>
+                        ) : (
+                          <input
+                            type="number"
+                            min={0}
+                            max={item.producedUnits}
+                            className="erp-inline-num-input tabular-nums"
+                            value={item.soldUnits}
+                            aria-label={`${item.sku} sold`}
+                            onChange={(e) =>
+                              handleModelStockChange(
+                                item.sku,
+                                'soldUnits',
+                                Number(e.target.value)
+                              )
+                            }
+                          />
+                        )}
+                      </td>
+                      <td className="tabular-nums">
+                        <strong>{fmt(rowSalesUsd)}</strong>
+                      </td>
+                      <td className="tabular-nums">
+                        <span className="erp-profit-pair">{fmt(rowProfitUsd)}</span>
+                      </td>
+                      <td className="tabular-nums">
+                        <strong>{remaining}</strong>
+                      </td>
+                      <td>
+                        {isLow ? (
+                          <span className="low-stock-flag">
+                            {isAr
+                              ? `تنبيه نقص (< 3)`
+                              : `Low Stock (${remaining})`}
+                          </span>
+                        ) : (
+                          <span className="stock-ok-flag">
+                            {isAr ? 'متوفر' : 'Healthy'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

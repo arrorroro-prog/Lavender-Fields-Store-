@@ -283,7 +283,13 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'monthKey', 'monthIndex', 'year', 'isActiveCycle',
           'exchangeRateSyp', 'wholesaleMarginPct', 'retailMarginPct',
-          'fixedOverheadTotalUsd', 'linesSummary', 'modelsInventory',
+          'fixedOverheadTotalUsd', 'employeeCount', 'overheadBreakdown',
+          'monthlySummarySourceMonth', 'monthlySummarySalesUsd',
+          'monthlySummaryProfitUsd', 'monthlySummaryVisitors',
+          'monthlySummaryOrders', 'monthlySummaryRepeatCustomers',
+          'monthlySyncedSoldUnits', 'salesByModelBreakdown',
+          'syncedSourceLabel', 'lastSyncedAt',
+          'linesSummary', 'modelsInventory',
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -291,13 +297,25 @@ service cloud.firestore {
         data.monthIndex is number && data.monthIndex >= 1 && data.monthIndex <= 12 &&
         data.year is number && data.year >= 2024 && data.year <= 2040 &&
         data.isActiveCycle is bool &&
-        data.exchangeRateSyp is number && data.exchangeRateSyp > 0 && data.exchangeRateSyp <= 1000000 &&
+        data.exchangeRateSyp is number && data.exchangeRateSyp >= 0 && data.exchangeRateSyp <= 1000000 &&
         data.wholesaleMarginPct is number && data.wholesaleMarginPct >= 0 && data.wholesaleMarginPct <= 200 &&
         data.retailMarginPct is number && data.retailMarginPct >= 0 && data.retailMarginPct <= 300 &&
         data.fixedOverheadTotalUsd is number && data.fixedOverheadTotalUsd >= 0 && data.fixedOverheadTotalUsd <= 100000 &&
+        (!('employeeCount' in data) || (data.employeeCount is number && data.employeeCount >= 0 && data.employeeCount <= 5000)) &&
+        (!('overheadBreakdown' in data) || (data.overheadBreakdown is list && data.overheadBreakdown.size() <= 20 && (data.overheadBreakdown.size() == 0 || data.overheadBreakdown[0] is map))) &&
+        (!('monthlySummarySourceMonth' in data) || (data.monthlySummarySourceMonth is string && data.monthlySummarySourceMonth.size() <= 64)) &&
+        (!('monthlySummarySalesUsd' in data) || (data.monthlySummarySalesUsd is number && data.monthlySummarySalesUsd >= 0 && data.monthlySummarySalesUsd <= 10000000)) &&
+        (!('monthlySummaryProfitUsd' in data) || (data.monthlySummaryProfitUsd is number && data.monthlySummaryProfitUsd >= -1000000 && data.monthlySummaryProfitUsd <= 10000000)) &&
+        (!('monthlySummaryVisitors' in data) || (data.monthlySummaryVisitors is number && data.monthlySummaryVisitors >= 0 && data.monthlySummaryVisitors <= 10000000)) &&
+        (!('monthlySummaryOrders' in data) || (data.monthlySummaryOrders is number && data.monthlySummaryOrders >= 0 && data.monthlySummaryOrders <= 10000000)) &&
+        (!('monthlySummaryRepeatCustomers' in data) || (data.monthlySummaryRepeatCustomers is number && data.monthlySummaryRepeatCustomers >= 0 && data.monthlySummaryRepeatCustomers <= 10000000)) &&
+        (!('monthlySyncedSoldUnits' in data) || (data.monthlySyncedSoldUnits is number && data.monthlySyncedSoldUnits >= 0 && data.monthlySyncedSoldUnits <= 10000000)) &&
+        (!('salesByModelBreakdown' in data) || (data.salesByModelBreakdown is list && data.salesByModelBreakdown.size() <= 60 && (data.salesByModelBreakdown.size() == 0 || data.salesByModelBreakdown[0] is map))) &&
+        (!('syncedSourceLabel' in data) || (data.syncedSourceLabel is string && data.syncedSourceLabel.size() <= 160)) &&
+        (!('lastSyncedAt' in data) || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64)) &&
         data.linesSummary is list && data.linesSummary.size() <= 12 &&
         (data.linesSummary.size() == 0 || data.linesSummary[0] is map) &&
-        data.modelsInventory is list && data.modelsInventory.size() <= 40 &&
+        data.modelsInventory is list && data.modelsInventory.size() <= 80 &&
         (data.modelsInventory.size() == 0 || data.modelsInventory[0] is map) &&
         isValidId(data.updatedBy) &&
         data.createdAt is timestamp &&
@@ -362,7 +380,7 @@ service cloud.firestore {
           'senderUid', 'targetRole', 'read', 'createdAt'
         ]) &&
         isValidId(data.id) &&
-        data.type in ['new_partner', 'new_message', 'partner_verified', 'client_care', 'system'] &&
+        data.type in ['new_partner', 'new_message', 'partner_verified', 'client_care', 'new_order', 'system'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
         isValidId(data.relatedId) &&
@@ -371,6 +389,43 @@ service cloud.firestore {
         data.targetRole == 'super_admin' &&
         data.read is bool &&
         data.createdAt is timestamp;
+    }
+
+    function isValidCustomerOrder(data) {
+      return data.keys().hasAll([
+          'id', 'orderNumber', 'customerName', 'customerPhone', 'customerAddress',
+          'governorateId', 'governorateNameAr', 'governorateNameEn',
+          'items', 'itemCount', 'subtotalUsd', 'discountUsd', 'shippingFeeUsd',
+          'totalUsd', 'status', 'inventoryDeducted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orderNumber', 'customerName', 'customerPhone', 'customerAddress',
+          'governorateId', 'governorateNameAr', 'governorateNameEn',
+          'items', 'itemCount', 'subtotalUsd', 'discountUsd', 'shippingFeeUsd',
+          'totalUsd', 'status', 'inventoryDeducted', 'deductedMonthKey',
+          'customerUid', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40 && data.orderNumber.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 160 &&
+        data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 40 &&
+        data.customerAddress is string && data.customerAddress.size() >= 4 && data.customerAddress.size() <= 300 &&
+        isValidId(data.governorateId) && data.governorateId.size() >= 2 && data.governorateId.size() <= 48 &&
+        data.governorateNameAr is string && data.governorateNameAr.size() >= 2 && data.governorateNameAr.size() <= 64 &&
+        data.governorateNameEn is string && data.governorateNameEn.size() >= 2 && data.governorateNameEn.size() <= 64 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 40 && data.items[0] is map &&
+        data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 100 &&
+        data.subtotalUsd is number && data.subtotalUsd >= 0 && data.subtotalUsd <= 500000 &&
+        data.discountUsd is number && data.discountUsd >= 0 && data.discountUsd <= 500000 &&
+        data.shippingFeeUsd is number && data.shippingFeeUsd >= 0 && data.shippingFeeUsd <= 500 &&
+        data.totalUsd is number && data.totalUsd >= 0 && data.totalUsd <= 500500 &&
+        data.status in ['pending', 'processing', 'shipped', 'delivered', 'cancelled'] &&
+        data.inventoryDeducted is bool &&
+        (!('deductedMonthKey' in data) || (data.deductedMonthKey is string && data.deductedMonthKey.size() <= 32)) &&
+        (!('customerUid' in data) || (isValidId(data.customerUid) && data.customerUid.size() <= 128)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidClientCareMessage(data) {
@@ -751,10 +806,49 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'monthKey', 'monthIndex', 'year', 'isActiveCycle',
           'exchangeRateSyp', 'wholesaleMarginPct', 'retailMarginPct',
-          'fixedOverheadTotalUsd', 'linesSummary', 'modelsInventory',
+          'fixedOverheadTotalUsd', 'employeeCount', 'overheadBreakdown',
+          'monthlySummarySourceMonth', 'monthlySummarySalesUsd',
+          'monthlySummaryProfitUsd', 'monthlySummaryVisitors',
+          'monthlySummaryOrders', 'monthlySummaryRepeatCustomers',
+          'monthlySyncedSoldUnits', 'salesByModelBreakdown',
+          'syncedSourceLabel', 'lastSyncedAt',
+          'linesSummary', 'modelsInventory',
           'updatedBy', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isVerifiedEmail() && isValidId(cycleId);
+    }
+
+    // Strictly Isolated Monthly Production & BI Cycles keyed by YYYY-MM (admin-only read and write)
+    match /production_cycles/{year_month} {
+      allow get: if isAdmin() && isVerifiedEmail() && isValidId(year_month);
+      allow list: if isAdmin() && isVerifiedEmail();
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(year_month) &&
+        isValidErpCycle(incoming()) &&
+        incoming().id == year_month &&
+        incoming().monthKey == year_month &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(year_month) &&
+        isValidErpCycle(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'isActiveCycle',
+          'exchangeRateSyp', 'wholesaleMarginPct', 'retailMarginPct',
+          'fixedOverheadTotalUsd', 'employeeCount', 'overheadBreakdown',
+          'monthlySummarySourceMonth', 'monthlySummarySalesUsd',
+          'monthlySummaryProfitUsd', 'monthlySummaryVisitors',
+          'monthlySummaryOrders', 'monthlySummaryRepeatCustomers',
+          'monthlySyncedSoldUnits', 'salesByModelBreakdown',
+          'syncedSourceLabel', 'lastSyncedAt',
+          'linesSummary', 'modelsInventory',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(year_month);
     }
 
     // Admin BI Cloud Connectors (admin-only)
@@ -1015,6 +1109,57 @@ service cloud.firestore {
       allow delete: if isAdmin() && isVerifiedEmail() && isValidId(governorateId);
     }
 
+    // Cloud Firestore Governorate Shipping Rates ("shipping_rates" collection connected directly to Cart Drawer)
+    match /shipping_rates/{governorateId} {
+      allow get: if isValidId(governorateId);
+      allow list: if true;
+      allow create: if (isAdmin() || isVerifiedShippingPartner()) && isVerifiedEmail() && isValidId(governorateId) &&
+        isValidShippingRate(incoming()) &&
+        incoming().id == governorateId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isVerifiedShippingPartner()) && isVerifiedEmail() && isValidId(governorateId) &&
+        isValidShippingRate(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'governorateNameAr', 'governorateNameEn', 'feeUsd',
+          'estimatedDays', 'carrierName', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(governorateId);
+    }
+
+    // Storefront Shopping Cart Checkout Orders ("customer_orders" collection: strict PII isolation)
+    match /customer_orders/{orderId} {
+      allow get: if isValidId(orderId) &&
+        ((isAdmin() && isVerifiedEmail()) || (isSignedIn() && 'customerUid' in existing() && existing().customerUid == request.auth.uid));
+      allow list: if (isAdmin() && isVerifiedEmail()) ||
+        (isSignedIn() && 'customerUid' in existing() && existing().customerUid == request.auth.uid);
+      allow create: if isValidId(orderId) &&
+        isValidCustomerOrder(incoming()) &&
+        incoming().id == orderId &&
+        incoming().status == 'pending' &&
+        incoming().inventoryDeducted == false &&
+        !('deductedMonthKey' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isSignedIn() && 'customerUid' in incoming() && incoming().customerUid == request.auth.uid) ||
+          (!isSignedIn() && !('customerUid' in incoming()))
+        );
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(orderId) &&
+        isValidCustomerOrder(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().orderNumber == existing().orderNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'inventoryDeducted', 'deductedMonthKey', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(orderId);
+    }
+
     // Customer Orders (PII isolated to owner, verified admins & verified shipping partners for fulfillment updates)
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) &&
@@ -1261,7 +1406,9 @@ service cloud.firestore {
               (incoming().type == 'new_message' &&
                 existsAfter(/databases/$(database)/documents/messages/$(incoming().relatedId))) ||
               (incoming().type == 'client_care' &&
-                existsAfter(/databases/$(database)/documents/client_care_messages/$(incoming().relatedId)))
+                existsAfter(/databases/$(database)/documents/client_care_messages/$(incoming().relatedId))) ||
+              (incoming().type == 'new_order' &&
+                existsAfter(/databases/$(database)/documents/customer_orders/$(incoming().relatedId)))
             )
           ) ||
           (
@@ -1271,7 +1418,9 @@ service cloud.firestore {
               (incoming().type == 'new_partner' &&
                 existsAfter(/databases/$(database)/documents/partners/$(incoming().relatedId))) ||
               (incoming().type == 'client_care' &&
-                existsAfter(/databases/$(database)/documents/client_care_messages/$(incoming().relatedId)))
+                existsAfter(/databases/$(database)/documents/client_care_messages/$(incoming().relatedId))) ||
+              (incoming().type == 'new_order' &&
+                existsAfter(/databases/$(database)/documents/customer_orders/$(incoming().relatedId)))
             )
           )
         );

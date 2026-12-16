@@ -13,14 +13,18 @@ import {
   isStoreAdmin,
   loadFirestoreCatalog,
   publishCatalogToFirestore,
-  seedAllErpCyclesToFirestore,
+  saveSingleProductionCycleToFirestore,
   upsertDesignerInFirestore,
 } from '../firebase/firestoreStore';
 import {
   DesignerProfile,
   normalizeSkuCode,
 } from '../data/designersAtelier';
-import { ErpConnectorConfig, ErpMonthCycle } from '../data/erpSystem';
+import {
+  createEmptyZeroErpCycle,
+  ErpConnectorConfig,
+  ErpMonthCycle,
+} from '../data/erpSystem';
 import { WorkshopErpBiPanel } from './WorkshopErpBiPanel';
 import { DataScienceBiPanel } from './DataScienceBiPanel';
 import {
@@ -36,7 +40,14 @@ import {
   writeCatalogToGoogleSheet,
 } from '../firebase/googleWorkspace';
 
-export type AdminModalTab = 'erp-bi' | 'data-science' | 'designers' | 'sheets' | 'settings';
+import {
+  CUSTOMER_ORDER_STATUS_META,
+  CustomerOrderRecord,
+  CustomerOrderStatus,
+  GovernorateShippingRate,
+} from '../data/communitySupplyChain';
+
+export type AdminModalTab = 'orders' | 'erp-bi' | 'data-science' | 'designers' | 'sheets' | 'settings';
 
 interface GoogleSheetsCatalogModalProps {
   open: boolean;
@@ -45,8 +56,11 @@ interface GoogleSheetsCatalogModalProps {
   currentPieces: CapsulePiece[];
   designers: DesignerProfile[];
   erpCycles: ErpMonthCycle[];
+  activeErpMonthKey?: string;
   connectorConfig: ErpConnectorConfig;
   storeContactPhone?: string;
+  customerOrders?: CustomerOrderRecord[];
+  shippingRates?: GovernorateShippingRate[];
   livePricesCount?: number;
   lastSheetSyncAt?: string;
   isSyncingSheet?: boolean;
@@ -57,14 +71,31 @@ interface GoogleSheetsCatalogModalProps {
   onSaveDesigner: (designer: DesignerProfile) => void;
   onDeleteDesigner: (designerId: string) => void;
   onResetDesigners: () => void;
+  onSelectErpMonthKey?: (monthKey: string) => void;
   onUpdateErpCycle: (updated: ErpMonthCycle) => void;
   onResetErpCycles: () => void;
   onSaveConnectorConfig: (next: ErpConnectorConfig) => Promise<void>;
   onSaveStoreContactPhone?: (
     nextPhone: string
   ) => Promise<{ ok: boolean; syncedToFirestore: boolean }>;
+  onUpdateCustomerOrderStatus?: (
+    orderId: string,
+    status: CustomerOrderStatus
+  ) => Promise<void>;
+  onDeductOrderInventory?: (
+    order: CustomerOrderRecord,
+    targetMonthKey: string
+  ) => Promise<{ ok: boolean; matchedSkus: number; syncedToFirestore: boolean }>;
+  onSaveShippingRate?: (
+    rate: GovernorateShippingRate
+  ) => Promise<{ ok: boolean; syncedToFirestore: boolean }>;
+  onSeedShippingRatesToFirestore?: () => Promise<{
+    ok: boolean;
+    syncedToFirestore: boolean;
+  }>;
   onSyncNow?: (
-    overrideUrl?: string
+    overrideUrl?: string,
+    targetMonthKey?: string
   ) => Promise<{ ok: boolean; messageAr: string; messageEn: string }>;
   onOpenAddModel?: () => void;
 }
@@ -90,8 +121,11 @@ export function GoogleSheetsCatalogModal({
   currentPieces,
   designers,
   erpCycles,
+  activeErpMonthKey = '2026-11',
   connectorConfig,
   storeContactPhone = '',
+  customerOrders = [],
+  shippingRates = [],
   livePricesCount = 0,
   lastSheetSyncAt,
   isSyncingSheet = false,
@@ -102,14 +136,29 @@ export function GoogleSheetsCatalogModal({
   onSaveDesigner,
   onDeleteDesigner,
   onResetDesigners,
+  onSelectErpMonthKey,
   onUpdateErpCycle,
   onResetErpCycles,
   onSaveConnectorConfig,
   onSaveStoreContactPhone,
+  onUpdateCustomerOrderStatus,
+  onDeductOrderInventory,
+  onSaveShippingRate,
+  onSeedShippingRatesToFirestore,
   onSyncNow,
   onOpenAddModel,
 }: GoogleSheetsCatalogModalProps) {
   const isAr = lang === 'ar';
+  const [localActiveMonthKey, setLocalActiveMonthKey] = useState<string>(activeErpMonthKey);
+  useEffect(() => {
+    setLocalActiveMonthKey(activeErpMonthKey);
+  }, [activeErpMonthKey]);
+
+  const effectiveActiveMonthKey = onSelectErpMonthKey ? activeErpMonthKey : localActiveMonthKey;
+  const handleMonthKeyChange = (monthKey: string) => {
+    setLocalActiveMonthKey(monthKey);
+    onSelectErpMonthKey?.(monthKey);
+  };
 
   const [activeTab, setActiveTab] = useState<AdminModalTab>(initialTab);
   const [needsAuth, setNeedsAuth] = useState<boolean>(true);
@@ -163,13 +212,27 @@ export function GoogleSheetsCatalogModal({
   const [designerImage, setDesignerImage] = useState<string>('');
   const [designerCodesInput, setDesignerCodesInput] = useState<string>('');
 
-  // Store Settings / Contact Number draft state
+  // Store Settings / Contact Number & Orders / Shipping drafts
   const [contactPhoneDraft, setContactPhoneDraft] = useState<string>(storeContactPhone);
   const [savingPhone, setSavingPhone] = useState<boolean>(false);
+  const [orderActionId, setOrderActionId] = useState<string | null>(null);
+  const [shippingFeeDrafts, setShippingFeeDrafts] = useState<Record<string, string>>({});
+  const [syncingShippingRates, setSyncingShippingRates] = useState<boolean>(false);
+  const [showShippingRatesEditor, setShowShippingRatesEditor] = useState<boolean>(false);
 
   useEffect(() => {
     setContactPhoneDraft(storeContactPhone);
   }, [storeContactPhone]);
+
+  useEffect(() => {
+    if (shippingRates.length > 0) {
+      const next: Record<string, string> = {};
+      shippingRates.forEach((r) => {
+        next[r.id] = String(r.feeUsd);
+      });
+      setShippingFeeDrafts(next);
+    }
+  }, [shippingRates]);
 
   useEffect(() => {
     if (open) {
@@ -428,10 +491,11 @@ export function GoogleSheetsCatalogModal({
     }
   };
 
-  const handleTriggerSyncNow = async (overrideUrl?: string) => {
+  const handleTriggerSyncNow = async (overrideUrl?: string, explicitMonthKey?: string) => {
     if (!onSyncNow) return;
     setNotice(null);
-    const res = await onSyncNow(overrideUrl);
+    const targetMonthKey = explicitMonthKey || effectiveActiveMonthKey;
+    const res = await onSyncNow(overrideUrl, targetMonthKey);
     if (res.ok && overrideUrl && isValidGoogleSheetsInput(overrideUrl)) {
       setPublicCsvUrl(overrideUrl.trim());
     }
@@ -729,11 +793,11 @@ export function GoogleSheetsCatalogModal({
     });
   };
 
-  const handleSyncAllErpToFirebase = async () => {
+  const handleSaveActiveErpMonthToFirebase = async (explicitCycle?: ErpMonthCycle) => {
     if (!firebaseUser) {
       setNotice({
         text: isAr
-          ? 'يرجى تسجيل الدخول بحساب Google الخاص بالمتجر لحفظ دورات الإنتاج في Firebase.'
+          ? 'يرجى تسجيل الدخول بحساب Google الخاص بالمتجر لحفظ دورة الشهر في Firebase.'
           : 'Please sign in with the verified store Google account first.',
         isError: true,
       });
@@ -749,22 +813,27 @@ export function GoogleSheetsCatalogModal({
       return;
     }
 
+    const targetCycle =
+      explicitCycle ??
+      erpCycles.find((c) => c.monthKey === effectiveActiveMonthKey) ??
+      createEmptyZeroErpCycle(effectiveActiveMonthKey);
+
     setIsBusy(true);
     setNotice(null);
     try {
-      const count = await seedAllErpCyclesToFirestore(erpCycles);
+      await saveSingleProductionCycleToFirestore(targetCycle);
       setNotice({
         text: isAr
-          ? `تمت زراعة وحفظ ${count} دورات إنتاج شهرية في قاعدة بيانات Firebase السرية بنجاح.`
-          : `Seeded and synced ${count} confidential monthly ERP cycles to Firebase Firestore.`,
+          ? `تم حفظ ومزامنة سجل شهر (${targetCycle.monthKey}) فقط في Firebase Firestore (production_cycles/${targetCycle.monthKey}) دون التأثير على بقية الأشهر.`
+          : `Saved and synced only monthly cycle ${targetCycle.monthKey} to Firebase Firestore (production_cycles/${targetCycle.monthKey}) without modifying other months.`,
       });
     } catch (err) {
       setNotice({
         text: isAr
-          ? 'تعذر حفظ بيانات ERP في Firebase. تأكدي من صلاحيات الحساب والمحاولة مجدداً.'
+          ? 'تعذر حفظ بيانات الشهر في Firebase. تأكدي من صلاحيات الحساب والمحاولة مجدداً.'
           : err instanceof Error
             ? err.message
-            : 'Failed to seed ERP cycles in Firebase Firestore.',
+            : 'Failed to save monthly ERP cycle in Firebase Firestore.',
         isError: true,
       });
     } finally {
@@ -804,25 +873,29 @@ export function GoogleSheetsCatalogModal({
                 : 'Confidential Boutique Admin, ERP & BI Hub'}
             </h2>
             <p className="sheets-modal-sub">
-              {activeTab === 'erp-bi'
+              {activeTab === 'orders'
                 ? isAr
-                  ? 'نظام إدارة الإنتاج والمبيعات والمخزون لمشغل اللاذقية، محوّل العملات الفوري، ورسوم المستثمرين.'
-                  : 'Latakia Workshop full-collection ERP, instant USD/SYP converter, SKU low-stock alerts, and investor analytics.'
-                : activeTab === 'data-science'
+                  ? 'طلبات سلة المشتريات الواردة من الزبائن في Cloud Firestore مع تحديث الحالة وخصم المخزون الفوري.'
+                  : 'Incoming storefront shopping cart orders from Cloud Firestore with live status updates and monthly inventory deduction.'
+                : activeTab === 'erp-bi'
                   ? isAr
-                    ? 'منظومة الربط السحابي (GitHub و Looker Studio) وتصدير بيانات Tidy النظيفة لـ Python/Colab و Tableau.'
-                    : 'Cloud BI connectors (GitHub, Looker Studio investor iframe) and clean Tidy Data exports for Google Colab & Tableau.'
-                  : activeTab === 'sheets'
+                    ? 'نظام إدارة الإنتاج والمبيعات والمخزون لمشغل اللاذقية، محوّل العملات الفوري، ورسوم المستثمرين.'
+                    : 'Latakia Workshop full-collection ERP, instant USD/SYP converter, SKU low-stock alerts, and investor analytics.'
+                  : activeTab === 'data-science'
                     ? isAr
-                      ? 'اقرئي المنتجات والأسعار والأوصاف والصور من Google Sheets واحفظيها في Firebase Firestore.'
-                      : 'Read products, prices, bilingual descriptions, and images from Google Sheets and persist them to Firebase Firestore.'
-                    : activeTab === 'settings'
+                      ? 'منظومة الربط السحابي (GitHub و Looker Studio) وتصدير بيانات Tidy النظيفة لـ Python/Colab و Tableau.'
+                      : 'Cloud BI connectors (GitHub, Looker Studio investor iframe) and clean Tidy Data exports for Google Colab & Tableau.'
+                    : activeTab === 'sheets'
                       ? isAr
-                        ? 'إدارة رقم تواصل المتجر الرسمي وواتساب. عند ترك الحقل فارغاً يظهر نموذج استفسار تفاعلي للزبائن بدلاً من أي رقم شخصي.'
-                        : 'Manage your official store phone & WhatsApp number. Leave empty to keep numbers private and show an interactive inquiry form instead.'
-                      : isAr
-                        ? 'أضيفي مصممين جدد لدار لافندر، حدّثي نبذاتهم الفنية، واربطي أكواد التصاميم (SKU) بكل مصمم مباشرة.'
-                        : 'Add or edit Lavender Atelier designers, update their philosophy bios, and link boutique SKU codes directly.'}
+                        ? 'اقرئي المنتجات والأسعار والأوصاف والصور من Google Sheets واحفظيها في Firebase Firestore.'
+                        : 'Read products, prices, bilingual descriptions, and images from Google Sheets and persist them to Firebase Firestore.'
+                      : activeTab === 'settings'
+                        ? isAr
+                          ? 'إدارة رقم تواصل المتجر الرسمي وواتساب. عند ترك الحقل فارغاً يظهر نموذج استفسار تفاعلي للزبائن بدلاً من أي رقم شخصي.'
+                          : 'Manage your official store phone & WhatsApp number. Leave empty to keep numbers private and show an interactive inquiry form instead.'
+                        : isAr
+                          ? 'أضيفي مصممين جدد لدار لافندر، حدّثي نبذاتهم الفنية، واربطي أكواد التصاميم (SKU) بكل مصمم مباشرة.'
+                          : 'Add or edit Lavender Atelier designers, update their philosophy bios, and link boutique SKU codes directly.'}
             </p>
           </div>
           <div className="admin-header-cta-group">
@@ -831,7 +904,7 @@ export function GoogleSheetsCatalogModal({
                 type="button"
                 className="btn btn-gold-outline erp-btn-sm"
                 disabled={isBusy || isSyncingSheet}
-                onClick={() => handleTriggerSyncNow(publicCsvUrl.trim() || undefined)}
+                onClick={() => handleTriggerSyncNow(publicCsvUrl.trim() || undefined, effectiveActiveMonthKey)}
               >
                 {isSyncingSheet
                   ? isAr
@@ -883,6 +956,20 @@ export function GoogleSheetsCatalogModal({
           role="tablist"
           aria-label={isAr ? 'أقسام لوحة الإدارة' : 'Admin Dashboard Tabs'}
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'orders'}
+            className={`admin-tab-btn${activeTab === 'orders' ? ' is-active' : ''}`}
+            onClick={() => {
+              setActiveTab('orders');
+              setNotice(null);
+            }}
+          >
+            {isAr
+              ? `الطلبات الواردة (${customerOrders.length})`
+              : `Orders (${customerOrders.length})`}
+          </button>
           <button
             type="button"
             role="tab"
@@ -961,17 +1048,323 @@ export function GoogleSheetsCatalogModal({
             </div>
           )}
 
-          {activeTab === 'erp-bi' ? (
+          {activeTab === 'orders' ? (
+            <>
+              <section className="sheets-section-card admin-orders-kpi-card">
+                <div className="admin-designers-head">
+                  <div>
+                    <h3 className="sheets-section-title">
+                      {isAr
+                        ? 'الطلبات الواردة ومعالجة المخزون (Cloud Firestore)'
+                        : 'Customer Orders & Inventory Deduction (Cloud Firestore)'}
+                    </h3>
+                    <p className="sheets-section-desc" style={{ marginBottom: 0 }}>
+                      {isAr
+                        ? `كل طلب مؤكد من سلة المشتريات يُحفظ في customer_orders ويُربط مباشرة بدورة الشهر النشط (${effectiveActiveMonthKey}) عند الخصم.`
+                        : `Confirmed storefront orders sync from customer_orders and deduct cleanly into the active cycle (${effectiveActiveMonthKey}).`}
+                    </p>
+                  </div>
+                  {onSeedShippingRatesToFirestore && (
+                    <button
+                      type="button"
+                      className="btn btn-gold-outline erp-btn-sm"
+                      onClick={() => setShowShippingRatesEditor((v) => !v)}
+                    >
+                      {showShippingRatesEditor
+                        ? isAr
+                          ? 'إخفاء أسعار المحافظات'
+                          : 'Hide Shipping Rates'
+                        : isAr
+                          ? 'إدارة أسعار المحافظات (shipping_rates)'
+                          : 'Manage Governorate Shipping'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="admin-orders-kpi-grid tabular-nums">
+                  <div className="admin-orders-kpi-box">
+                    <span>{isAr ? 'إجمالي الطلبات' : 'Total Orders'}</span>
+                    <strong>{customerOrders.length}</strong>
+                  </div>
+                  <div className="admin-orders-kpi-box">
+                    <span>{isAr ? 'بانتظار التأكيد' : 'Pending'}</span>
+                    <strong>
+                      {customerOrders.filter((o) => o.status === 'pending').length}
+                    </strong>
+                  </div>
+                  <div className="admin-orders-kpi-box">
+                    <span>{isAr ? 'تم خصم المخزون' : 'Stock Deducted'}</span>
+                    <strong>
+                      {customerOrders.filter((o) => o.inventoryDeducted).length}
+                    </strong>
+                  </div>
+                  <div className="admin-orders-kpi-box">
+                    <span>{isAr ? 'إجمالي قيمة الطلبات' : 'Order Volume'}</span>
+                    <strong>
+                      $
+                      {customerOrders
+                        .reduce((sum, o) => sum + (o.totalUsd || 0), 0)
+                        .toFixed(2)}
+                    </strong>
+                  </div>
+                </div>
+              </section>
+
+              {showShippingRatesEditor && shippingRates.length > 0 && (
+                <section className="sheets-section-card">
+                  <div className="admin-designers-head">
+                    <h3 className="sheets-section-title">
+                      {isAr
+                        ? 'أسعار التوصيل للمحافظات (shipping_rates)'
+                        : 'Governorate Delivery Fees (shipping_rates)'}
+                    </h3>
+                    {onSeedShippingRatesToFirestore && (
+                      <button
+                        type="button"
+                        className="btn btn-primary erp-btn-sm"
+                        disabled={syncingShippingRates}
+                        onClick={async () => {
+                          setSyncingShippingRates(true);
+                          setNotice(null);
+                          try {
+                            const res = await onSeedShippingRatesToFirestore();
+                            setNotice({
+                              text: res.syncedToFirestore
+                                ? isAr
+                                  ? 'تمت مزامنة كافة أسعار المحافظات الـ 14 في Cloud Firestore (shipping_rates) بنجاح.'
+                                  : 'Synced all 14 governorate delivery fees to Cloud Firestore (shipping_rates).'
+                                : isAr
+                                  ? 'تم تحديث الأسعار محلياً (سجّلي دخول Google للمزامنة مع السحابة).'
+                                  : 'Rates updated locally (sign in with Google Admin to sync to Firestore).',
+                              isError: !res.ok,
+                            });
+                          } finally {
+                            setSyncingShippingRates(false);
+                          }
+                        }}
+                      >
+                        {syncingShippingRates
+                          ? isAr
+                            ? 'جارٍ المزامنة...'
+                            : 'Syncing...'
+                          : isAr
+                            ? 'مزامنة الكل لـ Firestore'
+                            : 'Sync All to Firestore'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="admin-shipping-rates-grid">
+                    {shippingRates.map((rate) => (
+                      <div key={rate.id} className="admin-shipping-rate-row">
+                        <span className="admin-shipping-rate-name">
+                          {isAr ? rate.governorateNameAr : rate.governorateNameEn}
+                        </span>
+                        <div className="admin-shipping-rate-controls">
+                          <input
+                            type="number"
+                            min={0}
+                            max={500}
+                            step="0.5"
+                            className="sheets-input tabular-nums"
+                            aria-label={isAr ? rate.governorateNameAr : rate.governorateNameEn}
+                            value={shippingFeeDrafts[rate.id] ?? String(rate.feeUsd)}
+                            onChange={(e) =>
+                              setShippingFeeDrafts((prev) => ({
+                                ...prev,
+                                [rate.id]: e.target.value,
+                              }))
+                            }
+                          />
+                          {onSaveShippingRate && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary erp-btn-sm"
+                              onClick={async () => {
+                                const parsed = Math.max(
+                                  0,
+                                  Math.min(500, Number(shippingFeeDrafts[rate.id]) || 0)
+                                );
+                                const res = await onSaveShippingRate({
+                                  ...rate,
+                                  feeUsd: Math.round(parsed * 100) / 100,
+                                });
+                                setNotice({
+                                  text: res.syncedToFirestore
+                                    ? isAr
+                                      ? `تم حفظ أجرة توصيل ${rate.governorateNameAr} ($${parsed.toFixed(2)}) في shipping_rates.`
+                                      : `Saved ${rate.governorateNameEn} shipping ($${parsed.toFixed(2)}) to Firestore.`
+                                    : isAr
+                                      ? `تم تحديث أجرة ${rate.governorateNameAr} ($${parsed.toFixed(2)}) محلياً.`
+                                      : `Updated ${rate.governorateNameEn} fee ($${parsed.toFixed(2)}) locally.`,
+                                  isError: !res.ok,
+                                });
+                              }}
+                            >
+                              {isAr ? 'حفظ' : 'Save'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <section className="sheets-section-card">
+                {customerOrders.length === 0 ? (
+                  <p className="sheets-section-desc" style={{ marginBottom: 0 }}>
+                    {isAr
+                      ? 'لا توجد طلبات واردة حتى الآن. عند تأكيد أي زبون لطلبه من سلة المشتريات سيظهر هنا فوراً للمعالجة وخصم المخزون.'
+                      : 'No customer orders received yet. Confirmed cart orders will appear here immediately for processing and stock deduction.'}
+                  </p>
+                ) : (
+                  <div className="admin-orders-list">
+                    {customerOrders.map((order) => {
+                      const statusMeta =
+                        CUSTOMER_ORDER_STATUS_META[order.status] ??
+                        CUSTOMER_ORDER_STATUS_META.pending;
+                      const isProcessingThis = orderActionId === order.id;
+
+                      return (
+                        <article key={order.id} className="admin-order-card">
+                          <div className="admin-order-card-head">
+                            <div>
+                              <div className="admin-order-num-row">
+                                <strong className="tabular-nums" dir="ltr">
+                                  #{order.orderNumber}
+                                </strong>
+                                <span className={`admin-order-status-tag is-${statusMeta.tone}`}>
+                                  {isAr ? statusMeta.ar : statusMeta.en}
+                                </span>
+                                {order.inventoryDeducted && (
+                                  <span className="admin-order-deducted-tag">
+                                    {isAr
+                                      ? `✓ تم خصم المخزون (${order.deductedMonthKey || effectiveActiveMonthKey})`
+                                      : `✓ Deducted (${order.deductedMonthKey || effectiveActiveMonthKey})`}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="admin-order-customer-line">
+                                <strong>{order.customerName}</strong>
+                                <span dir="ltr">{order.customerPhone}</span>
+                                <span>
+                                  {isAr ? order.governorateNameAr : order.governorateNameEn}
+                                </span>
+                              </div>
+                              <p className="admin-order-address">{order.customerAddress}</p>
+                            </div>
+
+                            <div className="admin-order-totals tabular-nums">
+                              <strong>${(order.totalUsd || 0).toFixed(2)}</strong>
+                              <span>
+                                {isAr
+                                  ? `الشحن $${(order.shippingFeeUsd || 0).toFixed(2)}`
+                                  : `Ship $${(order.shippingFeeUsd || 0).toFixed(2)}`}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="admin-order-items-strip">
+                            {order.items.map((item, idx) => (
+                              <span
+                                key={`${order.id}-${idx}`}
+                                className="admin-order-item-chip"
+                              >
+                                <span className="tabular-nums">{item.qty}×</span>{' '}
+                                {isAr ? item.arabicName || item.name : item.name} ·{' '}
+                                <span dir="ltr">{item.code}</span> · {item.size}
+                              </span>
+                            ))}
+                          </div>
+
+                          <div className="admin-order-card-actions">
+                            {onUpdateCustomerOrderStatus && (
+                              <select
+                                className="sheets-select admin-order-status-select"
+                                value={order.status}
+                                disabled={isProcessingThis}
+                                aria-label={isAr ? 'حالة الطلب' : 'Order Status'}
+                                onChange={async (e) => {
+                                  const nextStatus = e.target.value as CustomerOrderStatus;
+                                  setOrderActionId(order.id);
+                                  try {
+                                    await onUpdateCustomerOrderStatus(order.id, nextStatus);
+                                  } finally {
+                                    setOrderActionId(null);
+                                  }
+                                }}
+                              >
+                                {(['pending', 'processing', 'shipped', 'delivered', 'cancelled'] as CustomerOrderStatus[]).map(
+                                  (st) => (
+                                    <option key={st} value={st}>
+                                      {isAr
+                                        ? CUSTOMER_ORDER_STATUS_META[st].ar
+                                        : CUSTOMER_ORDER_STATUS_META[st].en}
+                                    </option>
+                                  )
+                                )}
+                              </select>
+                            )}
+
+                            {!order.inventoryDeducted && onDeductOrderInventory && (
+                              <button
+                                type="button"
+                                className="btn btn-primary erp-btn-sm"
+                                disabled={isProcessingThis}
+                                onClick={async () => {
+                                  setOrderActionId(order.id);
+                                  setNotice(null);
+                                  try {
+                                    const res = await onDeductOrderInventory(
+                                      order,
+                                      effectiveActiveMonthKey
+                                    );
+                                    setNotice({
+                                      text: res.ok
+                                        ? isAr
+                                          ? `تم تأكيد الطلب #${order.orderNumber} وخصم الكميات في مخزون شهر (${effectiveActiveMonthKey}) (${res.matchedSkus} موديلات مطابقة).`
+                                          : `Confirmed #${order.orderNumber} and deducted ${res.matchedSkus} SKU(s) in cycle ${effectiveActiveMonthKey}.`
+                                        : isAr
+                                          ? 'تعذر خصم المخزون لهذا الطلب.'
+                                          : 'Could not deduct inventory for this order.',
+                                      isError: !res.ok,
+                                    });
+                                  } finally {
+                                    setOrderActionId(null);
+                                  }
+                                }}
+                              >
+                                {isProcessingThis
+                                  ? isAr
+                                    ? 'جارٍ الخصم...'
+                                    : 'Deducting...'
+                                  : isAr
+                                    ? `تأكيد وخصم المخزون (${effectiveActiveMonthKey})`
+                                    : `Deduct Inventory (${effectiveActiveMonthKey})`}
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </>
+          ) : activeTab === 'erp-bi' ? (
             <WorkshopErpBiPanel
               lang={lang}
               cycles={erpCycles}
+              activeMonthKey={effectiveActiveMonthKey}
               isAdminUser={isAdminUser || quickAdminActive}
               isBusy={isBusy}
               liveSheetUrl={connectorConfig.liveSheetUrl || publicCsvUrl}
               isSyncingSheet={isSyncingSheet}
               lastSheetSyncAt={lastSheetSyncAt}
+              onSelectMonthKey={handleMonthKeyChange}
               onUpdateCycle={onUpdateErpCycle}
-              onSyncAllToFirebase={handleSyncAllErpToFirebase}
+              onSyncActiveMonthToFirebase={handleSaveActiveErpMonthToFirebase}
               onResetDefaults={onResetErpCycles}
               onSyncNow={handleTriggerSyncNow}
               onLiveSheetUrlChange={(next) => setPublicCsvUrl(next)}
@@ -980,6 +1373,7 @@ export function GoogleSheetsCatalogModal({
             <DataScienceBiPanel
               lang={lang}
               cycles={erpCycles}
+              activeMonthKey={effectiveActiveMonthKey}
               connectorConfig={connectorConfig}
               isBusy={isBusy}
               isSyncingSheet={isSyncingSheet}

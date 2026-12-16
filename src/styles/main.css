@@ -779,28 +779,49 @@ html[dir="rtl"] .nav-seasons-heading {
   align-items: center;
   gap: 7px;
   min-height: 36px;
-  padding: 6px 2px;
-  border: none;
-  border-bottom: 1.5px solid transparent;
-  border-radius: 0;
-  background: transparent;
+  padding: 5px 11px;
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-control);
+  background: var(--surface);
   color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+  transition: color 160ms var(--ease-out), border-color 160ms var(--ease-out), background-color 160ms var(--ease-out);
 }
 
 html[dir="rtl"] .bag-cta-btn {
   letter-spacing: 0;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .bag-cta-btn:hover {
-  border-bottom-color: var(--text-primary);
+  border-color: var(--gold);
+  background: var(--card-solid);
+}
+
+.cart-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  background: var(--border);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.cart-count-badge.has-items {
+  background: var(--cta-dark-grad);
+  color: var(--cta-dark-text);
 }
 
 .bag-cta-count {
@@ -5222,12 +5243,14 @@ html[dir="rtl"] .bag-item-name {
 }
 
 .drawer-footer {
-  padding: 18px 24px 24px;
+  padding: 14px 22px 20px;
   border-top: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  max-height: 62vh;
+  overflow-y: auto;
 }
 
 .drawer-summary-row {
@@ -5729,8 +5752,13 @@ html[dir="rtl"] .sheets-modal-title {
     letter-spacing: 0.08em;
   }
 
+  .bag-cta-btn {
+    padding: 4px 8px;
+    gap: 5px;
+  }
+
   .bag-cta-text {
-    display: none;
+    font-size: 11.5px;
   }
 
   .lookbook-grid,
@@ -8043,33 +8071,33 @@ html[dir="rtl"] .rbac-panel-card h3 {
 /* Bag Drawer Governorate Selector */
 .bag-gov-selector-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 9px 10px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border-gold);
   background: var(--card-bg);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .bag-gov-selector-row label {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--text-primary);
-  white-space: nowrap;
 }
 
 .bag-gov-selector-row select {
-  flex: 1;
+  width: 100%;
   min-width: 0;
-  min-height: 34px;
-  padding: 4px 8px;
+  min-height: 36px;
+  padding: 5px 10px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text-primary);
   font-size: 12.5px;
+  font-weight: 600;
 }
 
 @media (max-width: 960px) {
@@ -11049,6 +11077,281 @@ html.dark .admin-pin-success {
   }
 }
 
+/* Product Card Added Confirmation */
+.deck-add-bag-btn.is-added {
+  border-color: #166534;
+  background: #166534;
+  color: #FFFFFF;
+}
 
+/* Shopping Cart Drawer Customer Checkout Form */
+.bag-checkout-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--card-solid);
+}
 
+.bag-checkout-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 
+.bag-checkout-field label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.bag-checkout-field input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.bag-checkout-field input:focus {
+  outline: none;
+  border-color: var(--gold);
+}
+
+.bag-checkout-error {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid rgba(185, 28, 28, 0.35);
+  background: rgba(185, 28, 28, 0.08);
+  color: #991B1B;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+html.dark .bag-checkout-error {
+  color: #FCA5A5;
+  background: rgba(185, 28, 28, 0.22);
+}
+
+/* Admin Dashboard Customer Orders & Governorate Shipping Editor */
+.admin-orders-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.admin-orders-kpi-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-orders-kpi-box span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.admin-orders-kpi-box strong {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.admin-orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-order-card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-order-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.admin-order-num-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.admin-order-status-tag,
+.admin-order-deducted-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.admin-order-status-tag.is-pending {
+  background: rgba(180, 123, 43, 0.14);
+  color: #92400E;
+}
+
+.admin-order-status-tag.is-processing {
+  background: rgba(74, 43, 123, 0.14);
+  color: #4A2B7B;
+}
+
+.admin-order-status-tag.is-shipped {
+  background: rgba(29, 78, 216, 0.14);
+  color: #1D4ED8;
+}
+
+.admin-order-status-tag.is-delivered,
+.admin-order-deducted-tag {
+  background: rgba(22, 101, 52, 0.14);
+  color: #166534;
+}
+
+.admin-order-status-tag.is-cancelled {
+  background: rgba(185, 28, 28, 0.12);
+  color: #991B1B;
+}
+
+html.dark .admin-order-status-tag.is-pending {
+  color: #FCD34D;
+}
+
+html.dark .admin-order-status-tag.is-processing {
+  color: #D8B4FE;
+}
+
+html.dark .admin-order-status-tag.is-shipped {
+  color: #93C5FD;
+}
+
+html.dark .admin-order-status-tag.is-delivered,
+html.dark .admin-order-deducted-tag {
+  color: #86EFAC;
+}
+
+.admin-order-customer-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.admin-order-address {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.admin-order-totals {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.admin-order-totals strong {
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.admin-order-totals span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.admin-order-items-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-order-item-chip {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.admin-order-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.admin-order-status-select {
+  max-width: 190px;
+}
+
+.admin-shipping-rates-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.admin-shipping-rate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+}
+
+.admin-shipping-rate-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.admin-shipping-rate-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-shipping-rate-controls input {
+  width: 74px;
+  padding: 4px 6px;
+}
+
+@media (max-width: 720px) {
+  .admin-orders-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-shipping-rates-grid {
+    grid-template-columns: 1fr;
+  }
+}

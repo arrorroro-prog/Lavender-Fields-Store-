@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Lenis from 'lenis';
 import { User } from 'firebase/auth';
 import { initHeroCanvas } from './webgl/heroCanvas';
@@ -78,9 +78,12 @@ import {
   createInitialErpCycles,
   DEFAULT_CONNECTORS_CONFIG,
   ERP_CONNECTORS_STORAGE_KEY,
-  ERP_CYCLES_STORAGE_KEY,
   ErpConnectorConfig,
+  ErpLineId,
   ErpMonthCycle,
+  resetErpCyclesToOfficialNovember,
+  resolveSingleMonthCycle,
+  saveSingleMonthCycleToLocalStorage,
 } from './data/erpSystem';
 import {
   AdminModalTab,
@@ -131,12 +134,16 @@ import {
 } from './data/collaborationEcosystem';
 import {
   CommunityUserProfile,
+  CustomerOrderRecord,
+  CustomerOrderStatus,
   DEFAULT_SHIPPING_RATES,
   getGovernorateLabel,
   GOVERNORATE_BY_ID,
   GovernorateShippingRate,
+  isValidSyrianOrIntlPhone,
   LF_COMMUNITY_DIR_KEY,
   LF_COMMUNITY_USERS_KEY,
+  LF_CUSTOMER_ORDERS_KEY,
   LF_SELECTED_GOV_KEY,
   LF_SHIPPING_RATES_KEY,
   PublicPartnerPin,
@@ -154,6 +161,7 @@ import {
   uploadImageToFirebaseStorage,
 } from './firebase/client';
 import {
+  createCustomerOrderInFirestore,
   deleteLiveMeetingFromFirestore,
   deleteProductFromFirestore,
   ensureSuperAdminRecords,
@@ -167,6 +175,7 @@ import {
   loadFirestoreStoreMeta,
   loadLiveMeetingsFromFirestore,
   loadMyCommunityProfile,
+  loadSingleProductionCycleFromFirestore,
   loadShippingRatesFromFirestore,
   loadStoreContactPhoneFromFirestore,
   loadStorefrontMediaOverrides,
@@ -182,14 +191,17 @@ import {
   saveFabricSupplyOfferToFirestore,
   saveLiveMeetingToFirestore,
   saveOrderToFirestore,
+  saveShippingRateToFirestore,
   saveStoreContactPhoneToFirestore,
   saveStorefrontLookPhoto,
   saveUserWishlist,
   saveWorkshopRatingToFirestore,
+  seedShippingRatesBatchToFirestore,
   sendClientCareMessageToFirestore,
   sendMessageToFirestore,
   submitDesignChallengeEntry,
   subscribeClientCareMessagesForAdmin,
+  subscribeCustomerOrdersForAdmin,
   subscribeMessagesRealtime,
   subscribeMyClientCareMessages,
   subscribeMyPartnerApplications,
@@ -197,6 +209,7 @@ import {
   subscribePartnersForAdmin,
   subscribeVerifiedPublicDirectory,
   updateClientCareStatusInFirestore,
+  updateCustomerOrderInFirestore,
   updateFabricOfferStatusInFirestore,
   upsertSingleProductInFirestore,
   voteForChallengeInFirestore,
@@ -258,6 +271,10 @@ interface OrderReceipt {
   whatsappHref: string;
   messageText: string;
   savedToFirebase?: boolean;
+  customerName?: string;
+  governorateName?: string;
+  shippingFee?: number;
+  isConfirmedStoreOrder?: boolean;
 }
 
 function formatMoney(amount: number): string {
@@ -625,11 +642,14 @@ export default function App() {
   const [selectedGovernorateId, setSelectedGovernorateId] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem(LF_SELECTED_GOV_KEY);
-      return saved && GOVERNORATE_BY_ID[saved] ? saved : 'latakia';
+      return saved && GOVERNORATE_BY_ID[saved] ? saved : '';
     } catch {
-      return 'latakia';
+      return '';
     }
   });
+  const [customerOrders, setCustomerOrders] = useState<CustomerOrderRecord[]>(() =>
+    loadLocalJson<CustomerOrderRecord[]>(LF_CUSTOMER_ORDERS_KEY, [])
+  );
 
   // Monthly Capsule Challenge, Speed Leaderboard, Google Meet, Instant Fabric Supply & 50-msg Chat
   const [challengeSubmissions, setChallengeSubmissions] = useState<ChallengeSubmission[]>(() =>
@@ -652,18 +672,13 @@ export default function App() {
       loadLocalJson<SupplyChatMessage[]>(LF_SUPPLY_CHAT_KEY, INITIAL_SUPPLY_CHAT_MESSAGES)
     )
   );
-  const [erpCycles, setErpCycles] = useState<ErpMonthCycle[]>(() => {
-    try {
-      const saved = window.localStorage.getItem(ERP_CYCLES_STORAGE_KEY);
-      if (!saved) return createInitialErpCycles();
-      const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) && parsed.length > 0
-        ? (parsed as ErpMonthCycle[])
-        : createInitialErpCycles();
-    } catch {
-      return createInitialErpCycles();
-    }
-  });
+  const [activeErpMonthKey, setActiveErpMonthKey] = useState<string>('2026-11');
+  const activeErpMonthKeyRef = useRef<string>(activeErpMonthKey);
+  activeErpMonthKeyRef.current = activeErpMonthKey;
+
+  const [erpCycles, setErpCycles] = useState<ErpMonthCycle[]>(() =>
+    createInitialErpCycles()
+  );
   const erpCyclesRef = useRef<ErpMonthCycle[]>(erpCycles);
   erpCyclesRef.current = erpCycles;
 
@@ -893,11 +908,17 @@ export default function App() {
     }
   };
 
-  // Shopping Bag state
+  // Shopping Bag & Checkout state
   const [bag, setBag] = useState<BagItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [orderReceipt, setOrderReceipt] = useState<OrderReceipt | null>(null);
   const [copiedMessage, setCopiedMessage] = useState<boolean>(false);
+  const [checkoutName, setCheckoutName] = useState<string>('');
+  const [checkoutPhone, setCheckoutPhone] = useState<string>('');
+  const [checkoutAddress, setCheckoutAddress] = useState<string>('');
+  const [checkoutNotes, setCheckoutNotes] = useState<string>('');
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState<boolean>(false);
 
   const heroCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -1037,6 +1058,7 @@ export default function App() {
     let unsubMyPartner: (() => void) | undefined;
     let unsubClientCare: (() => void) | undefined;
     let unsubMyClientCare: (() => void) | undefined;
+    let unsubCustomerOrders: (() => void) | undefined;
 
     if (isBootstrapFirebaseAdmin) {
       setIsAdminUser(true);
@@ -1078,9 +1100,15 @@ export default function App() {
           ensureSuperAdminRecords(firebaseUser).catch(() => {});
           loadErpCyclesFromFirestore()
             .then((remoteCycles) => {
-              if (active && remoteCycles && remoteCycles.length > 0) {
-                setErpCycles(remoteCycles);
-              }
+              if (!active || !remoteCycles || remoteCycles.length === 0) return;
+              remoteCycles.forEach((rc) => saveSingleMonthCycleToLocalStorage(rc));
+              setErpCycles((prev) => {
+                const byKey = new Map(prev.map((c) => [c.monthKey, c]));
+                remoteCycles.forEach((rc) => byKey.set(rc.monthKey, rc));
+                return Array.from(byKey.values()).sort(
+                  (a, b) => a.year - b.year || a.monthIndex - b.monthIndex
+                );
+              });
             })
             .catch(() => {});
           loadErpConnectorConfig()
@@ -1131,6 +1159,26 @@ export default function App() {
               if (!active) return;
               setClientCareMessages(msgs);
               if (newlyArrived.length > 0 && adminSoundEnabledRef.current) {
+                playAdminNotificationChime();
+              }
+            },
+            () => {}
+          );
+
+          unsubCustomerOrders = subscribeCustomerOrdersForAdmin(
+            (remoteOrders, newlyArrivedPending) => {
+              if (!active) return;
+              setCustomerOrders((prev) => {
+                const map = new Map<string, CustomerOrderRecord>();
+                remoteOrders.forEach((o) => map.set(o.id, o));
+                prev.forEach((o) => {
+                  if (!map.has(o.id) && o.id.startsWith('local-')) {
+                    map.set(o.id, o);
+                  }
+                });
+                return Array.from(map.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+              });
+              if (newlyArrivedPending.length > 0 && adminSoundEnabledRef.current) {
                 playAdminNotificationChime();
               }
             },
@@ -1190,6 +1238,7 @@ export default function App() {
       if (unsubMyPartner) unsubMyPartner();
       if (unsubClientCare) unsubClientCare();
       if (unsubMyClientCare) unsubMyClientCare();
+      if (unsubCustomerOrders) unsubCustomerOrders();
     };
   }, [authReady, firebaseUser, myCommunityProfile?.verificationStatus]);
 
@@ -1260,7 +1309,12 @@ export default function App() {
         storedUrl ||
         GOOGLE_SHEETS_URL;
 
-      syncFullWorkbookPublic(targetUrl, erpCyclesRef.current, ctrl.signal)
+      const currentMonthKey = activeErpMonthKeyRef.current || '2026-11';
+      const targetCycle =
+        erpCyclesRef.current.find((c) => c.monthKey === currentMonthKey) ??
+        resolveSingleMonthCycle(currentMonthKey);
+
+      syncFullWorkbookPublic(targetUrl, targetCycle, ctrl.signal, { isManualSync: false })
         .then((workbookResult) => {
           if (disposed) return;
           if (workbookResult) {
@@ -1273,12 +1327,20 @@ export default function App() {
                 ...workbookResult.livePricesByCode,
               }));
             }
-            if (
-              workbookResult.updatedMonthsCount > 0 ||
-              workbookResult.updatedModelsCount > 0 ||
-              workbookResult.overheadResult
-            ) {
-              setErpCycles(workbookResult.updatedCycles);
+            if (workbookResult.cycleMutated) {
+              saveSingleMonthCycleToLocalStorage(workbookResult.updatedCycle);
+              setErpCycles((prev) => {
+                const exists = prev.some(
+                  (c) => c.monthKey === workbookResult.updatedCycle.monthKey
+                );
+                return exists
+                  ? prev.map((c) =>
+                      c.monthKey === workbookResult.updatedCycle.monthKey
+                        ? workbookResult.updatedCycle
+                        : c
+                    )
+                  : [...prev, workbookResult.updatedCycle];
+              });
             }
             setLastSheetSyncAt(workbookResult.syncedAt);
             return;
@@ -1495,16 +1557,8 @@ export default function App() {
     }
   }, [designers]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        ERP_CYCLES_STORAGE_KEY,
-        JSON.stringify(erpCycles)
-      );
-    } catch {
-      // Ignore storage quota
-    }
-  }, [erpCycles]);
+  // Per-month isolation: individual cycles are persisted via saveSingleMonthCycleToLocalStorage(cycle)
+  // at mutation/sync time so no month ever copies or overwrites another month.
 
   useEffect(() => {
     try {
@@ -1557,7 +1611,21 @@ export default function App() {
       applyCatalogPieces(result.storefrontPieces);
     }
 
-    setErpCycles(result.updatedCycles);
+    if (result.cycleMutated) {
+      saveSingleMonthCycleToLocalStorage(result.updatedCycle);
+      setErpCycles((prev) => {
+        const exists = prev.some(
+          (c) => c.monthKey === result.updatedCycle.monthKey
+        );
+        return exists
+          ? prev.map((c) =>
+              c.monthKey === result.updatedCycle.monthKey
+                ? result.updatedCycle
+                : c
+            )
+          : [...prev, result.updatedCycle];
+      });
+    }
     setLastSheetSyncAt(result.syncedAt);
 
     const nextConfig: ErpConnectorConfig = {
@@ -1578,8 +1646,37 @@ export default function App() {
     }
   };
 
+  const handleSelectErpMonthKey = (monthKey: string) => {
+    setActiveErpMonthKey(monthKey);
+    const localMonthCycle = resolveSingleMonthCycle(monthKey);
+    setErpCycles((prev) => {
+      const exists = prev.some((c) => c.monthKey === monthKey);
+      return exists
+        ? prev.map((c) => (c.monthKey === monthKey ? localMonthCycle : c))
+        : [...prev, localMonthCycle];
+    });
+
+    if (firebaseUser?.emailVerified) {
+      loadSingleProductionCycleFromFirestore(monthKey)
+        .then((remoteCycle) => {
+          if (!remoteCycle) return;
+          saveSingleMonthCycleToLocalStorage(remoteCycle);
+          setErpCycles((prev) => {
+            const exists = prev.some((c) => c.monthKey === remoteCycle.monthKey);
+            return exists
+              ? prev.map((c) =>
+                  c.monthKey === remoteCycle.monthKey ? remoteCycle : c
+                )
+              : [...prev, remoteCycle];
+          });
+        })
+        .catch(() => {});
+    }
+  };
+
   const handleSyncNowFromSheets = async (
-    overrideUrl?: string
+    overrideUrl?: string,
+    targetMonthKey?: string
   ): Promise<{ ok: boolean; messageAr: string; messageEn: string }> => {
     const rawOverride = overrideUrl?.trim();
     if (rawOverride && !isValidGoogleSheetsInput(rawOverride)) {
@@ -1619,6 +1716,11 @@ export default function App() {
       };
     }
 
+    const effectiveMonthKey = targetMonthKey || activeErpMonthKeyRef.current || '2026-11';
+    const targetCycle =
+      erpCyclesRef.current.find((c) => c.monthKey === effectiveMonthKey) ??
+      resolveSingleMonthCycle(effectiveMonthKey);
+
     setIsSyncingSheet(true);
     try {
       let result: FullWorkbookSyncResult | null = null;
@@ -1629,7 +1731,8 @@ export default function App() {
           result = await syncFullWorkbookWithToken(
             accessToken,
             targetSheetId,
-            erpCyclesRef.current
+            targetCycle,
+            { isManualSync: true }
           );
         } catch {
           result = null;
@@ -1637,7 +1740,9 @@ export default function App() {
       }
 
       if (!result && isValidGoogleSheetsInput(targetInput)) {
-        result = await syncFullWorkbookPublic(targetInput, erpCyclesRef.current);
+        result = await syncFullWorkbookPublic(targetInput, targetCycle, undefined, {
+          isManualSync: true,
+        });
       }
 
       if (!result) {
@@ -1664,13 +1769,13 @@ export default function App() {
       const priceCount = Object.keys(result.livePricesByCode).length;
       const empCount =
         result.overheadResult?.employeeCount ??
-        result.updatedCycles.find((c) => c.isActiveCycle)?.employeeCount ??
-        5;
+        result.updatedCycle.employeeCount ??
+        0;
 
       return {
         ok: true,
-        messageAr: `تمت المزامنة الحية بنجاح: ${priceCount} سعر موديل من «واجهة المتجر» · ${result.updatedMonthsCount} شهر مبيعات · ${result.overheadResult ? `${result.overheadResult.overheadBreakdown.length} بنود مصاريف (${empCount} موظفين)` : `عدد الموظفين: ${empCount}`}.`,
-        messageEn: `Live sync complete: ${priceCount} SKU prices from Storefront · ${result.updatedMonthsCount} sales months · ${result.overheadResult ? `${result.overheadResult.overheadBreakdown.length} overhead items (${empCount} staff)` : `${empCount} staff`}.`,
+        messageAr: `تمت المزامنة الحية لشهر (${effectiveMonthKey}) فقط: ${priceCount} سعر موديل · ${result.updatedModelsCount} موديل مبيعات · ${result.overheadResult ? `${result.overheadResult.overheadBreakdown.length} بنود مصاريف (${empCount} موظفين)` : `عدد الموظفين: ${empCount}`}.`,
+        messageEn: `Live sync complete strictly for (${effectiveMonthKey}): ${priceCount} SKU prices · ${result.updatedModelsCount} sales SKUs · ${result.overheadResult ? `${result.overheadResult.overheadBreakdown.length} overhead items (${empCount} staff)` : `${empCount} staff`}.`,
       };
     } catch {
       return {
@@ -1686,10 +1791,11 @@ export default function App() {
   };
 
   const handleUpdateErpCycle = (updated: ErpMonthCycle) => {
+    saveSingleMonthCycleToLocalStorage(updated);
     setErpCycles((prev) => {
-      const exists = prev.some((c) => c.id === updated.id);
+      const exists = prev.some((c) => c.monthKey === updated.monthKey);
       if (exists) {
-        return prev.map((c) => (c.id === updated.id ? updated : c));
+        return prev.map((c) => (c.monthKey === updated.monthKey ? updated : c));
       }
       return [...prev, updated];
     });
@@ -1699,7 +1805,8 @@ export default function App() {
   };
 
   const handleResetErpCycles = () => {
-    setErpCycles(createInitialErpCycles());
+    setErpCycles(resetErpCyclesToOfficialNovember());
+    setActiveErpMonthKey('2026-11');
   };
 
   const handleSaveConnectorConfig = async (next: ErpConnectorConfig) => {
@@ -1882,11 +1989,155 @@ export default function App() {
     await markAllNotificationsReadInFirestore(unreadIds).catch(() => false);
   };
 
-  const handleUpdateShippingRate = async (updatedRate: GovernorateShippingRate) => {
+  const handleUpdateShippingRate = async (
+    updatedRate: GovernorateShippingRate
+  ): Promise<{ ok: boolean; syncedToFirestore: boolean }> => {
     setShippingRates((prev) =>
       prev.map((r) => (r.id === updatedRate.id ? updatedRate : r))
     );
+    let syncedToFirestore = false;
+    if (firebaseUser?.emailVerified) {
+      syncedToFirestore = await saveShippingRateToFirestore(updatedRate).catch(() => false);
+    }
+    return { ok: true, syncedToFirestore };
   };
+
+  const handleSeedShippingRatesToFirestore = async (): Promise<{
+    ok: boolean;
+    syncedToFirestore: boolean;
+  }> => {
+    let syncedToFirestore = false;
+    if (firebaseUser?.emailVerified) {
+      syncedToFirestore = await seedShippingRatesBatchToFirestore(shippingRates).catch(
+        () => false
+      );
+    }
+    return { ok: true, syncedToFirestore };
+  };
+
+  const handleAdminUpdateCustomerOrderStatus = async (
+    orderId: string,
+    status: CustomerOrderStatus
+  ) => {
+    setCustomerOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId ? { ...o, status, updatedAtMs: Date.now() } : o
+      )
+    );
+    if (firebaseUser?.emailVerified && !orderId.startsWith('local-')) {
+      await updateCustomerOrderInFirestore(orderId, { status }).catch(() => false);
+    }
+  };
+
+  const handleAdminDeductOrderInventory = async (
+    order: CustomerOrderRecord,
+    targetMonthKey: string
+  ): Promise<{ ok: boolean; matchedSkus: number; syncedToFirestore: boolean }> => {
+    if (order.inventoryDeducted) {
+      return { ok: true, matchedSkus: 0, syncedToFirestore: false };
+    }
+
+    const baseCycle =
+      erpCycles.find((c) => c.monthKey === targetMonthKey) ??
+      resolveSingleMonthCycle(targetMonthKey);
+
+    let matchedSkus = 0;
+    const lineSoldDelta = new Map<ErpLineId, { qty: number; salesUsd: number }>();
+
+    const nextModelsInventory = baseCycle.modelsInventory.map((model) => {
+      const normModelSku = normalizeSkuCode(model.sku);
+      const matchingItems = order.items.filter(
+        (item) =>
+          normalizeSkuCode(item.code) === normModelSku ||
+          item.pieceId === model.sku ||
+          item.pieceId === normModelSku
+      );
+      if (matchingItems.length === 0) return model;
+
+      matchedSkus += 1;
+      const addedQty = matchingItems.reduce((sum, it) => sum + Math.max(1, it.qty), 0);
+      const addedSalesUsd = matchingItems.reduce(
+        (sum, it) => sum + (it.lineTotal || it.unitPrice * it.qty),
+        0
+      );
+      const prevDelta = lineSoldDelta.get(model.lineId) ?? { qty: 0, salesUsd: 0 };
+      lineSoldDelta.set(model.lineId, {
+        qty: prevDelta.qty + addedQty,
+        salesUsd: prevDelta.salesUsd + addedSalesUsd,
+      });
+
+      const nextSoldUnits = (model.soldUnits || 0) + addedQty;
+      const unitUsd = model.unitPriceUsd ?? (model.retailPriceSyp > 0 ? model.retailPriceSyp / Math.max(1, baseCycle.exchangeRateSyp) : 0);
+      const costUsd = model.unitCostUsd ?? (model.unitCostSyp > 0 ? model.unitCostSyp / Math.max(1, baseCycle.exchangeRateSyp) : 0);
+      const nextSoldAmountUsd = Math.round(((model.soldAmountUsd ?? 0) + addedSalesUsd) * 100) / 100;
+      const nextProfitUsd =
+        unitUsd > 0 && costUsd > 0
+          ? Math.round((nextSoldAmountUsd - nextSoldUnits * costUsd) * 100) / 100
+          : model.netProfitUsd;
+
+      return {
+        ...model,
+        soldUnits: nextSoldUnits,
+        soldAmountUsd: nextSoldAmountUsd,
+        netProfitUsd: nextProfitUsd,
+      };
+    });
+
+    const totalOrderQty = order.items.reduce((s, it) => s + Math.max(1, it.qty), 0);
+    const nextLinesSummary = baseCycle.linesSummary.map((line) => {
+      const delta = lineSoldDelta.get(line.lineId);
+      if (!delta) return line;
+      return {
+        ...line,
+        soldUnits: (line.soldUnits || 0) + delta.qty,
+        realizedSalesUsd: Math.round(((line.realizedSalesUsd || 0) + delta.salesUsd) * 100) / 100,
+      };
+    });
+
+    const nextCycle: ErpMonthCycle = {
+      ...baseCycle,
+      modelsInventory: nextModelsInventory,
+      linesSummary: nextLinesSummary,
+      monthlySyncedSoldUnits: (baseCycle.monthlySyncedSoldUnits || 0) + totalOrderQty,
+      monthlySummaryOrders: (baseCycle.monthlySummaryOrders || 0) + 1,
+      monthlySummarySalesUsd:
+        Math.round(((baseCycle.monthlySummarySalesUsd || 0) + (order.subtotalUsd || order.totalUsd)) * 100) / 100,
+    };
+
+    handleUpdateErpCycle(nextCycle);
+
+    const nextStatus: CustomerOrderStatus =
+      order.status === 'pending' ? 'processing' : order.status;
+
+    setCustomerOrders((prev) =>
+      prev.map((o) =>
+        o.id === order.id
+          ? {
+              ...o,
+              inventoryDeducted: true,
+              deductedMonthKey: targetMonthKey,
+              status: nextStatus,
+              updatedAtMs: Date.now(),
+            }
+          : o
+      )
+    );
+
+    let syncedToFirestore = false;
+    if (firebaseUser?.emailVerified && !order.id.startsWith('local-')) {
+      syncedToFirestore = await updateCustomerOrderInFirestore(order.id, {
+        inventoryDeducted: true,
+        deductedMonthKey: targetMonthKey,
+        status: nextStatus,
+      }).catch(() => false);
+    }
+
+    return { ok: true, matchedSkus, syncedToFirestore };
+  };
+
+  useEffect(() => {
+    saveLocalJson(LF_CUSTOMER_ORDERS_KEY, customerOrders.slice(0, 80));
+  }, [customerOrders]);
 
   // Persist Competitive Challenges, Votes, Ratings, Meet Sessions, Fabric Offers & Capped Chat locally
   useEffect(() => {
@@ -3364,8 +3615,12 @@ export default function App() {
     });
   };
 
-  const addItemsToBag = (itemsToAdd: { pieceId: string; colorId: ColorId; size: SizeLabel }[]) => {
+  const addItemsToBag = (
+    itemsToAdd: { pieceId: string; colorId: ColorId; size: SizeLabel }[],
+    openDrawer = false
+  ) => {
     setOrderReceipt(null);
+    setCheckoutError(null);
     setBag((prev) => {
       const next = [...prev];
       for (const entry of itemsToAdd) {
@@ -3391,7 +3646,15 @@ export default function App() {
       }
       return next;
     });
-    setDrawerOpen(true);
+    if (openDrawer) {
+      setDrawerOpen(true);
+    } else {
+      setShareToastMsg(
+        isAr
+          ? 'تمت إضافة القطعة إلى سلة المشتريات 🛍️'
+          : 'Added to Shopping Cart 🛍️'
+      );
+    }
   };
 
   const handleShopLook = (look: CuratedLook) => {
@@ -3401,7 +3664,8 @@ export default function App() {
         pieceId: it.pieceId,
         colorId: it.colorId,
         size,
-      }))
+      })),
+      true
     );
   };
 
@@ -3413,7 +3677,7 @@ export default function App() {
     };
     setQuickViewPieceId(null);
     setSizeGuideOpen(false);
-    addItemsToBag([{ pieceId, colorId: cfg.colorId, size: cfg.size }]);
+    addItemsToBag([{ pieceId, colorId: cfg.colorId, size: cfg.size }], true);
   };
 
   const handleAddCompleteCapsule = () => {
@@ -3425,7 +3689,8 @@ export default function App() {
           colorId: cfg.colorId,
           size: cfg.size,
         };
-      })
+      }),
+      true
     );
   };
 
@@ -3600,13 +3865,15 @@ export default function App() {
   }, [allPiecesForLookup]);
 
   const selectedShippingRate = useMemo(() => {
+    if (!selectedGovernorateId) return null;
     return (
       shippingRates.find((r) => r.id === selectedGovernorateId) ??
-      DEFAULT_SHIPPING_RATES[0]
+      DEFAULT_SHIPPING_RATES.find((r) => r.id === selectedGovernorateId) ??
+      null
     );
   }, [selectedGovernorateId, shippingRates]);
 
-  // Bag totals & automatic bundle + dynamic governorate shipping math
+  // Bag totals & automatic bundle + mandatory governorate shipping math
   const bagSummary = useMemo(() => {
     const totalQty = bag.reduce((sum, item) => sum + item.qty, 0);
     const subtotal = bag.reduce((sum, item) => {
@@ -3618,12 +3885,12 @@ export default function App() {
     const discountAmount = Math.round(subtotal * discountRate * 100) / 100;
     const discountedSubtotal =
       Math.round((subtotal - discountAmount) * 100) / 100;
-    const qualifiesFreeShipping = discountedSubtotal >= FREE_SHIPPING_THRESHOLD;
-    const governorateShippingFee =
-      selectedShippingRate?.feeUsd ?? STANDARD_SHIPPING_FEE;
+    const hasSelectedGovernorate = Boolean(selectedShippingRate);
+    const governorateShippingFee = selectedShippingRate?.feeUsd ?? 0;
     const shippingCost =
-      totalQty === 0 ? 0 : qualifiesFreeShipping ? 0 : governorateShippingFee;
+      totalQty === 0 || !hasSelectedGovernorate ? 0 : governorateShippingFee;
     const finalTotal = Math.round((discountedSubtotal + shippingCost) * 100) / 100;
+    const qualifiesFreeShipping = discountedSubtotal >= FREE_SHIPPING_THRESHOLD;
     const amountToFreeShipping = Math.max(
       0,
       Math.round((FREE_SHIPPING_THRESHOLD - discountedSubtotal) * 100) / 100
@@ -3635,13 +3902,14 @@ export default function App() {
       discountRate,
       discountAmount,
       discountedSubtotal,
+      hasSelectedGovernorate,
       qualifiesFreeShipping,
       shippingCost,
       governorateShippingFee,
       finalTotal,
       amountToFreeShipping,
     };
-  }, [allPiecesForLookup, bag, selectedShippingRate?.feeUsd]);
+  }, [allPiecesForLookup, bag, selectedShippingRate]);
 
   const whatsappOrderMessage = useMemo(() => {
     if (bag.length === 0) return '';
@@ -3679,23 +3947,42 @@ export default function App() {
         ? `خصم المجموعة (${discountPct}%): -${formatMoney(bagSummary.discountAmount)}`
         : 'خصم المجموعة: لا يوجد';
 
-    const govNameEn = selectedShippingRate?.governorateNameEn ?? 'Latakia';
-    const govNameAr = selectedShippingRate?.governorateNameAr ?? 'اللاذقية';
+    const govNameEn = selectedShippingRate?.governorateNameEn ?? 'Pending selection';
+    const govNameAr = selectedShippingRate?.governorateNameAr ?? 'يرجى تحديد المحافظة';
 
-    const shippingLineEn =
-      bagSummary.shippingCost === 0
-        ? `Delivery to ${govNameEn}: Complimentary (Free over $150)`
-        : `Delivery to ${govNameEn}: ${formatMoney(bagSummary.shippingCost)}`;
+    const shippingLineEn = selectedShippingRate
+      ? `Delivery to ${govNameEn}: ${formatMoney(bagSummary.shippingCost)}`
+      : 'Delivery: Pending governorate selection';
 
-    const shippingLineAr =
-      bagSummary.shippingCost === 0
-        ? `التوصيل إلى ${govNameAr}: مجاني (للطلبات فوق $150)`
-        : `التوصيل إلى ${govNameAr}: ${formatMoney(bagSummary.shippingCost)}`;
+    const shippingLineAr = selectedShippingRate
+      ? `التوصيل إلى ${govNameAr}: ${formatMoney(bagSummary.shippingCost)}`
+      : 'التوصيل: بانتظار اختيار المحافظة';
+
+    const customerBlockEn =
+      checkoutName.trim() || checkoutPhone.trim() || checkoutAddress.trim()
+        ? [
+            checkoutName.trim() ? `Customer: ${checkoutName.trim()}` : '',
+            checkoutPhone.trim() ? `Phone/WhatsApp: ${checkoutPhone.trim()}` : '',
+            checkoutAddress.trim() ? `Address: ${checkoutAddress.trim()}` : '',
+            '',
+          ].filter(Boolean)
+        : [];
+
+    const customerBlockAr =
+      checkoutName.trim() || checkoutPhone.trim() || checkoutAddress.trim()
+        ? [
+            checkoutName.trim() ? `الاسم: ${checkoutName.trim()}` : '',
+            checkoutPhone.trim() ? `الهاتف / واتساب: ${checkoutPhone.trim()}` : '',
+            checkoutAddress.trim() ? `العنوان: ${checkoutAddress.trim()}` : '',
+            '',
+          ].filter(Boolean)
+        : [];
 
     return [
       'LAVENDER FIELDS — Capsule Order',
       'Hello, I would like to complete my order:',
       '',
+      ...customerBlockEn,
       itemLinesEn,
       '',
       `Subtotal (${bagSummary.totalQty} ${bagSummary.totalQty === 1 ? 'piece' : 'pieces'}): ${formatMoney(bagSummary.subtotal)}`,
@@ -3705,9 +3992,10 @@ export default function App() {
       '',
       '---',
       '',
-      'لافندر فيلدز — طلب مجموعة الكبسولة',
-      'مرحباً، أود إتمام طلبي التالي:',
+      'لافندر فيلدز — طلب سلة المشتريات',
+      'مرحباً، أود تأكيد طلبي التالي:',
       '',
+      ...customerBlockAr,
       itemLinesAr,
       '',
       `المجموع الفرعي (${bagSummary.totalQty} ${bagSummary.totalQty === 1 ? 'قطعة' : 'قطع'}): ${formatMoney(bagSummary.subtotal)}`,
@@ -3715,12 +4003,151 @@ export default function App() {
       shippingLineAr,
       `الإجمالي النهائي: ${formatMoney(bagSummary.finalTotal)}`,
     ].join('\n');
-  }, [allPiecesForLookup, bag, bagSummary, selectedShippingRate]);
+  }, [allPiecesForLookup, bag, bagSummary, checkoutAddress, checkoutName, checkoutPhone, selectedShippingRate]);
 
   const whatsappHref = useMemo(() => {
     if (!storePhoneInfo.hasPhone) return '';
     return `https://wa.me/${storePhoneInfo.e164}?text=${encodeURIComponent(whatsappOrderMessage)}`;
   }, [storePhoneInfo, whatsappOrderMessage]);
+
+  const handleConfirmCartOrder = async (e: FormEvent) => {
+    e.preventDefault();
+    if (bag.length === 0 || isSubmittingOrder) return;
+
+    if (!selectedShippingRate) {
+      setCheckoutError(
+        isAr
+          ? 'يرجى اختيار المحافظة أولاً لحساب أجرة التوصيل والإجمالي النهائي.'
+          : 'Please select a governorate to calculate delivery fees and final total.'
+      );
+      return;
+    }
+
+    const cleanName = checkoutName.trim();
+    const cleanPhone = checkoutPhone.trim();
+    const cleanAddress = checkoutAddress.trim();
+
+    if (cleanName.length < 2) {
+      setCheckoutError(
+        isAr ? 'يرجى إدخال الاسم الكامل (حرفان على الأقل).' : 'Please enter your full name.'
+      );
+      return;
+    }
+    if (!isValidSyrianOrIntlPhone(cleanPhone) && cleanPhone.replace(/\D/g, '').length < 6) {
+      setCheckoutError(
+        isAr
+          ? 'يرجى إدخال رقم هاتف أو واتساب صحيح للتواصل وتأكيد التوصيل.'
+          : 'Please enter a valid phone or WhatsApp number.'
+      );
+      return;
+    }
+    if (cleanAddress.length < 4) {
+      setCheckoutError(
+        isAr
+          ? 'يرجى إدخال العنوان التفصيلي لتسليم الطلب بدقة.'
+          : 'Please enter your detailed delivery address.'
+      );
+      return;
+    }
+
+    setCheckoutError(null);
+    setCopiedMessage(false);
+    setIsSubmittingOrder(true);
+
+    const orderNumber = `LF-${Date.now().toString(36).toUpperCase().slice(-4)}${Math.floor(
+      10 + Math.random() * 89
+    )}`;
+    const snapshotItems = bag
+      .map((item) => {
+        const piece = allPiecesForLookup.find((p) => p.id === item.pieceId);
+        if (!piece) return null;
+        return {
+          pieceId: piece.id,
+          code: piece.code,
+          name: piece.name,
+          arabicName: piece.arabicName,
+          colorId: item.colorId,
+          size: item.size,
+          qty: item.qty,
+          unitPrice: piece.price,
+          lineTotal: Math.round(piece.price * item.qty * 100) / 100,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const messageSnapshot = whatsappOrderMessage;
+    const itemCountSnapshot = bagSummary.totalQty;
+    const totalPaidSnapshot = bagSummary.finalTotal;
+    const savedAmountSnapshot = bagSummary.discountAmount;
+    const shippingSnapshot = bagSummary.shippingCost;
+    const govDisplay = isAr
+      ? selectedShippingRate.governorateNameAr
+      : selectedShippingRate.governorateNameEn;
+    const waHrefSnapshot = storePhoneInfo.hasPhone
+      ? `https://wa.me/${storePhoneInfo.e164}?text=${encodeURIComponent(messageSnapshot)}`
+      : '';
+
+    let savedToFirebase = false;
+    try {
+      const created = await createCustomerOrderInFirestore({
+        orderNumber,
+        customerName: cleanName,
+        customerPhone: cleanPhone,
+        customerAddress: cleanAddress,
+        governorateId: selectedShippingRate.id,
+        governorateNameAr: selectedShippingRate.governorateNameAr,
+        governorateNameEn: selectedShippingRate.governorateNameEn,
+        items: snapshotItems,
+        itemCount: itemCountSnapshot,
+        subtotalUsd: bagSummary.subtotal,
+        discountUsd: savedAmountSnapshot,
+        shippingFeeUsd: shippingSnapshot,
+        totalUsd: totalPaidSnapshot,
+        notes: checkoutNotes.trim() || undefined,
+      });
+      savedToFirebase = true;
+      setCustomerOrders((prev) => [created, ...prev.filter((o) => o.id !== created.id)]);
+    } catch {
+      const localFallbackOrder: CustomerOrderRecord = {
+        id: `local-${Date.now().toString(36)}`,
+        orderNumber,
+        customerName: cleanName,
+        customerPhone: cleanPhone,
+        customerAddress: cleanAddress,
+        governorateId: selectedShippingRate.id,
+        governorateNameAr: selectedShippingRate.governorateNameAr,
+        governorateNameEn: selectedShippingRate.governorateNameEn,
+        items: snapshotItems,
+        itemCount: itemCountSnapshot,
+        subtotalUsd: bagSummary.subtotal,
+        discountUsd: savedAmountSnapshot,
+        shippingFeeUsd: shippingSnapshot,
+        totalUsd: totalPaidSnapshot,
+        status: 'pending',
+        inventoryDeducted: false,
+        notes: checkoutNotes.trim() || undefined,
+        createdAtMs: Date.now(),
+      };
+      setCustomerOrders((prev) => [localFallbackOrder, ...prev]);
+    } finally {
+      setIsSubmittingOrder(false);
+    }
+
+    setOrderReceipt({
+      orderNumber,
+      itemCount: itemCountSnapshot,
+      totalPaid: totalPaidSnapshot,
+      savedAmount: savedAmountSnapshot,
+      whatsappHref: waHrefSnapshot,
+      messageText: messageSnapshot,
+      savedToFirebase,
+      customerName: cleanName,
+      governorateName: govDisplay,
+      shippingFee: shippingSnapshot,
+      isConfirmedStoreOrder: true,
+    });
+    setBag([]);
+  };
 
   const handleWhatsAppOrder = () => {
     if (bag.length === 0) return;
@@ -3752,7 +4179,7 @@ export default function App() {
       savedToFirebase: false,
     });
 
-    if (firebaseUser?.uid && firebaseUser.emailVerified && snapshotItems.length > 0) {
+    if (firebaseUser?.uid && firebaseUser.emailVerified && snapshotItems.length > 0 && selectedGovernorateId) {
       saveOrderToFirestore({
         orderNumber,
         governorateId: selectedGovernorateId,
@@ -3926,12 +4353,12 @@ export default function App() {
               onClick={() => setDrawerOpen(true)}
             >
               {isAr
-                ? `في الحقيبة: ${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)}${
+                ? `سلة المشتريات: ${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)}${
                     bagSummary.discountRate > 0
                       ? ` (خصم ${Math.round(bagSummary.discountRate * 100)}%)`
                       : ''
                   }`
-                : `${bagSummary.totalQty} in bag${
+                : `Shopping Cart: ${bagSummary.totalQty}${
                     bagSummary.discountRate > 0
                       ? ` (${Math.round(bagSummary.discountRate * 100)}% off)`
                       : ''
@@ -4220,6 +4647,11 @@ export default function App() {
                                     void handleMarkNotificationRead(notif.id);
                                   }
                                   setBellMenuOpen(false);
+                                  if (notif.type === 'new_order') {
+                                    setAdminModalTab('orders');
+                                    setSheetsModalOpen(true);
+                                    return;
+                                  }
                                   setCommunityPortalTab('workspace');
                                   if (notif.type === 'client_care') {
                                     setCommunityFocusClientCare((n) => n + 1);
@@ -4231,21 +4663,25 @@ export default function App() {
                               >
                                 <div className="header-bell-item-top">
                                   <span className="header-bell-item-tag">
-                                    {notif.type === 'new_partner'
+                                    {notif.type === 'new_order'
                                       ? isAr
-                                        ? 'طلب شريك'
-                                        : 'Partner'
-                                      : notif.type === 'client_care'
+                                        ? 'طلب شراء جديد'
+                                        : 'New Order'
+                                      : notif.type === 'new_partner'
                                         ? isAr
-                                          ? 'خدمة العملاء'
-                                          : 'Client Care'
-                                        : notif.type === 'new_message'
+                                          ? 'طلب شريك'
+                                          : 'Partner'
+                                        : notif.type === 'client_care'
                                           ? isAr
-                                            ? 'رسالة جديدة'
-                                            : 'Message'
-                                          : isAr
-                                            ? 'إشعار'
-                                            : 'Alert'}
+                                            ? 'خدمة العملاء'
+                                            : 'Client Care'
+                                          : notif.type === 'new_message'
+                                            ? isAr
+                                              ? 'رسالة جديدة'
+                                              : 'Message'
+                                            : isAr
+                                              ? 'إشعار'
+                                              : 'Alert'}
                                   </span>
                                   <span className="header-bell-item-time tabular-nums">
                                     {new Date(notif.createdAtMs || Date.now()).toLocaleTimeString(
@@ -4390,11 +4826,14 @@ export default function App() {
             <button
               type="button"
               className="bag-cta-btn"
-              onClick={() => setDrawerOpen(true)}
+              onClick={() => {
+                setCheckoutError(null);
+                setDrawerOpen(true);
+              }}
               aria-label={
                 isAr
-                  ? `فتح حقيبة التسوق، ${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)}`
-                  : `Open shopping bag, ${bagSummary.totalQty} items`
+                  ? `فتح سلة المشتريات، ${bagSummary.totalQty} ${pieceWord(bagSummary.totalQty)}`
+                  : `Open shopping cart, ${bagSummary.totalQty} items`
               }
             >
               <svg
@@ -4417,9 +4856,15 @@ export default function App() {
                   strokeLinecap="round"
                 />
               </svg>
-              <span className="bag-cta-text">{isAr ? 'الحقيبة' : 'Bag'}</span>
-              <span className="bag-cta-count tabular-nums">
-                ({bagSummary.totalQty})
+              <span className="bag-cta-text">
+                {isAr ? 'سلة المشتريات 🛍️' : 'Shopping Cart 🛍️'}
+              </span>
+              <span
+                className={`cart-count-badge tabular-nums${
+                  bagSummary.totalQty > 0 ? ' has-items' : ''
+                }`}
+              >
+                {bagSummary.totalQty}
               </span>
             </button>
 
@@ -7339,7 +7784,22 @@ export default function App() {
           <div className="admin-quick-actions">
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-primary rbac-quick-trigger"
+              onClick={() => {
+                setAdminModalTab('orders');
+                setSheetsModalOpen(true);
+              }}
+            >
+              <span>{isAr ? 'الطلبات الواردة' : 'Incoming Orders'}</span>
+              {customerOrders.filter((o) => o.status === 'pending').length > 0 && (
+                <span className="rbac-alert-badge tabular-nums">
+                  {customerOrders.filter((o) => o.status === 'pending').length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
               onClick={() => {
                 setAdminModalTab('settings');
                 setSheetsModalOpen(true);
@@ -7904,8 +8364,8 @@ export default function App() {
                       onClick={() => handleAddFromQuickView(quickViewPiece.id)}
                     >
                       {isAr
-                        ? `أضيفي إلى حقيبة التسوق — ${formatMoney(quickViewPiece.price)}`
-                        : `Add to Bag — ${formatMoney(quickViewPiece.price)}`}
+                        ? `أضف إلى السلة — ${formatMoney(quickViewPiece.price)}`
+                        : `Add to Cart — ${formatMoney(quickViewPiece.price)}`}
                     </button>
                     {(() => {
                       const qvSel = getPieceSelection(quickViewPiece);
@@ -8030,8 +8490,11 @@ export default function App() {
         currentPieces={allPiecesForLookup}
         designers={designers}
         erpCycles={erpCycles}
+        activeErpMonthKey={activeErpMonthKey}
         connectorConfig={connectorConfig}
         storeContactPhone={storeContactPhone}
+        customerOrders={customerOrders}
+        shippingRates={shippingRates}
         livePricesCount={Object.keys(livePricesByCode).length}
         lastSheetSyncAt={lastSheetSyncAt}
         isSyncingSheet={isSyncingSheet}
@@ -8042,10 +8505,15 @@ export default function App() {
         onSaveDesigner={handleSaveDesigner}
         onDeleteDesigner={handleDeleteDesigner}
         onResetDesigners={handleResetDesigners}
+        onSelectErpMonthKey={handleSelectErpMonthKey}
         onUpdateErpCycle={handleUpdateErpCycle}
         onResetErpCycles={handleResetErpCycles}
         onSaveConnectorConfig={handleSaveConnectorConfig}
         onSaveStoreContactPhone={handleSaveStoreContactPhone}
+        onUpdateCustomerOrderStatus={handleAdminUpdateCustomerOrderStatus}
+        onDeductOrderInventory={handleAdminDeductOrderInventory}
+        onSaveShippingRate={handleUpdateShippingRate}
+        onSeedShippingRatesToFirestore={handleSeedShippingRatesToFirestore}
         onSyncNow={handleSyncNowFromSheets}
         onOpenAddModel={() => openAddModelModal()}
       />
@@ -8085,7 +8553,9 @@ export default function App() {
         onClose={() => setCommunityPortalOpen(false)}
         onProfileSaved={handleCommunityProfileSaved}
         onAdminApproveOrReject={handleAdminApproveOrReject}
-        onUpdateShippingRate={handleUpdateShippingRate}
+        onUpdateShippingRate={async (rate) => {
+          await handleUpdateShippingRate(rate);
+        }}
         onOpenAdminErpHub={() => {
           setAdminModalTab('erp-bi');
           setSheetsModalOpen(true);
@@ -8119,13 +8589,13 @@ export default function App() {
         <div className="drawer-header">
           <h2 id="bag-drawer-title" className="drawer-title">
             {isAr
-              ? `حقيبة التسوق (${bagSummary.totalQty})`
-              : `Shopping Bag (${bagSummary.totalQty})`}
+              ? `سلة المشتريات 🛍️ (${bagSummary.totalQty})`
+              : `Shopping Cart 🛍️ (${bagSummary.totalQty})`}
           </h2>
           <button
             type="button"
             className="drawer-close-btn"
-            aria-label={isAr ? 'إغلاق حقيبة التسوق' : 'Close shopping bag'}
+            aria-label={isAr ? 'إغلاق سلة المشتريات' : 'Close shopping cart'}
             onClick={() => setDrawerOpen(false)}
           >
             <svg
@@ -8263,19 +8733,32 @@ export default function App() {
           {orderReceipt ? (
             <div className="drawer-confirmed">
               <p className="editorial-kicker" style={{ marginBottom: 0 }}>
-                {isAr
-                  ? `طلب واتساب جاهز · ${orderReceipt.orderNumber}`
-                  : `WhatsApp Order Ready · ${orderReceipt.orderNumber}`}
+                {orderReceipt.isConfirmedStoreOrder
+                  ? isAr
+                    ? `تم تأكيد الطلب · #${orderReceipt.orderNumber}`
+                    : `Order Confirmed · #${orderReceipt.orderNumber}`
+                  : isAr
+                    ? `ملخص الطلب · #${orderReceipt.orderNumber}`
+                    : `Order Summary · #${orderReceipt.orderNumber}`}
               </p>
               <h3 className="drawer-confirmed-title">
-                {isAr ? 'تم تجهيز الطلب عبر واتساب' : 'Order Sent to WhatsApp'}
+                {orderReceipt.isConfirmedStoreOrder
+                  ? isAr
+                    ? 'شكراً لك! تم استلام طلبك بنجاح'
+                    : 'Thank You! Order Confirmed'
+                  : isAr
+                    ? 'تم تجهيز الطلب'
+                    : 'Order Prepared'}
               </h3>
               <p className="section-sub" style={{ marginTop: 0, fontSize: 14 }}>
                 {isAr ? (
                   <>
-                    تم إعداد {orderReceipt.itemCount}{' '}
-                    {pieceWord(orderReceipt.itemCount)} باللغتين العربية
-                    والإنجليزية. الإجمالي النهائي:{' '}
+                    {orderReceipt.customerName ? `${orderReceipt.customerName} — ` : ''}
+                    {orderReceipt.itemCount} {pieceWord(orderReceipt.itemCount)}
+                    {orderReceipt.governorateName
+                      ? ` · التوصيل إلى ${orderReceipt.governorateName} (${formatMoney(orderReceipt.shippingFee ?? 0)})`
+                      : ''}
+                    . الإجمالي النهائي:{' '}
                     <strong className="tabular-nums">
                       {formatMoney(orderReceipt.totalPaid)}
                     </strong>
@@ -8286,9 +8769,12 @@ export default function App() {
                   </>
                 ) : (
                   <>
-                    {orderReceipt.itemCount}{' '}
-                    {pieceWord(orderReceipt.itemCount)} prepared in English
-                    &amp; Arabic. Final total:{' '}
+                    {orderReceipt.customerName ? `${orderReceipt.customerName} — ` : ''}
+                    {orderReceipt.itemCount} {pieceWord(orderReceipt.itemCount)}
+                    {orderReceipt.governorateName
+                      ? ` · Delivery to ${orderReceipt.governorateName} (${formatMoney(orderReceipt.shippingFee ?? 0)})`
+                      : ''}
+                    . Grand total:{' '}
                     <strong className="tabular-nums">
                       {formatMoney(orderReceipt.totalPaid)}
                     </strong>
@@ -8310,8 +8796,8 @@ export default function App() {
                   }}
                 >
                   {isAr
-                    ? 'تم حفظ سجل الطلب بنجاح في قاعدة بيانات Firebase.'
-                    : 'Order record saved to Firebase Firestore.'}
+                    ? '✓ تم تسجيل الطلب في نظام المتجر (Cloud Firestore) وسيتم تجهيزه فوراً.'
+                    : '✓ Order saved directly in Cloud Firestore for immediate processing.'}
                 </p>
               )}
               {orderReceipt.whatsappHref ? (
@@ -8490,7 +8976,11 @@ export default function App() {
         </div>
 
         {bag.length > 0 && (
-          <div className="drawer-footer tabular-nums">
+          <form
+            className="drawer-footer tabular-nums"
+            onSubmit={handleConfirmCartOrder}
+            noValidate
+          >
             <div className="drawer-summary-row">
               <span>
                 {isAr
@@ -8513,21 +9003,28 @@ export default function App() {
 
             <div className="bag-gov-selector-row">
               <label htmlFor="bag-gov-select">
-                {isAr ? 'المحافظة للتوصيل' : 'Syrian Governorate'}
+                {isAr ? 'اختر المحافظة لحساب التوصيل *' : 'Select Governorate for Delivery *'}
               </label>
               <select
                 id="bag-gov-select"
+                required
                 value={selectedGovernorateId}
-                onChange={(e) => setSelectedGovernorateId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedGovernorateId(e.target.value);
+                  setCheckoutError(null);
+                }}
               >
+                <option value="">
+                  {isAr ? '— اختر المحافظة لحساب التوصيل —' : '— Select Governorate —'}
+                </option>
                 {SYRIAN_GOVERNORATES.map((gov) => {
                   const rate = shippingRates.find((r) => r.id === gov.id);
                   const fee = rate?.feeUsd ?? gov.defaultShippingFeeUsd;
                   return (
                     <option key={gov.id} value={gov.id}>
                       {isAr
-                        ? `${gov.nameAr} ($${fee})`
-                        : `${gov.nameEn} ($${fee})`}
+                        ? `${gov.nameAr} (${formatMoney(fee)})`
+                        : `${gov.nameEn} (${formatMoney(fee)})`}
                     </option>
                   );
                 })}
@@ -8536,46 +9033,123 @@ export default function App() {
 
             <div className="drawer-summary-row">
               <span>
-                {isAr
-                  ? `التوصيل (${selectedShippingRate?.governorateNameAr ?? 'اللاذقية'})`
-                  : `Shipping (${selectedShippingRate?.governorateNameEn ?? 'Latakia'})`}
+                {selectedShippingRate
+                  ? isAr
+                    ? `أجرة التوصيل (${selectedShippingRate.governorateNameAr})`
+                    : `Delivery (${selectedShippingRate.governorateNameEn})`
+                  : isAr
+                    ? 'أجرة التوصيل'
+                    : 'Delivery Fee'}
               </span>
               <span>
-                {bagSummary.shippingCost === 0
-                  ? isAr
-                    ? 'مجاني'
-                    : 'Complimentary'
-                  : formatMoney(bagSummary.shippingCost)}
+                {selectedShippingRate
+                  ? formatMoney(bagSummary.shippingCost)
+                  : isAr
+                    ? 'اختر المحافظة'
+                    : 'Select governorate'}
               </span>
             </div>
 
             <div className="drawer-total-row">
-              <span>{isAr ? 'الإجمالي التقديري' : 'Estimated Total'}</span>
+              <span>{isAr ? 'الإجمالي النهائي' : 'Grand Total'}</span>
               <span className="drawer-total-val">
                 {formatMoney(bagSummary.finalTotal)}
               </span>
             </div>
 
-            {whatsappHref ? (
+            <div className="bag-checkout-form">
+              <div className="bag-checkout-field">
+                <label htmlFor="checkout-full-name">
+                  {isAr ? 'الاسم الكامل *' : 'Full Name *'}
+                </label>
+                <input
+                  id="checkout-full-name"
+                  type="text"
+                  required
+                  maxLength={160}
+                  value={checkoutName}
+                  onChange={(e) => {
+                    setCheckoutName(e.target.value);
+                    if (checkoutError) setCheckoutError(null);
+                  }}
+                  placeholder={isAr ? 'الاسم الثلاثي للزبون' : 'Customer full name'}
+                />
+              </div>
+
+              <div className="bag-checkout-field">
+                <label htmlFor="checkout-phone">
+                  {isAr ? 'رقم الهاتف / واتساب *' : 'Phone / WhatsApp *'}
+                </label>
+                <input
+                  id="checkout-phone"
+                  type="tel"
+                  dir="ltr"
+                  required
+                  maxLength={40}
+                  value={checkoutPhone}
+                  onChange={(e) => {
+                    setCheckoutPhone(e.target.value);
+                    if (checkoutError) setCheckoutError(null);
+                  }}
+                  placeholder="+963 9XX XXX XXX"
+                />
+              </div>
+
+              <div className="bag-checkout-field">
+                <label htmlFor="checkout-address">
+                  {isAr ? 'العنوان التفصيلي *' : 'Detailed Address *'}
+                </label>
+                <input
+                  id="checkout-address"
+                  type="text"
+                  required
+                  maxLength={300}
+                  value={checkoutAddress}
+                  onChange={(e) => {
+                    setCheckoutAddress(e.target.value);
+                    if (checkoutError) setCheckoutError(null);
+                  }}
+                  placeholder={
+                    isAr
+                      ? 'الحي، الشارع، البناء، أقرب علامة واضحة'
+                      : 'District, street, building, nearest landmark'
+                  }
+                />
+              </div>
+            </div>
+
+            {checkoutError && (
+              <div className="bag-checkout-error" role="alert">
+                {checkoutError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-primary btn-full"
+              disabled={isSubmittingOrder}
+            >
+              {isSubmittingOrder
+                ? isAr
+                  ? 'جارٍ إرسال الطلب...'
+                  : 'Confirming Order...'
+                : isAr
+                  ? 'تأكيد الطلب'
+                  : 'Confirm Order'}
+            </button>
+
+            {whatsappHref && (
               <a
                 href={whatsappHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="btn btn-primary btn-full"
+                className="btn btn-gold-outline btn-full"
                 onClick={handleWhatsAppOrder}
               >
-                {isAr ? 'إتمام الطلب عبر واتساب' : 'Complete Order via WhatsApp'}
+                {isAr ? 'إرسال الطلب عبر واتساب' : 'Send Order via WhatsApp'}
               </a>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary btn-full"
-                onClick={handleWhatsAppOrder}
-              >
-                {isAr ? 'تجهيز ملخص الطلب وإرساله' : 'Prepare Order Summary & Inquire'}
-              </button>
             )}
-          </div>
+          </form>
         )}
       </aside>
 

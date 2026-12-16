@@ -109,6 +109,7 @@ export type NotificationType =
   | 'new_message'
   | 'partner_verified'
   | 'client_care'
+  | 'new_order'
   | 'system';
 
 export interface AdminNotification {
