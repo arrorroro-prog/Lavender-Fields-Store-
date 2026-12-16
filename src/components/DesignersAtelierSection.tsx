@@ -7,12 +7,11 @@ import {
   ExclusiveSketchItem,
 } from '../data/designersAtelier';
 
-const WHATSAPP_NUMBER = '963982131554';
-
 interface DesignersAtelierSectionProps {
   lang: Language;
   designers: DesignerProfile[];
   activeDesignerId: string | null;
+  whatsappE164?: string;
   onViewDesignerDesigns: (designer: DesignerProfile) => void;
   onOrderSketchDesign: (skuCode: string) => void;
 }
@@ -20,20 +19,24 @@ interface DesignersAtelierSectionProps {
 function buildCustomTailoringWhatsAppUrl(
   lang: Language,
   item: ExclusiveSketchItem,
-  designerName: string
+  designerName: string,
+  whatsappE164: string
 ): string {
+  const cleanDigits = whatsappE164.replace(/\D/g, '');
+  if (!cleanDigits) return '';
   const text =
     lang === 'ar'
       ? `مرحباً لافندر فيلدز،\nأرغب في طلب تفصيل خاص بمقاسي من قسم "من الرسمة إلى الواقع":\n• اسم التصميم: ${item.titleAr}\n• كود الموديل (SKU): ${item.code}\n• المصممة: ${designerName}\n• نوع القماش: ${item.fabricAr}\nيرجى تزويدي بخطوات أخذ المقاسات وموعد التسليم.`
       : `Hello Lavender Fields,\nI would like to request custom-fit atelier tailoring from "From Sketch to Reality":\n• Design: ${item.titleEn}\n• SKU Code: ${item.code}\n• Designer: ${designerName}\n• Fabric: ${item.fabricEn}\nPlease share sizing measurement steps and lead time.`;
 
-  return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
+  return `https://wa.me/${cleanDigits}?text=${encodeURIComponent(text)}`;
 }
 
 export function DesignersAtelierSection({
   lang,
   designers,
   activeDesignerId,
+  whatsappE164 = '',
   onViewDesignerDesigns,
   onOrderSketchDesign,
 }: DesignersAtelierSectionProps) {
@@ -293,37 +296,44 @@ export function DesignersAtelierSection({
                         {isAr ? 'اطلب التصميم' : 'Order Design'}
                       </button>
 
-                      <a
-                        href={buildCustomTailoringWhatsAppUrl(
+                      {(() => {
+                        const waUrl = buildCustomTailoringWhatsAppUrl(
                           lang,
                           item,
-                          designerDisplayName
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn btn-gold-outline sketch-action-btn"
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                        <span>
-                          {isAr
-                            ? 'اطلب تفصيلاً خاصاً بمقاسكِ عبر واتساب'
-                            : 'Custom-Fit Tailoring via WhatsApp'}
-                        </span>
-                      </a>
+                          designerDisplayName,
+                          whatsappE164
+                        );
+                        if (!waUrl) return null;
+                        return (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-gold-outline sketch-action-btn"
+                          >
+                            <svg
+                              width="15"
+                              height="15"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                            <span>
+                              {isAr
+                                ? 'اطلب تفصيلاً خاصاً بمقاسكِ عبر واتساب'
+                                : 'Custom-Fit Tailoring via WhatsApp'}
+                            </span>
+                          </a>
+                        );
+                      })()}
                     </div>
                   </div>
                 </article>

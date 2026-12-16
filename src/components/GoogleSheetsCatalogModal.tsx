@@ -36,7 +36,7 @@ import {
   writeCatalogToGoogleSheet,
 } from '../firebase/googleWorkspace';
 
-export type AdminModalTab = 'erp-bi' | 'data-science' | 'designers' | 'sheets';
+export type AdminModalTab = 'erp-bi' | 'data-science' | 'designers' | 'sheets' | 'settings';
 
 interface GoogleSheetsCatalogModalProps {
   open: boolean;
@@ -46,9 +46,11 @@ interface GoogleSheetsCatalogModalProps {
   designers: DesignerProfile[];
   erpCycles: ErpMonthCycle[];
   connectorConfig: ErpConnectorConfig;
+  storeContactPhone?: string;
   livePricesCount?: number;
   lastSheetSyncAt?: string;
   isSyncingSheet?: boolean;
+  quickAdminActive?: boolean;
   onClose: () => void;
   onApplyCatalog: (pieces: CapsulePiece[]) => void;
   onResetCatalog: () => void;
@@ -58,6 +60,9 @@ interface GoogleSheetsCatalogModalProps {
   onUpdateErpCycle: (updated: ErpMonthCycle) => void;
   onResetErpCycles: () => void;
   onSaveConnectorConfig: (next: ErpConnectorConfig) => Promise<void>;
+  onSaveStoreContactPhone?: (
+    nextPhone: string
+  ) => Promise<{ ok: boolean; syncedToFirestore: boolean }>;
   onSyncNow?: (
     overrideUrl?: string
   ) => Promise<{ ok: boolean; messageAr: string; messageEn: string }>;
@@ -86,9 +91,11 @@ export function GoogleSheetsCatalogModal({
   designers,
   erpCycles,
   connectorConfig,
+  storeContactPhone = '',
   livePricesCount = 0,
   lastSheetSyncAt,
   isSyncingSheet = false,
+  quickAdminActive = false,
   onClose,
   onApplyCatalog,
   onResetCatalog,
@@ -98,6 +105,7 @@ export function GoogleSheetsCatalogModal({
   onUpdateErpCycle,
   onResetErpCycles,
   onSaveConnectorConfig,
+  onSaveStoreContactPhone,
   onSyncNow,
   onOpenAddModel,
 }: GoogleSheetsCatalogModalProps) {
@@ -155,12 +163,21 @@ export function GoogleSheetsCatalogModal({
   const [designerImage, setDesignerImage] = useState<string>('');
   const [designerCodesInput, setDesignerCodesInput] = useState<string>('');
 
+  // Store Settings / Contact Number draft state
+  const [contactPhoneDraft, setContactPhoneDraft] = useState<string>(storeContactPhone);
+  const [savingPhone, setSavingPhone] = useState<boolean>(false);
+
+  useEffect(() => {
+    setContactPhoneDraft(storeContactPhone);
+  }, [storeContactPhone]);
+
   useEffect(() => {
     if (open) {
       setActiveTab(initialTab);
+      setContactPhoneDraft(storeContactPhone);
       setNotice(null);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, storeContactPhone]);
 
   useEffect(() => {
     const unsubFb = subscribeFirebaseAuth(({ user: fbUser }) => {
@@ -799,9 +816,13 @@ export function GoogleSheetsCatalogModal({
                     ? isAr
                       ? 'اقرئي المنتجات والأسعار والأوصاف والصور من Google Sheets واحفظيها في Firebase Firestore.'
                       : 'Read products, prices, bilingual descriptions, and images from Google Sheets and persist them to Firebase Firestore.'
-                    : isAr
-                      ? 'أضيفي مصممين جدد لدار لافندر، حدّثي نبذاتهم الفنية، واربطي أكواد التصاميم (SKU) بكل مصمم مباشرة.'
-                      : 'Add or edit Lavender Atelier designers, update their philosophy bios, and link boutique SKU codes directly.'}
+                    : activeTab === 'settings'
+                      ? isAr
+                        ? 'إدارة رقم تواصل المتجر الرسمي وواتساب. عند ترك الحقل فارغاً يظهر نموذج استفسار تفاعلي للزبائن بدلاً من أي رقم شخصي.'
+                        : 'Manage your official store phone & WhatsApp number. Leave empty to keep numbers private and show an interactive inquiry form instead.'
+                      : isAr
+                        ? 'أضيفي مصممين جدد لدار لافندر، حدّثي نبذاتهم الفنية، واربطي أكواد التصاميم (SKU) بكل مصمم مباشرة.'
+                        : 'Add or edit Lavender Atelier designers, update their philosophy bios, and link boutique SKU codes directly.'}
             </p>
           </div>
           <div className="admin-header-cta-group">
@@ -916,6 +937,18 @@ export function GoogleSheetsCatalogModal({
           >
             {isAr ? 'ربط Sheets و Firebase' : 'Sheets & Firebase'}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'settings'}
+            className={`admin-tab-btn${activeTab === 'settings' ? ' is-active' : ''}`}
+            onClick={() => {
+              setActiveTab('settings');
+              setNotice(null);
+            }}
+          >
+            {isAr ? 'إعدادات المتجر' : 'Store Settings'}
+          </button>
         </div>
 
         <div className="sheets-modal-body">
@@ -932,7 +965,7 @@ export function GoogleSheetsCatalogModal({
             <WorkshopErpBiPanel
               lang={lang}
               cycles={erpCycles}
-              isAdminUser={isAdminUser}
+              isAdminUser={isAdminUser || quickAdminActive}
               isBusy={isBusy}
               liveSheetUrl={connectorConfig.liveSheetUrl || publicCsvUrl}
               isSyncingSheet={isSyncingSheet}
@@ -1216,6 +1249,142 @@ export function GoogleSheetsCatalogModal({
                 </form>
               </section>
             </>
+          ) : activeTab === 'settings' ? (
+            <section className="sheets-section-card store-settings-card">
+              <div className="admin-designers-head">
+                <h3 className="sheets-section-title">
+                  {isAr
+                    ? 'إعدادات المتجر — رقم التواصل والواتساب'
+                    : 'Store Settings / Contact Number'}
+                </h3>
+                <span
+                  className={`store-settings-status-badge${
+                    storeContactPhone.trim() ? ' is-published' : ' is-private'
+                  }`}
+                >
+                  {storeContactPhone.trim()
+                    ? isAr
+                      ? 'منشور للزبائن'
+                      : 'Published on Storefront'
+                    : isAr
+                      ? 'خاص — نموذج استفسار فقط'
+                      : 'Private — Inquiry Form Active'}
+                </span>
+              </div>
+
+              <p className="sheets-section-desc">
+                {isAr
+                  ? 'أدخلي رقم الهاتف / واتساب الرسمي للعمل ليظهر في قسم "تواصل معنا" وأزرار الطلب. عند مسح الرقم وتركه فارغاً، يتم إخفاء أي رقم هاتف من الواجهة العامة وعرض نموذج "طلب تواصل / إرسال استفسار" بدلاً منه.'
+                  : 'Enter your official business phone / WhatsApp number to publish it in Contact Us, the footer, and WhatsApp order buttons. Clearing and saving an empty value hides the direct phone number everywhere and switches Contact Us to an interactive Inquiry Form.'}
+              </p>
+
+              <form
+                className="store-settings-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!onSaveStoreContactPhone) return;
+                  setSavingPhone(true);
+                  setNotice(null);
+                  try {
+                    const cleaned = contactPhoneDraft.trim().slice(0, 40);
+                    const res = await onSaveStoreContactPhone(cleaned);
+                    setContactPhoneDraft(cleaned);
+                    setNotice({
+                      text: cleaned
+                        ? res.syncedToFirestore
+                          ? isAr
+                            ? `تم حفظ رقم التواصل الرسمي (${cleaned}) ومزامنته مع قاعدة البيانات.`
+                            : `Saved official contact number (${cleaned}) and synced to Firestore.`
+                          : isAr
+                            ? `تم حفظ رقم التواصل (${cleaned}) محلياً بنجاح.`
+                            : `Saved official contact number (${cleaned}) locally.`
+                        : res.syncedToFirestore
+                          ? isAr
+                            ? 'تم مسح رقم التواصل وإخفاؤه من الواجهة العامة ومزامنة الإعدادات مع Firestore.'
+                            : 'Contact number cleared. Direct phone hidden and Inquiry Form activated across Firestore.'
+                          : isAr
+                            ? 'تم مسح رقم التواصل وإخفاؤه من الواجهة العامة وتفعيل نموذج الاستفسار.'
+                            : 'Contact number cleared. Direct phone hidden and Inquiry Form activated.',
+                    });
+                  } catch {
+                    setNotice({
+                      text: isAr
+                        ? 'تعذر حفظ رقم التواصل حالياً. يرجى المحاولة مجدداً.'
+                        : 'Unable to save contact phone right now. Please try again.',
+                      isError: true,
+                    });
+                  } finally {
+                    setSavingPhone(false);
+                  }
+                }}
+              >
+                <div className="sheets-field-group">
+                  <label
+                    htmlFor="admin-store-contact-phone"
+                    className="sheets-field-label"
+                  >
+                    {isAr
+                      ? 'رقم الهاتف / واتساب التجاري الرسمي'
+                      : 'Official Business Phone / WhatsApp Number'}
+                  </label>
+                  <div className="sheets-input-row">
+                    <input
+                      id="admin-store-contact-phone"
+                      type="tel"
+                      className="sheets-input"
+                      dir="ltr"
+                      maxLength={40}
+                      value={contactPhoneDraft}
+                      onChange={(e) => setContactPhoneDraft(e.target.value)}
+                      placeholder="+963 9XX XXX XXX"
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={savingPhone}
+                    >
+                      {savingPhone
+                        ? isAr
+                          ? 'جارٍ الحفظ...'
+                          : 'Saving...'
+                        : isAr
+                          ? 'حفظ'
+                          : 'Save'}
+                    </button>
+                  </div>
+                </div>
+
+                {storeContactPhone.trim() && (
+                  <div className="store-settings-clear-row">
+                    <button
+                      type="button"
+                      className="filter-reset-btn"
+                      disabled={savingPhone}
+                      onClick={async () => {
+                        if (!onSaveStoreContactPhone) return;
+                        setSavingPhone(true);
+                        setNotice(null);
+                        try {
+                          setContactPhoneDraft('');
+                          await onSaveStoreContactPhone('');
+                          setNotice({
+                            text: isAr
+                              ? 'تم إخفاء الرقم وتفعيل نموذج الاستفسار العام بدلاً من الرقم المباشر.'
+                              : 'Contact number cleared. Storefront now displays the Inquiry Form privately.',
+                          });
+                        } finally {
+                          setSavingPhone(false);
+                        }
+                      }}
+                    >
+                      {isAr
+                        ? 'مسح الرقم وإخفاؤه (تفعيل نموذج الاستفسار)'
+                        : 'Clear Number & Keep Private'}
+                    </button>
+                  </div>
+                )}
+              </form>
+            </section>
           ) : (
             <>
 

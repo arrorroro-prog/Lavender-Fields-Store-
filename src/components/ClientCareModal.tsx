@@ -27,6 +27,7 @@ interface ClientCareModalProps {
   lang: Language;
   whatsappDisplay: string;
   whatsappE164: string;
+  allowPartnerGateways?: boolean;
   remoteMessages: ClientCareMessage[];
   onClose: () => void;
   onSendMessage: (payload: {
@@ -51,6 +52,7 @@ export function ClientCareModal({
   lang,
   whatsappDisplay,
   whatsappE164,
+  allowPartnerGateways = false,
   remoteMessages,
   onClose,
   onSendMessage,
@@ -77,7 +79,7 @@ export function ClientCareModal({
     Array.isArray(initialSession.messages) ? initialSession.messages : []
   );
   const [view, setView] = useState<GatewayView>(
-    initialSession.identity ? 'gateway' : 'gate'
+    initialSession.identity ? (allowPartnerGateways ? 'gateway' : 'chat') : 'gate'
   );
 
   const [fullNameInput, setFullNameInput] = useState<string>(
@@ -104,6 +106,8 @@ export function ClientCareModal({
     setFormError(null);
     if (!identity) {
       setView('gate');
+    } else if (!allowPartnerGateways) {
+      setView('chat');
     } else if (view === 'gate') {
       setView('gateway');
     }
@@ -111,7 +115,7 @@ export function ClientCareModal({
       dialogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
     return () => cancelAnimationFrame(rafId);
-  }, [open, identity]);
+  }, [open, identity, allowPartnerGateways]);
 
   // Merge local guest thread + authenticated remote Firestore messages
   const mergedMessages = useMemo(() => {
@@ -161,8 +165,8 @@ export function ClientCareModal({
     if (!cleanPhone || !isValidSyrianOrIntlPhone(cleanPhone)) {
       setFormError(
         isAr
-          ? 'رقم الواتساب حقل إلزامي. يرجى إدخال رقم صحيح (مثال: 0982131554 أو +963982131554).'
-          : 'WhatsApp number is mandatory. Please enter a valid number (e.g. +963982131554).'
+          ? 'رقم الواتساب حقل إلزامي. يرجى إدخال رقم صحيح (مثال: 09XXXXXXXX أو +9639XXXXXXXX).'
+          : 'WhatsApp number is mandatory. Please enter a valid number (e.g. +963 9XX XXX XXX).'
       );
       return;
     }
@@ -174,7 +178,7 @@ export function ClientCareModal({
     };
 
     setIdentity(nextIdentity);
-    setView('gateway');
+    setView(allowPartnerGateways ? 'gateway' : 'chat');
     setFormError(null);
   };
 
@@ -238,10 +242,14 @@ export function ClientCareModal({
         latestCustomerMsg ? `\nInquiry: ${latestCustomerMsg}` : ''
       }`;
 
-  const whatsappHref = `https://wa.me/${whatsappE164}?text=${encodeURIComponent(whatsappText)}`;
+  const cleanWhatsappE164 = whatsappE164.replace(/\D/g, '');
+  const hasPublicWhatsapp = cleanWhatsappE164.length >= 6 && Boolean(whatsappDisplay.trim());
+  const whatsappHref = hasPublicWhatsapp
+    ? `https://wa.me/${cleanWhatsappE164}?text=${encodeURIComponent(whatsappText)}`
+    : '';
 
   const modalWidthClass =
-    view === 'gateway' ? 'is-client-care is-gateway-wide' : 'is-client-care';
+    view === 'gateway' && allowPartnerGateways ? 'is-client-care is-gateway-wide' : 'is-client-care';
 
   return (
     <div
@@ -355,7 +363,7 @@ export function ClientCareModal({
                   dir="ltr"
                   value={phoneInput}
                   onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder={isAr ? '0982131554 أو +963982131554' : '+963 982 131 554'}
+                  placeholder={isAr ? '09XXXXXXXX أو +9639XXXXXXXX' : '+963 9XX XXX XXX'}
                 />
                 {phoneLooksValid === false && (
                   <small className="client-care-field-hint is-invalid">
@@ -368,11 +376,11 @@ export function ClientCareModal({
 
               <div className="client-care-gate-actions">
                 <button type="submit" className="gateway-bronze-btn is-full">
-                  {isAr ? 'الدخول إلى بوابة الاستقبال ←' : 'Enter Welcome Gateway →'}
+                  {isAr ? 'الدخول إلى خدمة العملاء ←' : 'Enter Client Care →'}
                 </button>
               </div>
             </form>
-          ) : view === 'gateway' ? (
+          ) : view === 'gateway' && allowPartnerGateways ? (
             /* STEP 2: 4-CARD WELCOME GATEWAY */
             <div className="welcome-gateway-shell">
               <div className="client-care-identity-bar">
@@ -531,16 +539,18 @@ export function ClientCareModal({
                   <span className="client-care-role-tag">[زبون]</span>
                 </div>
                 <div className="client-care-bar-actions">
-                  <button
-                    type="button"
-                    className="client-care-edit-btn"
-                    onClick={() => {
-                      setFormError(null);
-                      setView('gateway');
-                    }}
-                  >
-                    {isAr ? '← البوابات' : '← Gateway'}
-                  </button>
+                  {allowPartnerGateways && (
+                    <button
+                      type="button"
+                      className="client-care-edit-btn"
+                      onClick={() => {
+                        setFormError(null);
+                        setView('gateway');
+                      }}
+                    >
+                      {isAr ? '← البوابات' : '← Gateway'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="client-care-edit-btn"
@@ -649,23 +659,25 @@ export function ClientCareModal({
                 </button>
               </form>
 
-              <div className="client-care-whatsapp-handoff">
-                <span>
-                  {isAr
-                    ? 'تفضلين المتابعة مباشرة عبر الواتساب؟'
-                    : 'Prefer continuing directly on WhatsApp?'}
-                </span>
-                <a
-                  href={whatsappHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="client-care-wa-btn"
-                >
-                  {isAr
-                    ? `نقل المحادثة إلى واتساب المتجر (${whatsappDisplay})`
-                    : `Continue on Store WhatsApp (${whatsappDisplay})`}
-                </a>
-              </div>
+              {hasPublicWhatsapp && (
+                <div className="client-care-whatsapp-handoff">
+                  <span>
+                    {isAr
+                      ? 'تفضلين المتابعة مباشرة عبر الواتساب؟'
+                      : 'Prefer continuing directly on WhatsApp?'}
+                  </span>
+                  <a
+                    href={whatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="client-care-wa-btn"
+                  >
+                    {isAr
+                      ? `نقل المحادثة إلى واتساب المتجر (${whatsappDisplay})`
+                      : `Continue on Store WhatsApp (${whatsappDisplay})`}
+                  </a>
+                </div>
+              )}
             </div>
           )}
         </div>

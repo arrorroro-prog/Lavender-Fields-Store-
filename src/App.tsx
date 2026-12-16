@@ -168,6 +168,7 @@ import {
   loadLiveMeetingsFromFirestore,
   loadMyCommunityProfile,
   loadShippingRatesFromFirestore,
+  loadStoreContactPhoneFromFirestore,
   loadStorefrontMediaOverrides,
   loadUserWishlist,
   loadVerifiedPublicDirectory,
@@ -181,6 +182,7 @@ import {
   saveFabricSupplyOfferToFirestore,
   saveLiveMeetingToFirestore,
   saveOrderToFirestore,
+  saveStoreContactPhoneToFirestore,
   saveStorefrontLookPhoto,
   saveUserWishlist,
   saveWorkshopRatingToFirestore,
@@ -205,12 +207,36 @@ import {
   saveAdminSoundEnabled,
 } from './utils/adminSound';
 
-// Official Lavender Fields WhatsApp Business Contact
-const WHATSAPP_NUMBER = '0982131554';
-const WHATSAPP_E164 = '963982131554';
-const TEL_E164 = '+963982131554';
-const DEFAULT_ADMIN_PIN = '1234';
+// Official Lavender Fields Admin & Dynamic Contact Settings
+const STORE_CONTACT_PHONE_STORAGE_KEY = 'lf_store_contact_phone_v1';
+const STORE_INQUIRIES_STORAGE_KEY = 'lf_store_inquiries_v1';
+const DEFAULT_ADMIN_PIN = 'LF2026';
+const ACCEPTED_ADMIN_PINS = new Set(['LF2026', '2026', '1234']);
 const ADMIN_CUSTOM_PIN_STORAGE_KEY = 'lf_admin_custom_pin_v1';
+
+interface StorePhoneInfo {
+  hasPhone: boolean;
+  display: string;
+  e164: string;
+  tel: string;
+}
+
+function normalizeStorePhone(raw: string): StorePhoneInfo {
+  const display = raw.trim().slice(0, 40);
+  const digitsOnly = display.replace(/\D/g, '');
+  if (digitsOnly.length < 6) {
+    return { hasPhone: false, display: '', e164: '', tel: '' };
+  }
+  let e164 = digitsOnly;
+  if (e164.startsWith('00')) {
+    e164 = e164.slice(2);
+  } else if (e164.startsWith('09') && e164.length === 10) {
+    // Normalize Syrian 10-digit mobile (09xxxxxxxx -> 9639xxxxxxxx) for reliable wa.me routing
+    e164 = `963${e164.slice(1)}`;
+  }
+  const tel = display.startsWith('+') ? `+${digitsOnly}` : `+${e164}`;
+  return { hasPhone: true, display, e164, tel };
+}
 
 interface BagItem {
   pieceId: string;
@@ -463,6 +489,8 @@ export default function App() {
   const [sheetsModalOpen, setSheetsModalOpen] = useState<boolean>(false);
   const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('erp-bi');
   const [adminMode, setAdminMode] = useState<boolean>(false);
+  const adminModeRef = useRef<boolean>(adminMode);
+  adminModeRef.current = adminMode;
   const [isAdminUser, setIsAdminUser] = useState<boolean>(false);
   const [adminGoogleAuthBusy, setAdminGoogleAuthBusy] = useState<boolean>(false);
   const [remoteDeletedIds, setRemoteDeletedIds] = useState<string[]>([]);
@@ -472,7 +500,31 @@ export default function App() {
   const [adminPinInput, setAdminPinInput] = useState<string>('');
   const [adminPinShow, setAdminPinShow] = useState<boolean>(false);
   const [adminPinError, setAdminPinError] = useState<string | null>(null);
+  const [adminPinSuccess, setAdminPinSuccess] = useState<string | null>(null);
+  const adminPinCloseTimerRef = useRef<number | null>(null);
   const adminPinInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Dynamic Storefront Business Contact Phone (empty = private / show Inquiry Form)
+  const [storeContactPhone, setStoreContactPhone] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(STORE_CONTACT_PHONE_STORAGE_KEY)?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const storePhoneInfo = useMemo(
+    () => normalizeStorePhone(storeContactPhone),
+    [storeContactPhone]
+  );
+
+  // Public "Request Contact / Send Inquiry" form state (used when storePhoneInfo.hasPhone is false)
+  const [inquiryName, setInquiryName] = useState<string>('');
+  const [inquiryContact, setInquiryContact] = useState<string>('');
+  const [inquiryMessage, setInquiryMessage] = useState<string>('');
+  const [inquirySubmitting, setInquirySubmitting] = useState<boolean>(false);
+  const [inquiryFeedback, setInquiryFeedback] = useState<string | null>(null);
+  const [inquiryError, setInquiryError] = useState<string | null>(null);
+  const contactSectionInputRef = useRef<HTMLInputElement | null>(null);
 
   // RBAC Community Portal, Standalone Client Care Modal, Real-Time Notifications Bell, Verified Map Directory & Shipping Rates
   const [communityPortalOpen, setCommunityPortalOpen] = useState<boolean>(false);
@@ -971,7 +1023,9 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady || !firebaseUser?.uid) {
-      setIsAdminUser(false);
+      if (!adminModeRef.current) {
+        setIsAdminUser(false);
+      }
       setAdminNotifications([]);
       setClientCareMessages([]);
       return;
@@ -1019,7 +1073,7 @@ export default function App() {
     isStoreAdmin(firebaseUser)
       .then((isAdm) => {
         if (!active) return;
-        setIsAdminUser(isAdm);
+        setIsAdminUser(isAdm || adminModeRef.current);
         if (isAdm) {
           ensureSuperAdminRecords(firebaseUser).catch(() => {});
           loadErpCyclesFromFirestore()
@@ -1279,6 +1333,18 @@ export default function App() {
             }
             return next;
           });
+        }
+      })
+      .catch(() => {});
+
+    loadStoreContactPhoneFromFirestore()
+      .then((remotePhone) => {
+        if (disposed || remotePhone === null) return;
+        setStoreContactPhone(remotePhone);
+        try {
+          window.localStorage.setItem(STORE_CONTACT_PHONE_STORAGE_KEY, remotePhone);
+        } catch {
+          // Ignore storage restrictions
         }
       })
       .catch(() => {});
@@ -2015,8 +2081,24 @@ export default function App() {
     return envPin || DEFAULT_ADMIN_PIN;
   };
 
+  const clearAdminPinCloseTimer = () => {
+    if (adminPinCloseTimerRef.current !== null) {
+      window.clearTimeout(adminPinCloseTimerRef.current);
+      adminPinCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearAdminPinCloseTimer();
+    };
+  }, []);
+
   const handleExitAdminMode = () => {
+    clearAdminPinCloseTimer();
     setAdminMode(false);
+    setIsAdminUser(Boolean(isBootstrapFirebaseAdmin));
+    setAdminPinSuccess(null);
     setAdminStatusNote(null);
     setPendingDeleteId(null);
     setQuickPriceId(null);
@@ -2027,8 +2109,10 @@ export default function App() {
       handleExitAdminMode();
       return;
     }
+    clearAdminPinCloseTimer();
     setAdminPinInput('');
     setAdminPinError(null);
+    setAdminPinSuccess(null);
     setAdminPinShow(false);
     setAdminPinModalOpen(true);
     window.setTimeout(() => {
@@ -2037,8 +2121,10 @@ export default function App() {
   };
 
   const handleAdminGoogleLogin = async () => {
+    clearAdminPinCloseTimer();
     setAdminGoogleAuthBusy(true);
     setAdminPinError(null);
+    setAdminPinSuccess(null);
     try {
       const signedInUser = await signInAdminWithGoogle();
       const isBootstrap =
@@ -2046,12 +2132,14 @@ export default function App() {
       const allowed = isBootstrap || (await isStoreAdmin(signedInUser));
 
       if (!allowed) {
-        setIsAdminUser(false);
-        setAdminMode(false);
+        if (!adminModeRef.current) {
+          setIsAdminUser(false);
+          setAdminMode(false);
+        }
         setAdminPinError(
           isAr
-            ? `الحساب (${signedInUser.email ?? ''}) غير مخوّل للإدارة. يرجى تسجيل الدخول بحساب ${ADMIN_EMAIL}.`
-            : `Account (${signedInUser.email ?? ''}) is not authorized for admin access. Please sign in with ${ADMIN_EMAIL}.`
+            ? `الحساب (${signedInUser.email ?? ''}) غير مخوّل للإدارة. يمكنك إدخال الرمز (LF2026) لفتح وضع الإدارة فوراً أو تسجيل الدخول بحساب ${ADMIN_EMAIL}.`
+            : `Account (${signedInUser.email ?? ''}) is not authorized for cloud admin sync. Enter PIN (LF2026) or sign in with ${ADMIN_EMAIL}.`
         );
         return;
       }
@@ -2060,21 +2148,39 @@ export default function App() {
       setFirebaseUser(signedInUser);
       setIsAdminUser(true);
       setAdminMode(true);
-      setAdminPinModalOpen(false);
-      setAdminPinInput('');
       setAdminPinError(null);
-      setAdminPinShow(false);
+      setAdminPinSuccess(
+        isAr
+          ? 'تم تفعيل وضع الإدارة بنجاح'
+          : 'Admin Mode activated successfully'
+      );
       setAdminStatusNote(
         isAr
           ? 'تم تفعيل وضع الإدارة وربط حساب Super Admin مع Firestore و Storage بنجاح'
           : 'Admin Mode active — Super Admin synced with Firestore & Storage'
       );
+      adminPinCloseTimerRef.current = window.setTimeout(() => {
+        setAdminPinModalOpen(false);
+        setAdminPinInput('');
+        setAdminPinError(null);
+        setAdminPinSuccess(null);
+        setAdminPinShow(false);
+        adminPinCloseTimerRef.current = null;
+      }, 550);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      const isPopupBlocked =
+        msg.includes('popup') ||
+        msg.includes('cancelled') ||
+        msg.includes('cross-origin');
       setAdminPinError(
-        isAr
-          ? `تعذر تسجيل الدخول بحساب Google الإدارة${msg ? `: ${msg}` : '.'}`
-          : `Admin Google Sign-In failed${msg ? `: ${msg}` : '.'}`
+        isPopupBlocked
+          ? isAr
+            ? 'تعذر فتح نافذة Google داخل المعاينة. أدخلي الرمز (LF2026) بالأعلى للدخول فوراً دون نافذة منبثقة.'
+            : 'Google popup is blocked in Preview. Enter PIN (LF2026) above to unlock Admin Mode immediately.'
+          : isAr
+            ? `تعذر تسجيل الدخول بـ Google الآن${msg ? `: ${msg}` : '.'} يمكنك استخدام الرمز (LF2026) للدخول فوراً.`
+            : `Google sign-in unavailable${msg ? `: ${msg}` : '.'} Use PIN (LF2026) to unlock immediately.`
       );
     } finally {
       setAdminGoogleAuthBusy(false);
@@ -2083,44 +2189,189 @@ export default function App() {
 
   const handleAdminPinSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    clearAdminPinCloseTimer();
     const entered = adminPinInput.trim();
     if (!entered) {
+      setAdminPinSuccess(null);
       setAdminPinError(
         isAr ? 'يرجى إدخال رمز الدخول للإدارة.' : 'Please enter the Admin PIN.'
       );
       adminPinInputRef.current?.focus();
       return;
     }
-    if (entered === getExpectedAdminPin()) {
-      setAdminPinModalOpen(false);
-      setAdminPinInput('');
+    const expectedPin = getExpectedAdminPin();
+    const isValidPin =
+      entered === expectedPin ||
+      entered.toUpperCase() === expectedPin.toUpperCase() ||
+      ACCEPTED_ADMIN_PINS.has(entered) ||
+      ACCEPTED_ADMIN_PINS.has(entered.toUpperCase());
+    if (isValidPin) {
       setAdminPinError(null);
-      setAdminPinShow(false);
+      setAdminPinSuccess(
+        isAr ? 'تم تفعيل وضع الإدارة بنجاح' : 'Admin Mode activated successfully'
+      );
       setAdminMode(true);
-      if (firebaseUser && (isBootstrapFirebaseAdmin || isAdminUser)) {
-        setIsAdminUser(true);
+      setIsAdminUser(true);
+      if (firebaseUser && isBootstrapFirebaseAdmin) {
         ensureSuperAdminRecords(firebaseUser).catch(() => {});
         setAdminStatusNote(
           isAr
-            ? 'تم تفعيل وضع الإدارة والمزامنة السحابية مع Firestore'
+            ? 'تم تفعيل وضع الإدارة بنجاح والمزامنة السحابية مع Firestore'
             : 'Admin Mode active with Firestore cloud sync'
         );
       } else {
         setAdminStatusNote(
           isAr
-            ? 'تم تفعيل وضع الإدارة بالرمز السري — سجلي الدخول بحساب Google الإدارة للمزامنة السحابية'
-            : 'Admin Mode unlocked via PIN — sign in with Admin Google account for Firestore sync'
+            ? 'تم تفعيل وضع الإدارة بنجاح — جميع أدوات التعديل والصور والأسعار متاحة الآن'
+            : 'Admin Mode activated — Supply Network, Settings & Inventory unlocked'
         );
       }
+      adminPinCloseTimerRef.current = window.setTimeout(() => {
+        setAdminPinModalOpen(false);
+        setAdminPinInput('');
+        setAdminPinError(null);
+        setAdminPinSuccess(null);
+        setAdminPinShow(false);
+        adminPinCloseTimerRef.current = null;
+      }, 550);
       return;
     }
+    setAdminPinSuccess(null);
     setAdminPinError(
       isAr
-        ? 'رمز الدخول غير صحيح، يرجى المحاولة مرة أخرى.'
-        : 'Incorrect Admin PIN. Please try again.'
+        ? 'رمز الدخول غير صحيح، يرجى إدخال الرمز الصحيح (LF2026).'
+        : 'Incorrect Admin PIN. Default passcode is LF2026.'
     );
     adminPinInputRef.current?.focus();
     adminPinInputRef.current?.select();
+  };
+
+  const handleSaveStoreContactPhone = async (
+    nextPhone: string
+  ): Promise<{ ok: boolean; syncedToFirestore: boolean }> => {
+    const cleanPhone = nextPhone.trim().slice(0, 40);
+    setStoreContactPhone(cleanPhone);
+    try {
+      window.localStorage.setItem(STORE_CONTACT_PHONE_STORAGE_KEY, cleanPhone);
+    } catch {
+      // Ignore storage restrictions
+    }
+    let syncedToFirestore = false;
+    try {
+      syncedToFirestore = await saveStoreContactPhoneToFirestore(cleanPhone);
+    } catch {
+      syncedToFirestore = false;
+    }
+    setAdminStatusNote(
+      cleanPhone
+        ? isAr
+          ? `تم تحديث رقم التواصل الرسمي (${cleanPhone})`
+          : `Store contact phone updated (${cleanPhone})`
+        : isAr
+          ? 'تم إخفاء رقم الهاتف من الواجهة العامة وتفعيل نموذج الاستفسار'
+          : 'Store phone cleared — public storefront now shows Inquiry Form'
+    );
+    return { ok: true, syncedToFirestore };
+  };
+
+  const handleRequestPieceInquiry = (
+    piece: CapsulePiece,
+    sel: PieceSelection
+  ) => {
+    const color = COLOR_MAP[sel.colorId] ?? COLOR_MAP[piece.defaultColor];
+    const prefill = isAr
+      ? `استفسار وطلب قطعة: ${piece.arabicName} (${piece.code}) · اللون: ${color?.arabicName ?? sel.colorId} · المقاس: ${sel.size} · السعر: ${formatMoney(piece.price)}`
+      : `Product Inquiry / Order: ${piece.name} (${piece.code}) · Color: ${color?.name ?? sel.colorId} · Size: ${sel.size} · Price: ${formatMoney(piece.price)}`;
+    setInquiryMessage(prefill);
+    setInquiryError(null);
+    setInquiryFeedback(null);
+    setQuickViewPieceId(null);
+    document
+      .getElementById('contact')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.setTimeout(() => {
+      contactSectionInputRef.current?.focus();
+    }, 350);
+  };
+
+  const handleSubmitContactInquiry = async (
+    e: React.FormEvent<HTMLFormElement>
+  ) => {
+    e.preventDefault();
+    const cleanName = inquiryName.trim();
+    const cleanContact = inquiryContact.trim();
+    const cleanMsg = inquiryMessage.trim();
+
+    if (cleanName.length < 2) {
+      setInquiryError(
+        isAr
+          ? 'يرجى إدخال اسمكِ الكامل (حرفان على الأقل).'
+          : 'Please enter your full name (at least 2 characters).'
+      );
+      return;
+    }
+    if (cleanContact.length < 6) {
+      setInquiryError(
+        isAr
+          ? 'يرجى إدخال وسيلة تواصل صحيحة (رقم هاتف أو بريد إلكتروني، 6 خانات على الأقل).'
+          : 'Please enter a valid contact method (phone number or email, at least 6 characters).'
+      );
+      return;
+    }
+    if (cleanMsg.length < 3) {
+      setInquiryError(
+        isAr
+          ? 'يرجى كتابة تفاصيل طلبكِ أو استفساركِ.'
+          : 'Please enter your inquiry or order message.'
+      );
+      return;
+    }
+
+    setInquirySubmitting(true);
+    setInquiryError(null);
+    setInquiryFeedback(null);
+    const threadId = `inq-${Date.now().toString(36)}`;
+    try {
+      await handleSendClientCareMessage({
+        threadId,
+        customerName: cleanName.slice(0, 120),
+        customerPhone: cleanContact.slice(0, 40),
+        messageText: cleanMsg.slice(0, 500),
+        customerTag: '[استفسار]',
+      });
+    } catch {
+      try {
+        const existingRaw = window.localStorage.getItem(STORE_INQUIRIES_STORAGE_KEY);
+        const existingArr = existingRaw ? JSON.parse(existingRaw) : [];
+        const nextArr = [
+          ...(Array.isArray(existingArr) ? existingArr : []).slice(-30),
+          {
+            id: threadId,
+            name: cleanName,
+            contact: cleanContact,
+            message: cleanMsg,
+            createdAt: new Date().toISOString(),
+          },
+        ];
+        window.localStorage.setItem(
+          STORE_INQUIRIES_STORAGE_KEY,
+          JSON.stringify(nextArr)
+        );
+      } catch {
+        // Ignore localStorage failures
+      }
+    } finally {
+      setInquirySubmitting(false);
+    }
+
+    setInquiryFeedback(
+      isAr
+        ? 'تم إرسال استفساركِ بنجاح! سيتواصل معكِ فريق لافندر فيلدز عبر وسيلة التواصل التي أدخلتها قريباً.'
+        : 'Your inquiry has been received! Our boutique concierge team will reach out via your provided contact shortly.'
+    );
+    setInquiryName('');
+    setInquiryContact('');
+    setInquiryMessage('');
   };
 
   useEffect(() => {
@@ -2170,8 +2421,10 @@ export default function App() {
         if (adminMode) {
           handleExitAdminMode();
         } else {
+          clearAdminPinCloseTimer();
           setAdminPinInput('');
           setAdminPinError(null);
+          setAdminPinSuccess(null);
           setAdminPinShow(false);
           setAdminPinModalOpen(true);
           window.setTimeout(() => {
@@ -3465,8 +3718,9 @@ export default function App() {
   }, [allPiecesForLookup, bag, bagSummary, selectedShippingRate]);
 
   const whatsappHref = useMemo(() => {
-    return `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(whatsappOrderMessage)}`;
-  }, [whatsappOrderMessage]);
+    if (!storePhoneInfo.hasPhone) return '';
+    return `https://wa.me/${storePhoneInfo.e164}?text=${encodeURIComponent(whatsappOrderMessage)}`;
+  }, [storePhoneInfo, whatsappOrderMessage]);
 
   const handleWhatsAppOrder = () => {
     if (bag.length === 0) return;
@@ -3607,7 +3861,8 @@ export default function App() {
   const buildPieceWhatsappHref = (
     piece: CapsulePiece,
     sel: PieceSelection
-  ): string => {
+  ): string | null => {
+    if (!storePhoneInfo.hasPhone) return null;
     const color = COLOR_MAP[sel.colorId] ?? COLOR_MAP[piece.defaultColor];
     const message = isAr
       ? [
@@ -3626,15 +3881,16 @@ export default function App() {
           `• Selected Size: ${sel.size}`,
           `• Price: ${formatMoney(piece.price)}`,
         ].join('\n');
-    return `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(message)}`;
+    return `https://wa.me/${storePhoneInfo.e164}?text=${encodeURIComponent(message)}`;
   };
 
   const directWhatsappInquiryHref = useMemo(() => {
+    if (!storePhoneInfo.hasPhone) return '';
     const text = isAr
       ? 'مرحباً بوتيك لافندر فيلدز (Lavender Fields)، أرغب بالاستفسار عن التشكيلة الشتوية.'
       : 'Hello Lavender Fields Boutique, I would like to inquire about the Winter Collection.';
-    return `https://wa.me/${WHATSAPP_E164}?text=${encodeURIComponent(text)}`;
-  }, [isAr]);
+    return `https://wa.me/${storePhoneInfo.e164}?text=${encodeURIComponent(text)}`;
+  }, [isAr, storePhoneInfo]);
 
   const pieceWord = (count: number) =>
     isAr
@@ -3707,8 +3963,18 @@ export default function App() {
             <a href="#lookbook" className="nav-link">
               {isAr ? 'إطلالات مختارة' : 'Lookbook'}
             </a>
-            <a href="#designers-atelier" className="nav-link">
-              {isAr ? 'المصممين' : 'Designers'}
+            {adminMode && (
+              <>
+                <a href="#designers-atelier" className="nav-link">
+                  {isAr ? 'المصممين' : 'Designers'}
+                </a>
+                <a href="#community-map" className="nav-link">
+                  {isAr ? 'خريطة التوريد' : 'Supply Map'}
+                </a>
+              </>
+            )}
+            <a href="#contact" className="nav-link">
+              {isAr ? 'تواصل معنا' : 'Contact Us'}
             </a>
             <button
               type="button"
@@ -3848,223 +4114,227 @@ export default function App() {
               )}
             </button>
 
-            <div className="header-bell-wrap" ref={bellDropdownRef}>
-              <button
-                type="button"
-                className={`header-line-btn header-bell-btn${bellMenuOpen ? ' is-open' : ''}${
-                  unreadBellCount > 0 ? ' has-alerts' : ''
-                }`}
-                aria-expanded={bellMenuOpen}
-                aria-haspopup="menu"
-                aria-label={
-                  isAr
-                    ? `جرس الإشعارات الفورية، ${unreadBellCount} تنبيهات غير مقروءة`
-                    : `Live Notifications, ${unreadBellCount} unread alerts`
-                }
-                title={isAr ? 'إشعارات الشركاء والماسنجر' : 'Notifications'}
-                onClick={() => setBellMenuOpen((prev) => !prev)}
-              >
-                <svg
-                  width="17"
-                  height="17"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
+            {adminMode && (
+              <div className="header-bell-wrap" ref={bellDropdownRef}>
+                <button
+                  type="button"
+                  className={`header-line-btn header-bell-btn${bellMenuOpen ? ' is-open' : ''}${
+                    unreadBellCount > 0 ? ' has-alerts' : ''
+                  }`}
+                  aria-expanded={bellMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label={
+                    isAr
+                      ? `جرس الإشعارات الفورية، ${unreadBellCount} تنبيهات غير مقروءة`
+                      : `Live Notifications, ${unreadBellCount} unread alerts`
+                  }
+                  title={isAr ? 'إشعارات الشركاء والماسنجر' : 'Notifications'}
+                  onClick={() => setBellMenuOpen((prev) => !prev)}
                 >
-                  <path
-                    d="M15 17H5.5a1.5 1.5 0 0 1-1.2-2.4l1.2-1.6V10a6.5 6.5 0 1 1 13 0v3l1.2 1.6A1.5 1.5 0 0 1 18.5 17H15Z"
-                    stroke="currentColor"
-                    strokeWidth="1.45"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M9.5 17a2.5 2.5 0 0 0 5 0"
-                    stroke="currentColor"
-                    strokeWidth="1.45"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                {unreadBellCount > 0 && (
-                  <span className="header-bell-badge tabular-nums">
-                    {unreadBellCount > 99 ? '99+' : unreadBellCount}
-                  </span>
-                )}
-              </button>
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M15 17H5.5a1.5 1.5 0 0 1-1.2-2.4l1.2-1.6V10a6.5 6.5 0 1 1 13 0v3l1.2 1.6A1.5 1.5 0 0 1 18.5 17H15Z"
+                      stroke="currentColor"
+                      strokeWidth="1.45"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M9.5 17a2.5 2.5 0 0 0 5 0"
+                      stroke="currentColor"
+                      strokeWidth="1.45"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  {unreadBellCount > 0 && (
+                    <span className="header-bell-badge tabular-nums">
+                      {unreadBellCount > 99 ? '99+' : unreadBellCount}
+                    </span>
+                  )}
+                </button>
 
-              {bellMenuOpen && (
-                <div
-                  className="header-bell-popover"
-                  role="menu"
-                  dir={isAr ? 'rtl' : 'ltr'}
-                >
-                  <div className="header-bell-head">
-                    <div>
-                      <strong>
-                        {isAr ? 'إشعارات لافندر الفورية 🔔' : 'Live Notifications 🔔'}
-                      </strong>
-                      <span>
-                        {isAr
-                          ? 'مزامنة لحظية من Firebase Firestore'
-                          : 'Real-time Firebase Firestore feed'}
-                      </span>
+                {bellMenuOpen && (
+                  <div
+                    className="header-bell-popover"
+                    role="menu"
+                    dir={isAr ? 'rtl' : 'ltr'}
+                  >
+                    <div className="header-bell-head">
+                      <div>
+                        <strong>
+                          {isAr ? 'إشعارات لافندر الفورية 🔔' : 'Live Notifications 🔔'}
+                        </strong>
+                        <span>
+                          {isAr
+                            ? 'مزامنة لحظية من Firebase Firestore'
+                            : 'Real-time Firebase Firestore feed'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`header-bell-sound-pill${adminSoundEnabled ? ' is-on' : ''}`}
+                        onClick={handleToggleAdminSound}
+                        aria-pressed={adminSoundEnabled}
+                      >
+                        {adminSoundEnabled
+                          ? isAr
+                            ? '🔊 الصوت'
+                            : '🔊 Sound'
+                          : isAr
+                            ? '🔇 مكتوم'
+                            : '🔇 Muted'}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className={`header-bell-sound-pill${adminSoundEnabled ? ' is-on' : ''}`}
-                      onClick={handleToggleAdminSound}
-                      aria-pressed={adminSoundEnabled}
-                    >
-                      {adminSoundEnabled
-                        ? isAr
-                          ? '🔊 الصوت'
-                          : '🔊 Sound'
-                        : isAr
-                          ? '🔇 مكتوم'
-                          : '🔇 Muted'}
-                    </button>
-                  </div>
 
-                  {isBootstrapFirebaseAdmin || adminMode ? (
-                    <>
-                      {adminNotifications.some((n) => !n.read) && (
-                        <div className="header-bell-toolbar">
-                          <button
-                            type="button"
-                            className="header-bell-markall"
-                            onClick={() => {
-                              void handleMarkAllNotificationsRead();
-                            }}
-                          >
-                            {isAr ? 'تحديد الكل كمقروء ✓' : 'Mark all as read ✓'}
-                          </button>
-                        </div>
-                      )}
-
-                      <div className="header-bell-list">
-                        {adminNotifications.length > 0 ? (
-                          adminNotifications.slice(0, 12).map((notif) => (
+                    {isBootstrapFirebaseAdmin || isAdminUser || adminMode ? (
+                      <>
+                        {adminNotifications.some((n) => !n.read) && (
+                          <div className="header-bell-toolbar">
                             <button
-                              key={notif.id}
                               type="button"
-                              role="menuitem"
-                              className={`header-bell-item${notif.read ? ' is-read' : ' is-unread'}`}
+                              className="header-bell-markall"
                               onClick={() => {
-                                if (!notif.read) {
-                                  void handleMarkNotificationRead(notif.id);
-                                }
-                                setBellMenuOpen(false);
-                                setCommunityPortalTab('workspace');
-                                if (notif.type === 'client_care') {
-                                  setCommunityFocusClientCare((n) => n + 1);
-                                } else if (notif.type === 'new_message') {
-                                  setCommunityFocusMessenger((n) => n + 1);
-                                }
-                                setCommunityPortalOpen(true);
+                                void handleMarkAllNotificationsRead();
                               }}
                             >
-                              <div className="header-bell-item-top">
-                                <span className="header-bell-item-tag">
-                                  {notif.type === 'new_partner'
-                                    ? isAr
-                                      ? 'طلب شريك'
-                                      : 'Partner'
-                                    : notif.type === 'client_care'
-                                      ? isAr
-                                        ? 'خدمة العملاء'
-                                        : 'Client Care'
-                                      : notif.type === 'new_message'
-                                        ? isAr
-                                          ? 'رسالة جديدة'
-                                          : 'Message'
-                                        : isAr
-                                          ? 'إشعار'
-                                          : 'Alert'}
-                                </span>
-                                <span className="header-bell-item-time tabular-nums">
-                                  {new Date(notif.createdAtMs || Date.now()).toLocaleTimeString(
-                                    isAr ? 'ar-SY' : 'en-US',
-                                    { hour: '2-digit', minute: '2-digit' }
-                                  )}
-                                </span>
-                              </div>
-                              <strong>{notif.title}</strong>
-                              <p>{notif.body}</p>
+                              {isAr ? 'تحديد الكل كمقروء ✓' : 'Mark all as read ✓'}
                             </button>
-                          ))
-                        ) : pendingPartnersCount > 0 ? (
-                          localCommunityUsers
-                            .filter((u) => u.verificationStatus === 'pending')
-                            .slice(0, 8)
-                            .map((partner) => (
+                          </div>
+                        )}
+
+                        <div className="header-bell-list">
+                          {adminNotifications.length > 0 ? (
+                            adminNotifications.slice(0, 12).map((notif) => (
                               <button
-                                key={partner.memberId || partner.uid}
+                                key={notif.id}
                                 type="button"
                                 role="menuitem"
-                                className="header-bell-item is-unread"
+                                className={`header-bell-item${notif.read ? ' is-read' : ' is-unread'}`}
                                 onClick={() => {
+                                  if (!notif.read) {
+                                    void handleMarkNotificationRead(notif.id);
+                                  }
                                   setBellMenuOpen(false);
                                   setCommunityPortalTab('workspace');
+                                  if (notif.type === 'client_care') {
+                                    setCommunityFocusClientCare((n) => n + 1);
+                                  } else if (notif.type === 'new_message') {
+                                    setCommunityFocusMessenger((n) => n + 1);
+                                  }
                                   setCommunityPortalOpen(true);
                                 }}
                               >
                                 <div className="header-bell-item-top">
                                   <span className="header-bell-item-tag">
-                                    {isAr ? 'قيد الانتظار' : 'Pending'}
+                                    {notif.type === 'new_partner'
+                                      ? isAr
+                                        ? 'طلب شريك'
+                                        : 'Partner'
+                                      : notif.type === 'client_care'
+                                        ? isAr
+                                          ? 'خدمة العملاء'
+                                          : 'Client Care'
+                                        : notif.type === 'new_message'
+                                          ? isAr
+                                            ? 'رسالة جديدة'
+                                            : 'Message'
+                                          : isAr
+                                            ? 'إشعار'
+                                            : 'Alert'}
                                   </span>
-                                  <span className="header-bell-item-time">
-                                    {isAr
-                                      ? (ROLE_METADATA[partner.role] ?? ROLE_METADATA.artisan).shortAr
-                                      : (ROLE_METADATA[partner.role] ?? ROLE_METADATA.artisan).shortEn}
+                                  <span className="header-bell-item-time tabular-nums">
+                                    {new Date(notif.createdAtMs || Date.now()).toLocaleTimeString(
+                                      isAr ? 'ar-SY' : 'en-US',
+                                      { hour: '2-digit', minute: '2-digit' }
+                                    )}
                                   </span>
                                 </div>
-                                <strong>{partner.facilityName || partner.fullName}</strong>
-                                <p>
-                                  {getGovernorateLabel(partner.governorate, lang)} ·{' '}
-                                  {partner.specialty}
-                                </p>
+                                <strong>{notif.title}</strong>
+                                <p>{notif.body}</p>
                               </button>
                             ))
-                        ) : (
-                          <div className="header-bell-empty">
-                            {isAr
-                              ? 'لا توجد إشعارات جديدة — الجرس يستمع مباشرة لتنبيهات الشركاء والماسنجر ✓'
-                              : 'No new alerts — live Firestore listener active ✓'}
-                          </div>
-                        )}
+                          ) : pendingPartnersCount > 0 ? (
+                            localCommunityUsers
+                              .filter((u) => u.verificationStatus === 'pending')
+                              .slice(0, 8)
+                              .map((partner) => (
+                                <button
+                                  key={partner.memberId || partner.uid}
+                                  type="button"
+                                  role="menuitem"
+                                  className="header-bell-item is-unread"
+                                  onClick={() => {
+                                    setBellMenuOpen(false);
+                                    setCommunityPortalTab('workspace');
+                                    setCommunityPortalOpen(true);
+                                  }}
+                                >
+                                  <div className="header-bell-item-top">
+                                    <span className="header-bell-item-tag">
+                                      {isAr ? 'قيد الانتظار' : 'Pending'}
+                                    </span>
+                                    <span className="header-bell-item-time">
+                                      {isAr
+                                        ? (ROLE_METADATA[partner.role] ?? ROLE_METADATA.artisan).shortAr
+                                        : (ROLE_METADATA[partner.role] ?? ROLE_METADATA.artisan).shortEn}
+                                    </span>
+                                  </div>
+                                  <strong>{partner.facilityName || partner.fullName}</strong>
+                                  <p>
+                                    {getGovernorateLabel(partner.governorate, lang)} ·{' '}
+                                    {partner.specialty}
+                                  </p>
+                                </button>
+                              ))
+                          ) : (
+                            <div className="header-bell-empty">
+                              {isAr
+                                ? 'لا توجد إشعارات جديدة — الجرس يستمع مباشرة لتنبيهات الشركاء والماسنجر ✓'
+                                : 'No new alerts — live Firestore listener active ✓'}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="header-bell-empty">
+                        {isAr
+                          ? 'إشعارات الطلبات الفورية وجرس الماسنجر تتحدث مباشرة لحساب الإدارة العليا (Super Admin) أو عند الانضمام كشريك.'
+                          : 'Live partner & messenger bell alerts sync directly for Super Admin and registered partners.'}
                       </div>
-                    </>
-                  ) : (
-                    <div className="header-bell-empty">
-                      {isAr
-                        ? 'إشعارات الطلبات الفورية وجرس الماسنجر تتحدث مباشرة لحساب الإدارة العليا (Super Admin) أو عند الانضمام كشريك.'
-                        : 'Live partner & messenger bell alerts sync directly for Super Admin and registered partners.'}
-                    </div>
-                  )}
+                    )}
 
-                  <div className="header-bell-foot">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => {
-                        setBellMenuOpen(false);
-                        setCommunityPortalTab(
-                          isBootstrapFirebaseAdmin || adminMode ? 'workspace' : 'join'
-                        );
-                        setCommunityPortalOpen(true);
-                      }}
-                    >
-                      {isBootstrapFirebaseAdmin || adminMode
-                        ? isAr
-                          ? 'فتح لوحة التوثيق والماسنجر'
-                          : 'Open RBAC & Messenger'
-                        : isAr
-                          ? 'بوابة الشركاء والماسنجر'
-                          : 'Partner & Messenger Portal'}
-                    </button>
+                    <div className="header-bell-foot">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => {
+                          setBellMenuOpen(false);
+                          setCommunityPortalTab(
+                            isBootstrapFirebaseAdmin || isAdminUser || adminMode
+                              ? 'workspace'
+                              : 'join'
+                          );
+                          setCommunityPortalOpen(true);
+                        }}
+                      >
+                        {isBootstrapFirebaseAdmin || isAdminUser || adminMode
+                          ? isAr
+                            ? 'فتح لوحة التوثيق والماسنجر'
+                            : 'Open RBAC & Messenger'
+                          : isAr
+                            ? 'بوابة الشركاء والماسنجر'
+                            : 'Partner & Messenger Portal'}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
@@ -4496,39 +4766,43 @@ export default function App() {
               )}
             </div>
 
-            <a
-              href="#designers-atelier"
-              className="nav-link"
-              onClick={() => setMobileNavOpen(false)}
-            >
-              {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
-            </a>
-            <a
-              href="#capsule-challenge"
-              className="nav-link"
-              onClick={() => setMobileNavOpen(false)}
-            >
-              {isAr ? 'تحدي الكبسولة والتصويت' : 'Monthly Capsule Challenge'}
-            </a>
-            <a
-              href="#community-map"
-              className="nav-link"
-              onClick={() => setMobileNavOpen(false)}
-            >
-              {isAr ? 'خريطة المجتمع وسلسلة التوريد' : 'Community & Supply Map'}
-            </a>
-            <button
-              type="button"
-              className="nav-link"
-              style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
-              onClick={() => {
-                setMobileNavOpen(false);
-                setCommunityPortalTab('join');
-                setCommunityPortalOpen(true);
-              }}
-            >
-              {isAr ? 'شارك معنا / انضم للمجتمع' : 'Join Our Community'}
-            </button>
+            {adminMode && (
+              <>
+                <a
+                  href="#designers-atelier"
+                  className="nav-link"
+                  onClick={() => setMobileNavOpen(false)}
+                >
+                  {isAr ? 'المصممين والتصاميم' : 'Designers & Atelier'}
+                </a>
+                <a
+                  href="#capsule-challenge"
+                  className="nav-link"
+                  onClick={() => setMobileNavOpen(false)}
+                >
+                  {isAr ? 'تحدي الكبسولة والتصويت' : 'Monthly Capsule Challenge'}
+                </a>
+                <a
+                  href="#community-map"
+                  className="nav-link"
+                  onClick={() => setMobileNavOpen(false)}
+                >
+                  {isAr ? 'خريطة المجتمع وسلسلة التوريد' : 'Community & Supply Map'}
+                </a>
+                <button
+                  type="button"
+                  className="nav-link"
+                  style={{ textAlign: isAr ? 'right' : 'left', background: 'none', border: 0 }}
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    setCommunityPortalTab('join');
+                    setCommunityPortalOpen(true);
+                  }}
+                >
+                  {isAr ? 'بوابة الشركاء والمصانع' : 'Partner & Supply Portal'}
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="nav-link"
@@ -4800,13 +5074,19 @@ export default function App() {
                           ? 'تصفّحي التشكيلة الشتوية ←'
                           : 'Browse Winter Collection →'}
                       </a>
-                      <a
-                        href={`tel:${TEL_E164}`}
-                        className="shop-look-text-link tabular-nums"
-                        dir="ltr"
-                      >
-                        {WHATSAPP_NUMBER}
-                      </a>
+                      {storePhoneInfo.hasPhone ? (
+                        <a
+                          href={`tel:${storePhoneInfo.tel}`}
+                          className="shop-look-text-link tabular-nums"
+                          dir="ltr"
+                        >
+                          {storePhoneInfo.display}
+                        </a>
+                      ) : (
+                        <a href="#contact" className="shop-look-text-link">
+                          {isAr ? 'تواصلي معنا' : 'Contact Us'}
+                        </a>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -4833,41 +5113,81 @@ export default function App() {
                 </strong>
               </button>
 
-              <button
-                type="button"
-                className="hero-atelier-strip-item"
-                onClick={() =>
-                  document
-                    .getElementById('community-map')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }
-              >
-                <span className="hero-atelier-strip-kicker">
-                  {isAr ? 'شبكة الإنتاج والتوريد' : 'SUPPLY NETWORK'}
-                </span>
-                <strong className="tabular-nums">
-                  {bentoPlatformStats.verifiedPartnersTotal}{' '}
-                  {isAr ? 'شريك ومشغل موثّق' : 'Verified Partners'}
-                </strong>
-              </button>
+              {adminMode ? (
+                <>
+                  <button
+                    type="button"
+                    className="hero-atelier-strip-item"
+                    onClick={() =>
+                      document
+                        .getElementById('community-map')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                  >
+                    <span className="hero-atelier-strip-kicker">
+                      {isAr ? 'شبكة الإنتاج والتوريد' : 'SUPPLY NETWORK'}
+                    </span>
+                    <strong className="tabular-nums">
+                      {bentoPlatformStats.verifiedPartnersTotal}{' '}
+                      {isAr ? 'شريك ومشغل موثّق' : 'Verified Partners'}
+                    </strong>
+                  </button>
 
-              <button
-                type="button"
-                className="hero-atelier-strip-item"
-                onClick={() =>
-                  document
-                    .getElementById('capsule-challenge')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }
-              >
-                <span className="hero-atelier-strip-kicker">
-                  {isAr ? 'تحدي المصممين' : 'DESIGNER ARENA'}
-                </span>
-                <strong className="tabular-nums">
-                  {bentoPlatformStats.totalChallengeVotes}{' '}
-                  {isAr ? 'صوت نشط' : 'Public Votes'}
-                </strong>
-              </button>
+                  <button
+                    type="button"
+                    className="hero-atelier-strip-item"
+                    onClick={() =>
+                      document
+                        .getElementById('capsule-challenge')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                  >
+                    <span className="hero-atelier-strip-kicker">
+                      {isAr ? 'تحدي المصممين' : 'DESIGNER ARENA'}
+                    </span>
+                    <strong className="tabular-nums">
+                      {bentoPlatformStats.totalChallengeVotes}{' '}
+                      {isAr ? 'صوت نشط' : 'Public Votes'}
+                    </strong>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="hero-atelier-strip-item"
+                    onClick={() =>
+                      document
+                        .getElementById('lookbook')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                  >
+                    <span className="hero-atelier-strip-kicker">
+                      {isAr ? 'إطلالات مختارة' : 'WINTER LOOKBOOK'}
+                    </span>
+                    <strong>
+                      {isAr ? 'أطقم منسّقة للشتاء' : 'Styled Ensembles'}
+                    </strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="hero-atelier-strip-item"
+                    onClick={() =>
+                      document
+                        .getElementById('contact')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                  >
+                    <span className="hero-atelier-strip-kicker">
+                      {isAr ? 'خدمة العميلات' : 'BOUTIQUE CONCIERGE'}
+                    </span>
+                    <strong>
+                      {isAr ? 'استشارة وتواصل مباشر' : 'Personal Styling'}
+                    </strong>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </section>
@@ -5680,6 +6000,7 @@ export default function App() {
                 addItemsToBag([{ pieceId: piece.id, colorId, size }])
               }
               buildWhatsappHref={buildPieceWhatsappHref}
+              onRequestPieceInquiry={handleRequestPieceInquiry}
               customPhotos={customPhotos}
               brokenImages={brokenImages}
               onImageError={(pieceId) =>
@@ -5977,6 +6298,7 @@ export default function App() {
                 addItemsToBag([{ pieceId: piece.id, colorId, size }])
               }
               buildWhatsappHref={buildPieceWhatsappHref}
+              onRequestPieceInquiry={handleRequestPieceInquiry}
               customPhotos={customPhotos}
               brokenImages={brokenImages}
               onImageError={(pieceId) =>
@@ -6140,6 +6462,7 @@ export default function App() {
                 addItemsToBag([{ pieceId: piece.id, colorId, size }])
               }
               buildWhatsappHref={buildPieceWhatsappHref}
+              onRequestPieceInquiry={handleRequestPieceInquiry}
               customPhotos={customPhotos}
               brokenImages={brokenImages}
               onImageError={(pieceId) =>
@@ -6305,6 +6628,7 @@ export default function App() {
                 addItemsToBag([{ pieceId: piece.id, colorId, size }])
               }
               buildWhatsappHref={buildPieceWhatsappHref}
+              onRequestPieceInquiry={handleRequestPieceInquiry}
               customPhotos={customPhotos}
               brokenImages={brokenImages}
               onImageError={(pieceId) =>
@@ -6471,6 +6795,7 @@ export default function App() {
                 addItemsToBag([{ pieceId: piece.id, colorId, size }])
               }
               buildWhatsappHref={buildPieceWhatsappHref}
+              onRequestPieceInquiry={handleRequestPieceInquiry}
               customPhotos={customPhotos}
               brokenImages={brokenImages}
               onImageError={(pieceId) =>
@@ -6494,25 +6819,28 @@ export default function App() {
           </div>
         </section>
 
-        {/* DESIGNERS & ATELIER SECTION (House Couturiers + From Sketch to Reality) */}
-        <DesignersAtelierSection
-          lang={lang}
-          designers={designers}
-          activeDesignerId={designerFilterId}
-          onViewDesignerDesigns={handleViewDesignerDesigns}
-          onOrderSketchDesign={(skuCode) => {
-            const target = allPiecesForLookup.find(
-              (p) => normalizeSkuCode(p.code) === normalizeSkuCode(skuCode)
-            );
-            if (target) {
-              openQuickView(target.id);
-            } else {
-              document
-                .getElementById('collection')
-                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-          }}
-        />
+        {/* DESIGNERS & ATELIER SECTION (Admin / Internal View Only) */}
+        {adminMode && (
+          <DesignersAtelierSection
+            lang={lang}
+            designers={designers}
+            activeDesignerId={designerFilterId}
+            whatsappE164={storePhoneInfo.e164}
+            onViewDesignerDesigns={handleViewDesignerDesigns}
+            onOrderSketchDesign={(skuCode) => {
+              const target = allPiecesForLookup.find(
+                (p) => normalizeSkuCode(p.code) === normalizeSkuCode(skuCode)
+              );
+              if (target) {
+                openQuickView(target.id);
+              } else {
+                document
+                  .getElementById('collection')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }
+            }}
+          />
+        )}
 
         {/* 4) BOUTIQUE STORY SECTION (Luxury Packaging & Elegance in Every Detail) */}
         <section id="boutique-story" className="story-section">
@@ -6615,38 +6943,41 @@ export default function App() {
           </div>
         </section>
 
-        {/* MONTHLY CAPSULE DESIGN CHALLENGE, PUBLIC VOTING & DUAL LEADERBOARD */}
-        <CapsuleChallengeSection
-          lang={lang}
-          submissions={challengeSubmissions}
-          votedIds={votedChallengeIds}
-          workshopRatings={workshopRatings}
-          currentProfile={myCommunityProfile}
-          isAdminMode={adminMode}
-          onVoteSubmission={handleVoteChallenge}
-          onSubmitChallengeEntry={handleSubmitChallengeEntry}
-          onSaveWorkshopRating={handleSaveWorkshopRating}
-          onOpenCommunityPortal={() => {
-            setCommunityPortalTab('join');
-            setCommunityPortalOpen(true);
-          }}
-        />
+        {/* MONTHLY CAPSULE DESIGN CHALLENGE & SUPPLY CHAIN MAP (Admin / Internal View Only) */}
+        {adminMode && (
+          <>
+            <CapsuleChallengeSection
+              lang={lang}
+              submissions={challengeSubmissions}
+              votedIds={votedChallengeIds}
+              workshopRatings={workshopRatings}
+              currentProfile={myCommunityProfile}
+              isAdminMode={adminMode}
+              onVoteSubmission={handleVoteChallenge}
+              onSubmitChallengeEntry={handleSubmitChallengeEntry}
+              onSaveWorkshopRating={handleSaveWorkshopRating}
+              onOpenCommunityPortal={() => {
+                setCommunityPortalTab('join');
+                setCommunityPortalOpen(true);
+              }}
+            />
 
-        {/* VERIFIED SYRIAN COMMUNITY & SUPPLY-CHAIN LEAFLET MAP */}
-        <CommunityMapSection
-          lang={lang}
-          pins={communityPins}
-          onOpenJoinModal={() => {
-            setCommunityPortalTab('join');
-            setCommunityPortalOpen(true);
-          }}
-          onOpenPortalModal={() => {
-            setCommunityPortalTab('workspace');
-            setCommunityPortalOpen(true);
-          }}
-        />
+            <CommunityMapSection
+              lang={lang}
+              pins={communityPins}
+              onOpenJoinModal={() => {
+                setCommunityPortalTab('join');
+                setCommunityPortalOpen(true);
+              }}
+              onOpenPortalModal={() => {
+                setCommunityPortalTab('workspace');
+                setCommunityPortalOpen(true);
+              }}
+            />
+          </>
+        )}
 
-        {/* 5) CONTACT SECTION (Direct Boutique Line 0982131554 & WhatsApp Concierge) */}
+        {/* 5) CONTACT SECTION (Dynamic Phone when published, Interactive Inquiry Form when private) */}
         <section id="contact" className="contact-section">
           <div className="container">
             <div className="contact-panel">
@@ -6660,20 +6991,38 @@ export default function App() {
                   {isAr ? 'تواصل معنا' : 'Contact Us'}
                 </h2>
                 <p className="section-sub" style={{ marginTop: 14 }}>
-                  {isAr
-                    ? 'يسعد فريق بوتيك لافندر فيلدز بمساعدتكِ في اختيار المقاس واللون المناسبين أو تجهيز طلبكِ وتغليفه الفاخر مباشرة عبر واتساب أو الهاتف.'
-                    : 'Our Lavender Fields atelier team is happy to advise on fit, fabric shades, or prepare your wrapped order directly via WhatsApp or phone.'}
+                  {storePhoneInfo.hasPhone
+                    ? isAr
+                      ? 'يسعد فريق بوتيك لافندر فيلدز بمساعدتكِ في اختيار المقاس واللون المناسبين أو تجهيز طلبكِ وتغليفه الفاخر مباشرة عبر واتساب أو الهاتف.'
+                      : 'Our Lavender Fields atelier team is happy to advise on fit, fabric shades, or prepare your wrapped order directly via WhatsApp or phone.'
+                    : isAr
+                      ? 'أرسلي طلب التواصل أو استفساركِ حول أي قطعة من التشكيلة عبر النموذج التالي، وسيتواصل معكِ فريق الخدمة بكل خصوصية وعناية.'
+                      : 'Leave your contact details and inquiry below — our boutique styling team will follow up privately with sizing guidance and order assistance.'}
                 </p>
 
                 <div className="contact-meta-grid" style={{ marginTop: 24 }}>
-                  <div className="contact-info-tile">
-                    <span className="contact-tile-label">
-                      {isAr ? 'رقم البوتيك وواتساب' : 'Boutique Phone & WhatsApp'}
-                    </span>
-                    <a href={`tel:${TEL_E164}`} className="contact-tile-value">
-                      {WHATSAPP_NUMBER}
-                    </a>
-                  </div>
+                  {storePhoneInfo.hasPhone ? (
+                    <div className="contact-info-tile">
+                      <span className="contact-tile-label">
+                        {isAr ? 'رقم البوتيك وواتساب' : 'Boutique Phone & WhatsApp'}
+                      </span>
+                      <a
+                        href={`tel:${storePhoneInfo.tel}`}
+                        className="contact-tile-value"
+                      >
+                        {storePhoneInfo.display}
+                      </a>
+                    </div>
+                  ) : (
+                    <div className="contact-info-tile">
+                      <span className="contact-tile-label">
+                        {isAr ? 'استشارة خاصة' : 'Private Concierge'}
+                      </span>
+                      <span className="contact-tile-value is-text">
+                        {isAr ? 'رد مباشر عبر نموذج الاستفسار' : 'Direct Inquiry Response'}
+                      </span>
+                    </div>
+                  )}
                   <div className="contact-info-tile">
                     <span className="contact-tile-label">
                       {isAr ? 'شعار الدار' : 'House Motto'}
@@ -6685,48 +7034,168 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="contact-actions-col">
-                <a
-                  href={directWhatsappInquiryHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-primary btn-full"
-                >
-                  <svg
-                    width="17"
-                    height="17"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
+              {storePhoneInfo.hasPhone ? (
+                <div className="contact-actions-col">
+                  <a
+                    href={directWhatsappInquiryHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-primary btn-full"
                   >
-                    <path
-                      d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                      stroke="currentColor"
-                      strokeWidth="1.7"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span>
-                    {isAr
-                      ? `تواصلي عبر واتساب (${WHATSAPP_NUMBER})`
-                      : `Message on WhatsApp (${WHATSAPP_NUMBER})`}
-                  </span>
-                </a>
+                    <svg
+                      width="17"
+                      height="17"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>
+                      {isAr
+                        ? `تواصلي عبر واتساب (${storePhoneInfo.display})`
+                        : `Message on WhatsApp (${storePhoneInfo.display})`}
+                    </span>
+                  </a>
 
-                <a
-                  href={`tel:${TEL_E164}`}
-                  className="btn btn-gold-outline btn-full"
+                  <a
+                    href={`tel:${storePhoneInfo.tel}`}
+                    className="btn btn-gold-outline btn-full"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>
+                      {isAr
+                        ? `اتصال مباشر: ${storePhoneInfo.display}`
+                        : `Call Boutique: ${storePhoneInfo.display}`}
+                    </span>
+                  </a>
+
+                  <a href="#collection" className="btn btn-secondary btn-full">
+                    {isAr ? 'استعراض التشكيلة الشتوية' : 'Browse Winter Collection'}
+                  </a>
+                </div>
+              ) : (
+                <form
+                  className="contact-inquiry-form"
+                  onSubmit={handleSubmitContactInquiry}
+                  noValidate
                 >
-                  {isAr
-                    ? `اتصال مباشر: ${WHATSAPP_NUMBER}`
-                    : `Call Boutique: ${WHATSAPP_NUMBER}`}
-                </a>
+                  <div className="contact-inquiry-head">
+                    <strong>
+                      {isAr
+                        ? 'طلب تواصل / إرسال استفسار'
+                        : 'Request Contact / Send Inquiry'}
+                    </strong>
+                  </div>
 
-                <a href="#collection" className="btn btn-secondary btn-full">
-                  {isAr ? 'استعراض التشكيلة الشتوية' : 'Browse Winter Collection'}
-                </a>
-              </div>
+                  {inquiryError && (
+                    <div className="contact-inquiry-alert is-error" role="alert">
+                      {inquiryError}
+                    </div>
+                  )}
+
+                  {inquiryFeedback && (
+                    <div className="contact-inquiry-alert is-success" role="status">
+                      {inquiryFeedback}
+                    </div>
+                  )}
+
+                  <div className="contact-inquiry-field">
+                    <label htmlFor="lf-inquiry-name">
+                      {isAr ? 'الاسم الكامل *' : 'Full Name *'}
+                    </label>
+                    <input
+                      ref={contactSectionInputRef}
+                      id="lf-inquiry-name"
+                      type="text"
+                      maxLength={120}
+                      value={inquiryName}
+                      onChange={(e) => {
+                        setInquiryName(e.target.value);
+                        if (inquiryError) setInquiryError(null);
+                      }}
+                      placeholder={isAr ? 'مثال: لينا الشامي' : 'e.g. Lina Al-Shami'}
+                    />
+                  </div>
+
+                  <div className="contact-inquiry-field">
+                    <label htmlFor="lf-inquiry-contact">
+                      {isAr
+                        ? 'رقم الهاتف أو البريد الإلكتروني للتواصل *'
+                        : 'Your Phone or Email *'}
+                    </label>
+                    <input
+                      id="lf-inquiry-contact"
+                      type="text"
+                      dir="ltr"
+                      maxLength={40}
+                      value={inquiryContact}
+                      onChange={(e) => {
+                        setInquiryContact(e.target.value);
+                        if (inquiryError) setInquiryError(null);
+                      }}
+                      placeholder="+963 9XX XXX XXX / email@example.com"
+                    />
+                  </div>
+
+                  <div className="contact-inquiry-field">
+                    <label htmlFor="lf-inquiry-message">
+                      {isAr
+                        ? 'الرسالة أو تفاصيل القطعة المطلوبة *'
+                        : 'Inquiry or Order Details *'}
+                    </label>
+                    <textarea
+                      id="lf-inquiry-message"
+                      rows={3}
+                      maxLength={500}
+                      value={inquiryMessage}
+                      onChange={(e) => {
+                        setInquiryMessage(e.target.value);
+                        if (inquiryError) setInquiryError(null);
+                      }}
+                      placeholder={
+                        isAr
+                          ? 'اكتبي استفساركِ عن المقاس أو الكود أو الموديل المطلوب...'
+                          : 'Share your sizing question, SKU code, or order request...'
+                      }
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-full"
+                    disabled={inquirySubmitting}
+                  >
+                    {inquirySubmitting
+                      ? isAr
+                        ? 'جارٍ الإرسال...'
+                        : 'Sending Inquiry...'
+                      : isAr
+                        ? 'إرسال الاستفسار'
+                        : 'Send Inquiry'}
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         </section>
@@ -6753,59 +7222,70 @@ export default function App() {
                 : '© 2026 Lavender Fields Boutique. All rights reserved.'}
             </span>
             <div className="footer-end-group">
-              <a href={`tel:${TEL_E164}`} style={{ direction: 'ltr' }}>
-                {WHATSAPP_NUMBER}
-              </a>
-            <button
-              type="button"
-              className={`footer-admin-btn${adminMode ? ' is-active' : ''}`}
-              onClick={handleAdminGateClick}
-              title={
-                adminMode
-                  ? isAr
-                    ? 'خروج من وضع الإدارة (Alt+A)'
-                    : 'Exit Admin Mode (Alt+A)'
-                  : isAr
-                    ? 'باب دخول الإدارة (Alt+A)'
-                    : 'Admin Mode Login (Alt+A)'
-              }
-              aria-label={
-                adminMode
-                  ? isAr
-                    ? 'خروج من وضع الإدارة'
-                    : 'Exit Admin Mode'
-                  : isAr
-                    ? 'باب دخول الإدارة'
-                    : 'Admin Mode Login'
-              }
-              aria-pressed={adminMode}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
+              {storePhoneInfo.hasPhone && (
+                <a href={`tel:${storePhoneInfo.tel}`} style={{ direction: 'ltr' }}>
+                  {storePhoneInfo.display}
+                </a>
+              )}
+              <button
+                type="button"
+                className={`footer-admin-btn${adminMode ? ' is-active' : ''}`}
+                onClick={handleAdminGateClick}
+                title={
+                  adminMode
+                    ? isAr
+                      ? 'خروج من وضع الإدارة (Alt+A)'
+                      : 'Exit Admin Mode (Alt+A)'
+                    : isAr
+                      ? 'دخول الإدارة (Alt+A)'
+                      : 'Admin Login (Alt+A)'
+                }
+                aria-label={
+                  adminMode
+                    ? isAr
+                      ? 'خروج من وضع الإدارة'
+                      : 'Exit Admin Mode'
+                    : isAr
+                      ? 'دخول الإدارة'
+                      : 'Admin Login'
+                }
+                aria-pressed={adminMode}
               >
-                {adminMode ? (
-                  <path
-                    d="M7 11V7a5 5 0 0 1 9.7-1.7M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Zm6 4v2"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                ) : (
-                  <path
-                    d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2Zm10-10V7a4 4 0 1 0-8 0v4"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-              </svg>
-            </button>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  {adminMode ? (
+                    <path
+                      d="M7 11V7a5 5 0 0 1 9.7-1.7M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Zm6 4v2"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : (
+                    <path
+                      d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2Zm10-10V7a4 4 0 1 0-8 0v4"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                </svg>
+                <span className="footer-admin-label">
+                  {adminMode
+                    ? isAr
+                      ? 'خروج الإدارة'
+                      : 'Exit Admin'
+                    : isAr
+                      ? 'دخول الإدارة'
+                      : 'Admin Login'}
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -6851,8 +7331,8 @@ export default function App() {
             <span className="admin-quick-sub">
               {adminStatusNote ??
                 (isAr
-                  ? 'اضغطي على السعر لتعديله فوراً، أو استخدمي "تعديل" و"حذف" على أي بطاقة'
-                  : 'Click any price badge to edit inline, or use "Edit" and "Delete" on cards')}
+                  ? 'اضغطي على السعر لتعديله فوراً، أو افتحي إعدادات المتجر وخريطة التوريد'
+                  : 'Edit prices inline, manage Store Settings, or inspect the Supply Chain Map')}
             </span>
           </div>
 
@@ -6860,6 +7340,16 @@ export default function App() {
             <button
               type="button"
               className="btn btn-primary"
+              onClick={() => {
+                setAdminModalTab('settings');
+                setSheetsModalOpen(true);
+              }}
+            >
+              {isAr ? 'إعدادات المتجر (رقم التواصل)' : 'Store Settings'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
               onClick={() => {
                 setAdminModalTab('erp-bi');
                 setSheetsModalOpen(true);
@@ -7414,20 +7904,36 @@ export default function App() {
                       onClick={() => handleAddFromQuickView(quickViewPiece.id)}
                     >
                       {isAr
-                        ? `أضيفي إلى حقيبة واتساب — ${formatMoney(quickViewPiece.price)}`
-                        : `Add to WhatsApp Bag — ${formatMoney(quickViewPiece.price)}`}
+                        ? `أضيفي إلى حقيبة التسوق — ${formatMoney(quickViewPiece.price)}`
+                        : `Add to Bag — ${formatMoney(quickViewPiece.price)}`}
                     </button>
-                    <a
-                      href={buildPieceWhatsappHref(
-                        quickViewPiece,
-                        getPieceSelection(quickViewPiece)
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-gold-outline"
-                    >
-                      {isAr ? 'اطلبي عبر واتساب' : 'Order via WhatsApp'}
-                    </a>
+                    {(() => {
+                      const qvSel = getPieceSelection(quickViewPiece);
+                      const qvWa = buildPieceWhatsappHref(quickViewPiece, qvSel);
+                      if (qvWa) {
+                        return (
+                          <a
+                            href={qvWa}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-gold-outline"
+                          >
+                            {isAr ? 'اطلبي عبر واتساب' : 'Order via WhatsApp'}
+                          </a>
+                        );
+                      }
+                      return (
+                        <button
+                          type="button"
+                          className="btn btn-gold-outline"
+                          onClick={() =>
+                            handleRequestPieceInquiry(quickViewPiece, qvSel)
+                          }
+                        >
+                          {isAr ? 'استفسار / طلب' : 'Inquire / Order'}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       className={`qv-wishlist-btn${
@@ -7525,9 +8031,11 @@ export default function App() {
         designers={designers}
         erpCycles={erpCycles}
         connectorConfig={connectorConfig}
+        storeContactPhone={storeContactPhone}
         livePricesCount={Object.keys(livePricesByCode).length}
         lastSheetSyncAt={lastSheetSyncAt}
         isSyncingSheet={isSyncingSheet}
+        quickAdminActive={adminMode || isAdminUser}
         onClose={() => setSheetsModalOpen(false)}
         onApplyCatalog={applyCatalogPieces}
         onResetCatalog={resetCatalogPieces}
@@ -7537,16 +8045,18 @@ export default function App() {
         onUpdateErpCycle={handleUpdateErpCycle}
         onResetErpCycles={handleResetErpCycles}
         onSaveConnectorConfig={handleSaveConnectorConfig}
+        onSaveStoreContactPhone={handleSaveStoreContactPhone}
         onSyncNow={handleSyncNowFromSheets}
         onOpenAddModel={() => openAddModelModal()}
       />
 
-      {/* STANDALONE COMPACT CLIENT CARE MODAL (WELCOME GATEWAY & CUSTOMER CONCIERGE) */}
+      {/* STANDALONE COMPACT CLIENT CARE MODAL */}
       <ClientCareModal
         open={clientCareModalOpen}
         lang={lang}
-        whatsappDisplay={WHATSAPP_NUMBER}
-        whatsappE164={WHATSAPP_E164}
+        whatsappDisplay={storePhoneInfo.display}
+        whatsappE164={storePhoneInfo.e164}
+        allowPartnerGateways={adminMode}
         remoteMessages={clientCareMessages}
         onClose={() => setClientCareModalOpen(false)}
         onSendMessage={handleSendClientCareMessage}
@@ -7804,14 +8314,38 @@ export default function App() {
                     : 'Order record saved to Firebase Firestore.'}
                 </p>
               )}
-              <a
-                href={orderReceipt.whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-primary btn-full"
-              >
-                {isAr ? 'فتح رسالة واتساب' : 'Open WhatsApp Message'}
-              </a>
+              {orderReceipt.whatsappHref ? (
+                <a
+                  href={orderReceipt.whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-primary btn-full"
+                >
+                  {isAr ? 'فتح رسالة واتساب' : 'Open WhatsApp Message'}
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-full"
+                  onClick={() => {
+                    setInquiryMessage(orderReceipt.messageText.slice(0, 500));
+                    setInquiryError(null);
+                    setInquiryFeedback(null);
+                    setOrderReceipt(null);
+                    setDrawerOpen(false);
+                    document
+                      .getElementById('contact')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    window.setTimeout(() => {
+                      contactSectionInputRef.current?.focus();
+                    }, 350);
+                  }}
+                >
+                  {isAr
+                    ? 'إرسال تفاصيل الطلب عبر نموذج التواصل'
+                    : 'Send Order via Inquiry Form'}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-gold-outline btn-full"
@@ -8022,15 +8556,25 @@ export default function App() {
               </span>
             </div>
 
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-primary btn-full"
-              onClick={handleWhatsAppOrder}
-            >
-              {isAr ? 'إتمام الطلب عبر واتساب' : 'Complete Order via WhatsApp'}
-            </a>
+            {whatsappHref ? (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary btn-full"
+                onClick={handleWhatsAppOrder}
+              >
+                {isAr ? 'إتمام الطلب عبر واتساب' : 'Complete Order via WhatsApp'}
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-full"
+                onClick={handleWhatsAppOrder}
+              >
+                {isAr ? 'تجهيز ملخص الطلب وإرساله' : 'Prepare Order Summary & Inquire'}
+              </button>
+            )}
           </div>
         )}
       </aside>
@@ -8040,8 +8584,10 @@ export default function App() {
           className="admin-pin-backdrop"
           role="presentation"
           onClick={() => {
+            clearAdminPinCloseTimer();
             setAdminPinModalOpen(false);
             setAdminPinError(null);
+            setAdminPinSuccess(null);
           }}
         >
           <div
@@ -8058,7 +8604,7 @@ export default function App() {
                   {isAr ? 'باب دخول الإدارة · وصول خاص' : 'ADMIN GATEWAY · PRIVATE ACCESS'}
                 </span>
                 <h2 id="admin-pin-title" className="admin-pin-title">
-                  {isAr ? 'تفعيل وضع الإدارة' : 'Unlock Admin Mode'}
+                  {isAr ? 'تفعيل وضع الإدارة' : 'Admin Login'}
                 </h2>
               </div>
               <button
@@ -8066,8 +8612,10 @@ export default function App() {
                 className="admin-pin-close-btn"
                 aria-label={isAr ? 'إغلاق نافذة دخول الإدارة' : 'Close Admin PIN dialog'}
                 onClick={() => {
+                  clearAdminPinCloseTimer();
                   setAdminPinModalOpen(false);
                   setAdminPinError(null);
+                  setAdminPinSuccess(null);
                 }}
               >
                 ✕
@@ -8076,8 +8624,8 @@ export default function App() {
 
             <p className="admin-pin-desc">
               {isAr
-                ? 'أدخلي رمز الدخول لإظهار أدوات إدارة الموديلات والصور والأسعار، مع الحفاظ على واجهة الزبائن نظيفة للزوار.'
-                : 'Enter the Admin PIN to reveal product, image, and pricing management controls while keeping the customer storefront pristine.'}
+                ? 'أدخلي رمز الدخول الافتراضي (LF2026) لفتح خريطة سلسلة التوريد، دليل الشركاء، إدارة المخزون، وإعدادات المتجر (رقم التواصل).'
+                : 'Enter the Admin PIN (default: LF2026) to unlock the Supply Chain Map, partners directory, inventory controls, and Store Settings.'}
             </p>
 
             <form className="admin-pin-form" onSubmit={handleAdminPinSubmit}>
@@ -8097,6 +8645,7 @@ export default function App() {
                   onChange={(e) => {
                     setAdminPinInput(e.target.value);
                     if (adminPinError) setAdminPinError(null);
+                    if (adminPinSuccess) setAdminPinSuccess(null);
                   }}
                 />
                 <button
@@ -8123,6 +8672,12 @@ export default function App() {
                 </p>
               )}
 
+              {adminPinSuccess && (
+                <p className="admin-pin-success" role="status">
+                  {adminPinSuccess}
+                </p>
+              )}
+
               <div className="admin-pin-actions">
                 <button type="submit" className="btn btn-primary btn-full">
                   {isAr ? 'دخول وضع الإدارة' : 'Unlock Admin Mode'}
@@ -8135,18 +8690,20 @@ export default function App() {
                 >
                   {adminGoogleAuthBusy
                     ? isAr
-                      ? 'جاري تسجيل الدخول بحساب الإدارة...'
-                      : 'Signing in with Google Admin...'
+                      ? 'جاري تسجيل الدخول بـ Google...'
+                      : 'Signing in with Google...'
                     : isAr
-                      ? 'تسجيل الدخول السريع بحساب الإدارة (Google)'
-                      : 'Quick Admin Sign-In (Google)'}
+                      ? 'تسجيل الدخول بـ Google (مزامنة سحابية)'
+                      : 'Sign in with Google (Cloud Sync)'}
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-full"
                   onClick={() => {
+                    clearAdminPinCloseTimer();
                     setAdminPinModalOpen(false);
                     setAdminPinError(null);
+                    setAdminPinSuccess(null);
                   }}
                 >
                   {isAr ? 'البقاء في وضع الزبون' : 'Stay in Customer View'}

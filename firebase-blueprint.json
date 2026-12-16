@@ -1326,6 +1326,34 @@
         "status",
         "createdAt"
       ]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Admin-managed public storefront business contact phone setting (empty string hides direct phone and switches Contact Us to an inquiry form).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contactPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "contactPhone", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -1428,6 +1456,10 @@
     "/erpConfig/{configId}": {
       "schema": { "$ref": "#/entities/ErpConnectorConfig" },
       "description": "Admin-only BI connector URLs and data export metadata."
+    },
+    "/storeSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Admin-managed public storefront contact number settings (single doc 'public')."
     }
   }
 }

@@ -3387,3 +3387,37 @@ export async function updateClientCareStatusInFirestore(
   }
 }
 
+export async function loadStoreContactPhoneFromFirestore(): Promise<string | null> {
+  const docPath = 'storeSettings/public';
+  try {
+    const snap = await getDoc(doc(db, 'storeSettings', 'public'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return typeof data.contactPhone === 'string' ? data.contactPhone.trim().slice(0, 40) : '';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+export async function saveStoreContactPhoneToFirestore(contactPhone: string): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const admin = await isStoreAdmin(user);
+  if (!admin) return false;
+
+  const cleanPhone = contactPhone.trim().slice(0, 40);
+  const docPath = 'storeSettings/public';
+  try {
+    await setDoc(doc(db, 'storeSettings', 'public'), {
+      id: 'public',
+      contactPhone: cleanPhone,
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+

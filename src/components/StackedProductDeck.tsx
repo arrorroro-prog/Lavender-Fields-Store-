@@ -29,7 +29,11 @@ export interface StackedProductDeckProps {
   buildWhatsappHref: (
     piece: CapsulePiece,
     sel: { colorId: ColorId; size: SizeLabel }
-  ) => string;
+  ) => string | null;
+  onRequestPieceInquiry?: (
+    piece: CapsulePiece,
+    sel: { colorId: ColorId; size: SizeLabel }
+  ) => void;
   customPhotos: Record<string, string>;
   brokenImages: Record<string, boolean>;
   onImageError: (pieceId: string) => void;
@@ -56,6 +60,7 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
   onOpenQuickView,
   onAddToBag,
   buildWhatsappHref,
+  onRequestPieceInquiry,
   customPhotos,
   brokenImages,
   onImageError,
@@ -609,32 +614,66 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                       <span>{isAr ? 'أضف إلى الحقيبة' : 'Add to Bag'}</span>
                     </button>
 
-                    <a
-                      href={buildWhatsappHref(piece, currentSelection)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="deck-whatsapp-btn"
-                      tabIndex={isFront ? 0 : -1}
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                      <span>
-                        {isAr ? 'اطلب عبر واتساب' : 'Order WhatsApp'}
-                      </span>
-                    </a>
+                    {(() => {
+                      const waHref = buildWhatsappHref(piece, currentSelection);
+                      if (waHref) {
+                        return (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="deck-whatsapp-btn"
+                            tabIndex={isFront ? 0 : -1}
+                          >
+                            <svg
+                              width="14"
+                              height="14"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                            <span>
+                              {isAr ? 'اطلب عبر واتساب' : 'Order WhatsApp'}
+                            </span>
+                          </a>
+                        );
+                      }
+                      return (
+                        <button
+                          type="button"
+                          className="deck-whatsapp-btn"
+                          tabIndex={isFront ? 0 : -1}
+                          onClick={() =>
+                            onRequestPieceInquiry?.(piece, currentSelection)
+                          }
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>{isAr ? 'استفسار / طلب' : 'Inquire / Order'}</span>
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               </article>

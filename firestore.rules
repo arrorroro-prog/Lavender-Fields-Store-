@@ -163,6 +163,15 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll(['id', 'contactPhone', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'contactPhone', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.contactPhone is string && data.contactPhone.size() <= 40 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
@@ -784,6 +793,25 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'sheetUrl', 'spreadsheetId', 'sheetTitle', 'productCount', 'updatedBy', 'updatedAt'
+        ]);
+    }
+
+    // Storefront Contact Settings (Admin-editable business phone; empty string keeps number private)
+    match /storeSettings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list, delete: if false;
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(settingId) &&
+        isValidStoreSettings(incoming()) &&
+        incoming().id == settingId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(settingId) &&
+        isValidStoreSettings(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'contactPhone', 'updatedBy', 'updatedAt'
         ]);
     }
 

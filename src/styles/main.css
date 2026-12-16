@@ -4208,7 +4208,7 @@ html[dir="rtl"] .story-pillar-title {
 }
 
 /* ==========================================================================
-   CONTACT SECTION (Concierge 0982131554 & Direct WhatsApp)
+   CONTACT SECTION (Dynamic Storefront Phone & Private Inquiry Form)
    ========================================================================== */
 .contact-section {
   padding-block: clamp(72px, 8vw, 112px);
@@ -4271,6 +4271,116 @@ html[dir="rtl"] .contact-tile-value.is-text {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.contact-inquiry-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+}
+
+.contact-inquiry-head strong {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+html[dir="rtl"] .contact-inquiry-head strong {
+  font-family: var(--font-display-ar);
+}
+
+.contact-inquiry-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.contact-inquiry-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.contact-inquiry-field input,
+.contact-inquiry-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--card-bg);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: inherit;
+  transition: border-color 160ms var(--ease-out);
+}
+
+.contact-inquiry-field input:focus,
+.contact-inquiry-field textarea:focus {
+  outline: none;
+  border-color: var(--lavender-deep, var(--gold));
+}
+
+.contact-inquiry-alert {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+}
+
+.contact-inquiry-alert.is-error {
+  border-color: #c25555;
+  background: rgba(194, 85, 85, 0.08);
+  color: #a93838;
+}
+
+.contact-inquiry-alert.is-success {
+  border-color: #4d8a5c;
+  background: rgba(77, 138, 92, 0.1);
+  color: #2f6b3e;
+}
+
+.store-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.store-settings-status-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.store-settings-status-badge.is-published {
+  border-color: #4d8a5c;
+  background: rgba(77, 138, 92, 0.1);
+  color: #2f6b3e;
+}
+
+.store-settings-status-badge.is-private {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.store-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.store-settings-clear-row {
+  display: flex;
+  justify-content: flex-start;
 }
 
 /* ==========================================================================
@@ -4741,18 +4851,27 @@ html[dir="rtl"] .footer-brand {
 }
 
 .footer-admin-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: transparent;
   color: var(--text-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   opacity: 0.72;
   cursor: pointer;
   transition: opacity 160ms var(--ease-out), border-color 160ms var(--ease-out), background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+
+.footer-admin-label {
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .footer-admin-btn:hover,
@@ -10895,6 +11014,23 @@ html[dir="rtl"] .admin-pin-title {
 
 html.dark .admin-pin-error {
   color: #FCA5A5;
+}
+
+.admin-pin-success {
+  margin: 2px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid #86EFAC;
+  background: #DCFCE7;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #166534;
+}
+
+html.dark .admin-pin-success {
+  border-color: rgba(134, 239, 172, 0.35);
+  background: rgba(22, 101, 52, 0.25);
+  color: #86EFAC;
 }
 
 .admin-pin-actions {
