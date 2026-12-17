@@ -1202,7 +1202,9 @@ function sanitizeErpLine(line: ErpLineSummary): ErpLineSummary {
   };
 }
 
-export const PRODUCTION_CYCLES_COLLECTION = 'production_cycles';
+export const MONTHLY_CYCLES_COLLECTION = 'monthly_cycles';
+export const LEGACY_PRODUCTION_CYCLES_COLLECTION = 'production_cycles';
+export const PRODUCTION_CYCLES_COLLECTION = MONTHLY_CYCLES_COLLECTION;
 
 function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
   const validLineIds: ReadonlySet<string> = new Set([
@@ -1231,31 +1233,44 @@ function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
     retailPriceSyp: Math.max(0, Number(item.retailPriceSyp) || 0),
     uncollectedUsd: Math.max(0, Number(item.uncollectedUsd) || 0),
   };
-  if (
+  const shippingPkgUsd =
     typeof item.shippingPackagingUsd === 'number' &&
     Number.isFinite(item.shippingPackagingUsd) &&
     item.shippingPackagingUsd >= 0
-  ) {
-    cleaned.shippingPackagingUsd = Math.min(
-      10000,
-      Math.round(item.shippingPackagingUsd * 100) / 100
-    );
-  }
+      ? Math.min(10000, Math.round(item.shippingPackagingUsd * 100) / 100)
+      : 0;
+  cleaned.shippingPackagingUsd = shippingPkgUsd;
+
   if (typeof item.saleDate === 'string' && item.saleDate.trim()) {
     cleaned.saleDate = item.saleDate.trim().slice(0, 64);
   }
-  if (typeof item.unitPriceUsd === 'number' && Number.isFinite(item.unitPriceUsd) && item.unitPriceUsd >= 0) {
-    cleaned.unitPriceUsd = Math.round(item.unitPriceUsd * 100) / 100;
-  }
-  if (typeof item.unitCostUsd === 'number' && Number.isFinite(item.unitCostUsd) && item.unitCostUsd >= 0) {
-    cleaned.unitCostUsd = Math.round(item.unitCostUsd * 100) / 100;
-  }
-  if (typeof item.soldAmountUsd === 'number' && Number.isFinite(item.soldAmountUsd) && item.soldAmountUsd >= 0) {
-    cleaned.soldAmountUsd = Math.round(item.soldAmountUsd * 100) / 100;
-  }
-  if (typeof item.netProfitUsd === 'number' && Number.isFinite(item.netProfitUsd)) {
-    cleaned.netProfitUsd = Math.round(item.netProfitUsd * 100) / 100;
-  }
+  const exRateFallback = EXCHANGE_RATE_OLD_SYP;
+  cleaned.unitPriceUsd =
+    typeof item.unitPriceUsd === 'number' &&
+    Number.isFinite(item.unitPriceUsd) &&
+    item.unitPriceUsd >= 0
+      ? Math.round(item.unitPriceUsd * 100) / 100
+      : Math.round((cleaned.retailPriceSyp / exRateFallback) * 100) / 100;
+  cleaned.unitCostUsd =
+    typeof item.unitCostUsd === 'number' &&
+    Number.isFinite(item.unitCostUsd) &&
+    item.unitCostUsd >= 0
+      ? Math.round(item.unitCostUsd * 100) / 100
+      : Math.round((cleaned.unitCostSyp / exRateFallback) * 100) / 100;
+  cleaned.soldAmountUsd =
+    typeof item.soldAmountUsd === 'number' &&
+    Number.isFinite(item.soldAmountUsd) &&
+    item.soldAmountUsd >= 0
+      ? Math.round(item.soldAmountUsd * 100) / 100
+      : Math.round(cleaned.unitPriceUsd * cleaned.soldUnits * 100) / 100;
+  cleaned.netProfitUsd =
+    typeof item.netProfitUsd === 'number' && Number.isFinite(item.netProfitUsd)
+      ? Math.round(item.netProfitUsd * 100) / 100
+      : Math.round(
+          (cleaned.unitPriceUsd - cleaned.unitCostUsd - shippingPkgUsd) *
+            cleaned.soldUnits *
+            100
+        ) / 100;
   return cleaned;
 }
 
@@ -1473,7 +1488,7 @@ function buildProductionCycleMutablePayload(
 }
 
 /**
- * Loads strictly ONE month document from `production_cycles/{year_month}`.
+ * Loads strictly ONE month document from `monthly_cycles/{year_month}` (with fallback to legacy `production_cycles/{year_month}`).
  * Returns null if that month has never been saved to Firestore (never falls back to other months).
  */
 export async function loadSingleProductionCycleFromFirestore(
@@ -1486,11 +1501,20 @@ export async function loadSingleProductionCycleFromFirestore(
   if (!admin) return null;
 
   const { monthKey } = parseMonthKeyParts(monthKeyInput);
-  const path = `${PRODUCTION_CYCLES_COLLECTION}/${monthKey}`;
+  const path = `${MONTHLY_CYCLES_COLLECTION}/${monthKey}`;
   try {
-    const snap = await getDoc(doc(db, PRODUCTION_CYCLES_COLLECTION, monthKey));
-    if (!snap.exists()) return null;
-    return mapDocToProductionCycle(snap.id, snap.data() as Record<string, unknown>);
+    const snap = await getDoc(doc(db, MONTHLY_CYCLES_COLLECTION, monthKey));
+    if (snap.exists()) {
+      return mapDocToProductionCycle(snap.id, snap.data() as Record<string, unknown>);
+    }
+    const legacySnap = await getDoc(
+      doc(db, LEGACY_PRODUCTION_CYCLES_COLLECTION, monthKey)
+    );
+    if (!legacySnap.exists()) return null;
+    return mapDocToProductionCycle(
+      legacySnap.id,
+      legacySnap.data() as Record<string, unknown>
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -1506,27 +1530,41 @@ export async function loadProductionCyclesFromFirestore(): Promise<
   if (!admin) return null;
 
   try {
-    const snap = await getDocs(
-      query(collection(db, PRODUCTION_CYCLES_COLLECTION), limit(36))
-    );
-    if (snap.empty) return null;
+    const [primarySnap, legacySnap] = await Promise.all([
+      getDocs(query(collection(db, MONTHLY_CYCLES_COLLECTION), limit(36))),
+      getDocs(query(collection(db, LEGACY_PRODUCTION_CYCLES_COLLECTION), limit(36))),
+    ]);
 
-    const list: ErpMonthCycle[] = snap.docs
-      .map((docSnap) =>
-        mapDocToProductionCycle(docSnap.id, docSnap.data() as Record<string, unknown>)
-      )
-      .sort((a, b) => a.year - b.year || a.monthIndex - b.monthIndex);
+    const byMonth = new Map<string, ErpMonthCycle>();
+    legacySnap.docs.forEach((docSnap) => {
+      const mapped = mapDocToProductionCycle(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>
+      );
+      byMonth.set(mapped.monthKey, mapped);
+    });
+    primarySnap.docs.forEach((docSnap) => {
+      const mapped = mapDocToProductionCycle(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>
+      );
+      byMonth.set(mapped.monthKey, mapped);
+    });
+
+    const list = Array.from(byMonth.values()).sort(
+      (a, b) => a.year - b.year || a.monthIndex - b.monthIndex
+    );
 
     return list.length > 0 ? list : null;
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, PRODUCTION_CYCLES_COLLECTION);
+    handleFirestoreError(error, OperationType.LIST, MONTHLY_CYCLES_COLLECTION);
   }
 }
 
 export const loadErpCyclesFromFirestore = loadProductionCyclesFromFirestore;
 
 /**
- * Saves/overwrites strictly ONE active month's document in `production_cycles/{year_month}`
+ * Saves/overwrites strictly ONE active month's document in `monthly_cycles/{year_month}`
  * without touching or duplicating any other months.
  */
 export async function saveSingleProductionCycleToFirestore(
@@ -1549,9 +1587,42 @@ export async function saveSingleProductionCycleToFirestore(
   const { monthKey, year, monthIndex } = parseMonthKeyParts(
     cycle.monthKey || cycle.id
   );
-  const mutablePayload = buildProductionCycleMutablePayload(cycle, user.uid);
-  const ref = doc(db, PRODUCTION_CYCLES_COLLECTION, monthKey);
-  const path = `${PRODUCTION_CYCLES_COLLECTION}/${monthKey}`;
+  const exRate = cycle.exchangeRateSyp > 0 ? cycle.exchangeRateSyp : EXCHANGE_RATE_OLD_SYP;
+  const enrichedCycle: ErpMonthCycle = {
+    ...cycle,
+    modelsInventory: cycle.modelsInventory.map((m) => {
+      const unitCostUsd =
+        typeof m.unitCostUsd === 'number' && m.unitCostUsd >= 0
+          ? m.unitCostUsd
+          : Math.round((m.unitCostSyp / exRate) * 100) / 100;
+      const unitPriceUsd =
+        typeof m.unitPriceUsd === 'number' && m.unitPriceUsd >= 0
+          ? m.unitPriceUsd
+          : Math.round((m.retailPriceSyp / exRate) * 100) / 100;
+      const shippingPackagingUsd =
+        typeof m.shippingPackagingUsd === 'number' && m.shippingPackagingUsd >= 0
+          ? Math.round(m.shippingPackagingUsd * 100) / 100
+          : 0;
+      return {
+        ...m,
+        unitCostUsd,
+        unitPriceUsd,
+        shippingPackagingUsd,
+        soldAmountUsd:
+          typeof m.soldAmountUsd === 'number' && m.soldAmountUsd >= 0
+            ? Math.round(m.soldAmountUsd * 100) / 100
+            : Math.round(unitPriceUsd * m.soldUnits * 100) / 100,
+        netProfitUsd:
+          Math.round(
+            (unitPriceUsd - unitCostUsd - shippingPackagingUsd) * m.soldUnits * 100
+          ) / 100,
+      };
+    }),
+  };
+
+  const mutablePayload = buildProductionCycleMutablePayload(enrichedCycle, user.uid);
+  const ref = doc(db, MONTHLY_CYCLES_COLLECTION, monthKey);
+  const path = `${MONTHLY_CYCLES_COLLECTION}/${monthKey}`;
 
   try {
     const snap = await getDoc(ref);

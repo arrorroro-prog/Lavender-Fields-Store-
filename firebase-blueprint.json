@@ -1614,7 +1614,11 @@
     },
     "/production_cycles/{year_month}": {
       "schema": { "$ref": "#/entities/ErpCycle" },
-      "description": "Strictly isolated monthly production, cost, sales, and inventory cycle documents keyed by YYYY-MM (e.g., 2026-11, 2026-12, 2027-01)."
+      "description": "Legacy strictly isolated monthly production, cost, sales, and inventory cycle documents keyed by YYYY-MM."
+    },
+    "/monthly_cycles/{year_month}": {
+      "schema": { "$ref": "#/entities/ErpCycle" },
+      "description": "Primary Cloud Firestore monthly production, pricing, shipping/packaging costs, sales, and standardized SKU inventory cycle documents keyed by YYYY-MM (e.g., 2026-11, 2026-12, 2027-01)."
     },
     "/erpConfig/{configId}": {
       "schema": { "$ref": "#/entities/ErpConnectorConfig" },

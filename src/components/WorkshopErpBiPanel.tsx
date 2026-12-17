@@ -26,6 +26,16 @@ import {
   sanitizeOverheadBreakdown,
   sypToUsd,
 } from '../data/erpSystem';
+import {
+  buildStandardizedSku,
+  CAPSULE_LINE_SKU_PRESETS,
+  CapsuleLineSkuPreset,
+  isValidStandardizedSku,
+  SKU_COLOR_OPTIONS,
+  SKU_MODEL_NUMBERS,
+  SKU_SIZES,
+  suggestStandardizedSkuFromLegacy,
+} from '../data/skuArchitecture';
 import { isValidGoogleSheetsInput } from '../data/sheetsCatalog';
 
 interface WorkshopErpBiPanelProps {
@@ -275,6 +285,24 @@ export function WorkshopErpBiPanel({
     isError?: boolean;
   } | null>(null);
 
+  // 6-Part Standardized SKU Builder State (LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE])
+  const [skuPresetId, setSkuPresetId] =
+    useState<CapsuleLineSkuPreset['id']>('denim');
+  const [skuFabric, setSkuFabric] = useState<string>('DN');
+  const [skuStyle, setSkuStyle] = useState<string>('WD');
+  const [skuColor, setSkuColor] = useState<string>('NY');
+  const [skuModelNum, setSkuModelNum] = useState<string>('01');
+  const [skuSize, setSkuSize] = useState<string>('M');
+  const [customSkuInput, setCustomSkuInput] = useState<string>('LF-DN-WD-NY-01-M');
+  const [newSkuNameAr, setNewSkuNameAr] = useState<string>('');
+  const [newSkuNameEn, setNewSkuNameEn] = useState<string>('');
+  const [newSkuCostUsd, setNewSkuCostUsd] = useState<number>(12);
+  const [newSkuSellUsd, setNewSkuSellUsd] = useState<number>(24);
+  const [newSkuShippingUsd, setNewSkuShippingUsd] = useState<number>(1.5);
+  const [newSkuProduced, setNewSkuProduced] = useState<number>(12);
+  const [editingSkuRowKey, setEditingSkuRowKey] = useState<string | null>(null);
+  const [editingSkuDraft, setEditingSkuDraft] = useState<string>('');
+
   useEffect(() => {
     const source = shippingRates && shippingRates.length > 0 ? shippingRates : DEFAULT_SHIPPING_RATES;
     const byId = new Map(source.map((r) => [r.id, r]));
@@ -422,7 +450,7 @@ export function WorkshopErpBiPanel({
     };
   }, [activeCycle, exchangeRate]);
 
-  // Bar Chart data (models in selected cycle)
+  // Bar Chart data (Net Revenue, Shipping & Packaging Costs, True Net Profit per model)
   const chartModels = useMemo(() => {
     const list = sanitizeModelsInventoryList(activeCycle?.modelsInventory).slice(0, 9);
     return list.map((m) => {
@@ -430,23 +458,24 @@ export function WorkshopErpBiPanel({
         m.unitCostUsd ?? sypToUsd(m.unitCostSyp, exchangeRate);
       const retailUnitUsd =
         m.unitPriceUsd ?? sypToUsd(m.retailPriceSyp, exchangeRate);
-      const hasActualSales = (m.soldAmountUsd ?? 0) > 0 && m.soldUnits > 0;
-      const totalCostUsd = hasActualSales
-        ? unitCostUsd * m.soldUnits
-        : unitCostUsd * m.producedUnits;
-      const totalRetailUsd = hasActualSales
-        ? (m.soldAmountUsd ?? retailUnitUsd * m.soldUnits)
-        : retailUnitUsd * m.producedUnits;
-      const profitUsd =
-        m.netProfitUsd !== undefined
-          ? Math.max(0, m.netProfitUsd)
-          : Math.max(0, totalRetailUsd - totalCostUsd);
+      const shippingUnitUsd = getModelUnitShippingUsd(m);
+      const hasActualSales = m.soldUnits > 0;
+      const basisUnits = hasActualSales ? m.soldUnits : m.producedUnits;
+      const netRevenueUsd = hasActualSales
+        ? (m.soldAmountUsd ?? Math.round(retailUnitUsd * m.soldUnits * 100) / 100)
+        : Math.round(retailUnitUsd * m.producedUnits * 100) / 100;
+      const shippingCostUsd =
+        Math.round(shippingUnitUsd * basisUnits * 100) / 100;
+      const trueNetProfitUsd = Math.max(
+        0,
+        Math.round((retailUnitUsd - unitCostUsd - shippingUnitUsd) * basisUnits * 100) / 100
+      );
       return {
         sku: m.sku,
         label: isAr ? m.nameAr : m.nameEn,
-        totalCostUsd,
-        totalRetailUsd,
-        profitUsd,
+        netRevenueUsd,
+        shippingCostUsd,
+        trueNetProfitUsd,
       };
     });
   }, [activeCycle, exchangeRate, isAr]);
@@ -455,16 +484,20 @@ export function WorkshopErpBiPanel({
     () =>
       Math.max(
         100,
-        ...chartModels.map((c) => Math.max(c.totalRetailUsd, c.totalCostUsd))
+        ...chartModels.map((c) =>
+          Math.max(c.netRevenueUsd, c.shippingCostUsd, c.trueNetProfitUsd)
+        )
       ),
     [chartModels]
   );
 
-  // 12-Month Growth Line Chart points strictly for the selected year
+  // 12-Month Trajectory Line Chart (Net Revenue, Shipping & Packaging Costs, True Net Profit)
   const monthlySeries = useMemo(
     () =>
       yearMonthMetaList.map((meta) => {
         const c = sortedYearCycles.find((item) => item.monthKey === meta.monthKey);
+        const ex = c?.exchangeRateSyp || 15833;
+        const cleanModels = sanitizeModelsInventoryList(c?.modelsInventory);
         const produced = c
           ? c.linesSummary.reduce((s, l) => s + l.producedUnits, 0)
           : 0;
@@ -472,12 +505,36 @@ export function WorkshopErpBiPanel({
           ? (c.monthlySummarySalesUsd ??
             c.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0))
           : 0;
+        const shippingCostUsd = c
+          ? Math.round(
+              cleanModels.reduce(
+                (s, m) => s + getModelUnitShippingUsd(m) * m.soldUnits,
+                0
+              ) * 100
+            ) / 100
+          : 0;
+        const modelsNetProfit = cleanModels.reduce(
+          (s, m) => s + computeModelNetProfitUsd(m, ex),
+          0
+        );
+        const lineRetailProfit = c
+          ? c.linesSummary.reduce((s, l) => s + l.targetRetailProfitUsd, 0)
+          : 0;
+        const netProfitUsd = c
+          ? c.monthlySummaryProfitUsd !== undefined
+            ? Math.round((c.monthlySummaryProfitUsd - shippingCostUsd) * 100) / 100
+            : cleanModels.length > 0
+              ? Math.round(modelsNetProfit * 100) / 100
+              : Math.round(lineRetailProfit * 100) / 100
+          : 0;
         return {
           monthIndex: meta.monthIndex,
           monthKey: meta.monthKey,
           shortLabel: isAr ? meta.ar : meta.shortEn,
           produced,
-          salesUsd,
+          salesUsd: Math.round(salesUsd * 100) / 100,
+          shippingCostUsd,
+          netProfitUsd: Math.max(0, netProfitUsd),
           isActive: c?.isActiveCycle ?? false,
         };
       }),
@@ -571,6 +628,174 @@ export function WorkshopErpBiPanel({
         : field === 'shippingPackagingUsd'
           ? `Updated shipping/packaging cost for ${sku} and recalculated Net Profit.`
           : `Updated ${sku} stock & sales for ${activeCycle.monthKey}.`
+    );
+  };
+
+  const recomputeCycleLinesFromModels = (
+    baseLines: ErpLineSummary[],
+    modelsList: ErpModelStockItem[],
+    exRate: number
+  ): ErpLineSummary[] =>
+    baseLines.map((line) => {
+      const lineModels = modelsList.filter((m) => m.lineId === line.lineId);
+      if (lineModels.length === 0) return line;
+      const lineSoldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
+      const lineProducedUnits = lineModels.reduce((s, m) => s + m.producedUnits, 0);
+      const lineUncollected = lineModels.reduce((s, m) => s + m.uncollectedUsd, 0);
+      const lineRealizedUsd = lineModels.reduce(
+        (s, m) =>
+          s +
+          (m.soldAmountUsd !== undefined
+            ? m.soldAmountUsd
+            : (m.unitPriceUsd ?? sypToUsd(m.retailPriceSyp, exRate)) * m.soldUnits),
+        0
+      );
+      const lineRemainingUsd = lineModels.reduce(
+        (s, m) =>
+          s +
+          (m.unitCostUsd ?? sypToUsd(m.unitCostSyp, exRate)) *
+            Math.max(0, m.producedUnits - m.soldUnits),
+        0
+      );
+      const lineRetailProfitUsd = lineModels.reduce(
+        (s, m) => s + computeModelNetProfitUsd(m, exRate),
+        0
+      );
+      return {
+        ...line,
+        producedUnits: lineProducedUnits,
+        soldUnits: lineSoldUnits,
+        uncollectedUsd: Math.round(lineUncollected * 100) / 100,
+        realizedSalesUsd: Math.round(lineRealizedUsd * 100) / 100,
+        remainingStockValueUsd: Math.round(lineRemainingUsd * 100) / 100,
+        targetRetailProfitUsd: Math.round(lineRetailProfitUsd * 100) / 100,
+      };
+    });
+
+  const handleRenameModelSku = (oldSku: string, nextSkuRaw: string) => {
+    if (!activeCycle || selectedTab === 'annual') return;
+    const cleanNextSku = nextSkuRaw.trim().toUpperCase();
+    if (!isValidStandardizedSku(cleanNextSku)) {
+      setLocalNotice(
+        isAr
+          ? 'صيغة الكود يجب أن تطابق المعيار السداسي: LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE] (مثال: LF-DN-WD-NY-01-M).'
+          : 'SKU must match LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE] (e.g., LF-DN-WD-NY-01-M).'
+      );
+      return;
+    }
+    if (
+      cleanNextSku !== oldSku &&
+      activeCycle.modelsInventory.some(
+        (m) => m.sku.trim().toUpperCase() === cleanNextSku
+      )
+    ) {
+      setLocalNotice(
+        isAr
+          ? `الكود ${cleanNextSku} موجود مسبقاً في جدول المخزون.`
+          : `SKU ${cleanNextSku} already exists in inventory.`
+      );
+      return;
+    }
+    const nextModels = activeCycle.modelsInventory.map((m) =>
+      m.sku === oldSku ? { ...m, sku: cleanNextSku } : m
+    );
+    onUpdateCycle({
+      ...activeCycle,
+      modelsInventory: nextModels,
+    });
+    setEditingSkuRowKey(null);
+    setLocalNotice(
+      isAr
+        ? `تم اعتماد الكود المعياري ${cleanNextSku} وحفظه في دورة ${activeCycle.monthKey}.`
+        : `Updated SKU to standardized code ${cleanNextSku} in ${activeCycle.monthKey}.`
+    );
+  };
+
+  const handleAddStandardizedSkuVariant = () => {
+    if (!activeCycle || selectedTab === 'annual') return;
+    const cleanSku = customSkuInput.trim().toUpperCase();
+    if (!isValidStandardizedSku(cleanSku)) {
+      setLocalNotice(
+        isAr
+          ? 'يرجى التأكد من صحة صيغة الكود السداسي: LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE].'
+          : 'Please ensure the SKU matches LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE].'
+      );
+      return;
+    }
+    if (
+      activeCycle.modelsInventory.some(
+        (m) => m.sku.trim().toUpperCase() === cleanSku
+      )
+    ) {
+      setLocalNotice(
+        isAr
+          ? `الموديل ${cleanSku} مضاف مسبقاً في جدول ${activeCycle.monthKey}.`
+          : `SKU ${cleanSku} already exists in ${activeCycle.monthKey}.`
+      );
+      return;
+    }
+
+    const activePreset =
+      CAPSULE_LINE_SKU_PRESETS.find((p) => p.id === skuPresetId) ??
+      CAPSULE_LINE_SKU_PRESETS[0];
+    const selectedStyleMeta = activePreset.styleOptions.find(
+      (s) => s.code === skuStyle
+    );
+    const costUsd = Math.max(0, Math.round((Number(newSkuCostUsd) || 0) * 100) / 100);
+    const sellUsd = Math.max(0, Math.round((Number(newSkuSellUsd) || 0) * 100) / 100);
+    const shipUsd = Math.max(
+      0,
+      Math.round((Number(newSkuShippingUsd) || 0) * 100) / 100
+    );
+    const producedQty = Math.max(0, Math.round(Number(newSkuProduced) || 0));
+    const unitCostSyp = Math.round(costUsd * exchangeRate);
+    const retailPriceSyp = Math.round(sellUsd * exchangeRate);
+    const wholesalePriceSyp = Math.round(unitCostSyp * 1.15);
+
+    const newItem: ErpModelStockItem = {
+      sku: cleanSku,
+      nameAr:
+        newSkuNameAr.trim() ||
+        `${activePreset.ar.split(' (')[0]} ${selectedStyleMeta?.ar.split(' (')[0] ?? ''}`.trim(),
+      nameEn:
+        newSkuNameEn.trim() ||
+        `${activePreset.en.split(' (')[0]} ${selectedStyleMeta?.en.split(' (')[0] ?? ''}`.trim(),
+      lineId: activePreset.erpLineId,
+      categoryEn: activePreset.storeCategory,
+      fabricEn: activePreset.defaultFabricEn,
+      fabricAr: activePreset.defaultFabricAr,
+      sizeSummary: skuSize,
+      producedUnits: producedQty,
+      soldUnits: 0,
+      unitCostSyp,
+      wholesalePriceSyp,
+      retailPriceSyp,
+      unitCostUsd: costUsd,
+      unitPriceUsd: sellUsd,
+      shippingPackagingUsd: shipUsd,
+      uncollectedUsd: 0,
+      soldAmountUsd: 0,
+      netProfitUsd: 0,
+    };
+
+    const nextModels = [...activeCycle.modelsInventory, newItem];
+    const nextLines = recomputeCycleLinesFromModels(
+      activeCycle.linesSummary,
+      nextModels,
+      exchangeRate
+    );
+    onUpdateCycle({
+      ...activeCycle,
+      isActiveCycle: true,
+      modelsInventory: nextModels,
+      linesSummary: nextLines,
+    });
+    setNewSkuNameAr('');
+    setNewSkuNameEn('');
+    setLocalNotice(
+      isAr
+        ? `تمت إضافة الصنف المعياري ${cleanSku} إلى مخزون ${activeCycle.monthKey}. اضغطي "حفظ ومزامنة الدورات في Firebase" لرفعه لـ monthly_cycles.`
+        : `Added standardized SKU ${cleanSku} to ${activeCycle.monthKey} inventory.`
     );
   };
 
@@ -726,27 +951,33 @@ export function WorkshopErpBiPanel({
       ? String(selectedYear)
       : yearMonthMetaList.find((m) => m.monthIndex === activeCycle.monthIndex)?.en ?? activeCycle.monthKey;
 
-  const maxLineProduced = Math.max(
-    1,
-    ...monthlySeries.map((m) => m.produced)
+  const maxLineUsd = Math.max(
+    100,
+    ...monthlySeries.map((m) =>
+      Math.max(m.salesUsd, m.shippingCostUsd, m.netProfitUsd)
+    )
   );
-  const maxLineSalesUsd = Math.max(
-    1,
-    ...monthlySeries.map((m) => m.salesUsd)
-  );
-
-  const lineSvgPointsProd = monthlySeries
-    .map((m, idx) => {
-      const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
-      const y = 148 - (m.produced / maxLineProduced) * 114;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
 
   const lineSvgPointsSales = monthlySeries
     .map((m, idx) => {
       const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
-      const y = 148 - (m.salesUsd / maxLineSalesUsd) * 114;
+      const y = 148 - (m.salesUsd / maxLineUsd) * 114;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  const lineSvgPointsShipping = monthlySeries
+    .map((m, idx) => {
+      const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
+      const y = 148 - (m.shippingCostUsd / maxLineUsd) * 114;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  const lineSvgPointsProfit = monthlySeries
+    .map((m, idx) => {
+      const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
+      const y = 148 - (m.netProfitUsd / maxLineUsd) * 114;
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     })
     .join(' ');
@@ -882,8 +1113,8 @@ export function WorkshopErpBiPanel({
                   ? 'سجّلي الدخول بحساب الإدارة لحفظ التغييرات في Firebase'
                   : 'Sign in with verified Admin Google account to sync Firebase'
                 : isAr
-                  ? `حفظ سجل ${activeCycle.monthKey} فقط في production_cycles/${activeCycle.monthKey}`
-                  : `Save only production_cycles/${activeCycle.monthKey}`
+                  ? `حفظ سجل ${activeCycle.monthKey} فقط في monthly_cycles/${activeCycle.monthKey}`
+                  : `Save only monthly_cycles/${activeCycle.monthKey}`
             }
           >
             {isAr
@@ -1206,25 +1437,25 @@ export function WorkshopErpBiPanel({
 
       {/* 3 Executive Investor SVG Charts */}
       <section className="bi-charts-grid" aria-label={isAr ? 'رسوم ذكاء الأعمال' : 'Executive BI Charts'}>
-        {/* Chart 1: Grouped Bar Chart (All-In Cost vs Target Retail vs Profit) */}
+        {/* Chart 1: Grouped Bar Chart (Net Revenue vs Shipping/Pkg Costs vs True Net Profit) */}
         <article className="sheets-section-card bi-chart-card">
           <div className="bi-chart-head">
             <h4 className="sheets-section-title">
               {isAr
-                ? 'تحليل التكلفة مقابل مبيعات المفرق والأرباح'
-                : 'Model Cost vs Target Retail & Net Profit'}
+                ? 'إجمالي المبيعات مقابل تكاليف الشحن وصافي الربح الفعلي'
+                : 'Net Revenue, Shipping/Pkg Costs & True Net Profit'}
             </h4>
             <span className="bi-chart-caption">
               {hoveredModelSku
                 ? (() => {
                     const m = chartModels.find((x) => x.sku === hoveredModelSku);
                     return m
-                      ? `${m.sku}: ${fmt(m.totalCostUsd)} → ${fmt(m.totalRetailUsd)}`
+                      ? `${m.sku}: ${fmt(m.netRevenueUsd)} · ${isAr ? 'شحن' : 'Ship'} -${fmt(m.shippingCostUsd)} · ${isAr ? 'صافي' : 'Net'} ${fmt(m.trueNetProfitUsd)}`
                       : '';
                   })()
                 : isAr
-                  ? 'مرري المؤشر فوق أي عمود للتفاصيل'
-                  : 'Hover bars for exact breakdown'}
+                  ? 'مرري المؤشر لعرض تأثير الشحن على صافي الربح'
+                  : 'Hover bars to see shipping impact on profit'}
             </span>
           </div>
 
@@ -1238,9 +1469,18 @@ export function WorkshopErpBiPanel({
                 const slotW = 415 / Math.max(1, chartModels.length);
                 const x0 = 34 + idx * slotW;
                 const barW = Math.min(11, Math.max(6, slotW * 0.25));
-                const hCost = Math.max(4, (item.totalCostUsd / maxBarValueUsd) * 124);
-                const hRetail = Math.max(4, (item.totalRetailUsd / maxBarValueUsd) * 124);
-                const hProfit = Math.max(3, (item.profitUsd / maxBarValueUsd) * 124);
+                const hRev =
+                  item.netRevenueUsd > 0
+                    ? Math.max(4, (item.netRevenueUsd / maxBarValueUsd) * 124)
+                    : 2;
+                const hShip =
+                  item.shippingCostUsd > 0
+                    ? Math.max(4, (item.shippingCostUsd / maxBarValueUsd) * 124)
+                    : 2;
+                const hProfit =
+                  item.trueNetProfitUsd > 0
+                    ? Math.max(4, (item.trueNetProfitUsd / maxBarValueUsd) * 124)
+                    : 2;
                 const isHovered = hoveredModelSku === item.sku;
                 return (
                   <g
@@ -1251,19 +1491,19 @@ export function WorkshopErpBiPanel({
                   >
                     <rect
                       x={x0}
-                      y={150 - hCost}
+                      y={150 - hRev}
                       width={barW}
-                      height={hCost}
+                      height={hRev}
                       rx="2"
-                      fill={isHovered ? '#6E4C66' : '#A6947A'}
+                      fill={isHovered ? '#2F2C2A' : '#4A3945'}
                     />
                     <rect
                       x={x0 + barW + 2}
-                      y={150 - hRetail}
+                      y={150 - hShip}
                       width={barW}
-                      height={hRetail}
+                      height={hShip}
                       rx="2"
-                      fill={isHovered ? '#2F2C2A' : '#4A3945'}
+                      fill={isHovered ? '#B45309' : '#D97706'}
                     />
                     <rect
                       x={x0 + (barW + 2) * 2}
@@ -1271,17 +1511,17 @@ export function WorkshopErpBiPanel({
                       width={barW}
                       height={hProfit}
                       rx="2"
-                      fill="#7A6888"
+                      fill={isHovered ? '#166534' : '#255237'}
                     />
                     <text
                       x={x0 + barW * 1.4}
                       y="168"
                       textAnchor="middle"
-                      fontSize="8.5"
+                      fontSize="8"
                       fill="#5D5852"
                       fontFamily="monospace"
                     >
-                      {item.sku.replace('LF-', '')}
+                      {item.sku.replace('LF-', '').slice(0, 10)}
                     </text>
                   </g>
                 );
@@ -1289,16 +1529,16 @@ export function WorkshopErpBiPanel({
             </svg>
             <div className="bi-chart-legend">
               <span>
-                <i style={{ background: '#A6947A' }} />
-                {isAr ? 'التكلفة الشاملة' : 'All-In Cost'}
-              </span>
-              <span>
                 <i style={{ background: '#4A3945' }} />
-                {isAr ? 'مبيعات المفرق' : 'Target Retail'}
+                {isAr ? 'إجمالي المبيعات' : 'Net Revenue'}
               </span>
               <span>
-                <i style={{ background: '#7A6888' }} />
-                {isAr ? 'صافي الربح' : 'Net Profit'}
+                <i style={{ background: '#D97706' }} />
+                {isAr ? 'تكاليف الشحن والتغليف' : 'Shipping & Packaging Costs'}
+              </span>
+              <span>
+                <i style={{ background: '#255237' }} />
+                {isAr ? 'صافي الربح الفعلي' : 'True Net Profit'}
               </span>
             </div>
           </div>
@@ -1493,13 +1733,13 @@ export function WorkshopErpBiPanel({
           )}
         </article>
 
-        {/* Chart 3: 12-Month Growth Trajectory Line Chart */}
+        {/* Chart 3: 12-Month Net Revenue, Shipping Costs & True Net Profit Trajectory */}
         <article className="sheets-section-card bi-chart-card is-span-2">
           <div className="bi-chart-head">
             <h4 className="sheets-section-title">
               {isAr
-                ? `منحنى نمو الإنتاج والمبيعات عبر الـ 12 شهراً (${selectedYear})`
-                : `12-Month Production & Sales Growth Trajectory (${selectedYear})`}
+                ? `منحنى المبيعات وتكاليف الشحن وصافي الربح الفعلي (${selectedYear})`
+                : `12-Month Net Revenue, Shipping Costs & True Net Profit (${selectedYear})`}
             </h4>
             <span className="bi-chart-caption">
               {hoveredLineMonth
@@ -1508,12 +1748,12 @@ export function WorkshopErpBiPanel({
                       (m) => m.monthIndex === hoveredLineMonth
                     );
                     return pt
-                      ? `${pt.shortLabel}: ${pt.produced} ${isAr ? 'قطعة' : 'pcs'} · ${fmt(pt.salesUsd)}`
+                      ? `${pt.shortLabel}: ${fmt(pt.salesUsd)} ${isAr ? 'مبيعات' : 'Sales'} · -${fmt(pt.shippingCostUsd)} ${isAr ? 'شحن' : 'Ship'} · ${fmt(pt.netProfitUsd)} ${isAr ? 'صافي ربح' : 'Net Profit'} (${pt.produced} ${isAr ? 'قطعة' : 'pcs'})`
                       : '';
                   })()
                 : isAr
-                  ? 'ذروة تشرين الثاني وكانون الأول 2026 (دورات نشطة)'
-                  : 'Nov–Dec 2026 Active Winter Peak'}
+                  ? `إجمالي الشحن/التغليف للدورة: ${fmt(totals.totalShippingCostUsd)}`
+                  : `Cycle Shipping/Pkg Impact: ${fmt(totals.totalShippingCostUsd)}`}
             </span>
           </div>
 
@@ -1526,23 +1766,31 @@ export function WorkshopErpBiPanel({
               <polyline
                 fill="none"
                 stroke="#4A3945"
-                strokeWidth="2.4"
+                strokeWidth="2.5"
                 strokeLinejoin="round"
-                points={lineSvgPointsProd}
+                points={lineSvgPointsSales}
               />
               <polyline
                 fill="none"
-                stroke="#A6947A"
-                strokeWidth="2.4"
-                strokeDasharray="5 3"
+                stroke="#D97706"
+                strokeWidth="2.2"
+                strokeDasharray="4 3"
                 strokeLinejoin="round"
-                points={lineSvgPointsSales}
+                points={lineSvgPointsShipping}
+              />
+              <polyline
+                fill="none"
+                stroke="#255237"
+                strokeWidth="2.5"
+                strokeLinejoin="round"
+                points={lineSvgPointsProfit}
               />
 
               {monthlySeries.map((pt, idx) => {
                 const x = 36 + (idx / Math.max(1, monthlySeries.length - 1)) * 520;
-                const yProd = 148 - (pt.produced / maxLineProduced) * 114;
-                const ySales = 148 - (pt.salesUsd / maxLineSalesUsd) * 114;
+                const ySales = 148 - (pt.salesUsd / maxLineUsd) * 114;
+                const yShip = 148 - (pt.shippingCostUsd / maxLineUsd) * 114;
+                const yProfit = 148 - (pt.netProfitUsd / maxLineUsd) * 114;
                 const isHov = hoveredLineMonth === pt.monthIndex;
                 return (
                   <g
@@ -1553,19 +1801,27 @@ export function WorkshopErpBiPanel({
                   >
                     <circle
                       cx={x}
-                      cy={yProd}
-                      r={pt.isActive || isHov ? 5 : 3.5}
-                      fill={pt.isActive ? '#6E4C66' : '#4A3945'}
+                      cy={ySales}
+                      r={pt.isActive || isHov ? 4.8 : 3.2}
+                      fill="#4A3945"
                       stroke="#FAF9F6"
-                      strokeWidth="1.5"
+                      strokeWidth="1.4"
                     />
                     <circle
                       cx={x}
-                      cy={ySales}
+                      cy={yShip}
                       r={isHov ? 4.5 : 3}
-                      fill="#A6947A"
+                      fill="#D97706"
                       stroke="#FAF9F6"
                       strokeWidth="1.2"
+                    />
+                    <circle
+                      cx={x}
+                      cy={yProfit}
+                      r={pt.isActive || isHov ? 4.8 : 3.2}
+                      fill="#255237"
+                      stroke="#FAF9F6"
+                      strokeWidth="1.4"
                     />
                     <text
                       x={x}
@@ -1584,11 +1840,15 @@ export function WorkshopErpBiPanel({
             <div className="bi-chart-legend">
               <span>
                 <i style={{ background: '#4A3945' }} />
-                {isAr ? 'حجم الإنتاج (قطعة)' : 'Production Volume (Units)'}
+                {isAr ? 'إجمالي المبيعات' : 'Net Revenue'}
               </span>
               <span>
-                <i style={{ background: '#A6947A' }} />
-                {isAr ? 'نمو المبيعات المحققة' : 'Realized Sales Trend'}
+                <i style={{ background: '#D97706' }} />
+                {isAr ? 'تكاليف الشحن والتغليف' : 'Shipping & Packaging Costs'}
+              </span>
+              <span>
+                <i style={{ background: '#255237' }} />
+                {isAr ? 'صافي الربح الفعلي' : 'True Net Profit'}
               </span>
             </div>
           </div>
@@ -1610,11 +1870,278 @@ export function WorkshopErpBiPanel({
                   ? 'للتعديل المباشر على الكميات المباعة أو المنتجة، اختاري تبويب شهر محدد من الأعلى.'
                   : 'Select an individual month tab above to edit SKU produced/sold figures inline.'
                 : isAr
-                  ? 'عدّلي الكمية المنتجة أو المباعة مباشرة؛ يظهر تنبيه تلقائي لأي موديل متبقٍ منه أقل من 3 قطع.'
-                  : 'Adjust produced or sold counts inline; any SKU with fewer than 3 remaining pieces triggers a Low-Stock Alert.'}
+                  ? 'عدّلي الكمية المنتجة أو المباعة وتكلفة الشحن أو أضيفي موديلات بالصيغة المعيارية (LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE]).'
+                  : 'Adjust stock & shipping inline or add standardized variants (LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE]).'}
             </p>
           </div>
         </div>
+
+        {/* Standardized 6-Part SKU Generator & Capsule Helper Tags */}
+        {selectedTab !== 'annual' && (
+          <div className="sku-builder-box erp-sku-builder-panel">
+            <div className="sku-builder-head">
+              <strong>
+                {isAr
+                  ? 'إضافة صنف بالصيغة المعيارية الموحدة (LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE])'
+                  : 'Add Variant via Standardized 6-Part SKU (LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE])'}
+              </strong>
+              <span
+                className={`sku-validation-pill ${
+                  isValidStandardizedSku(customSkuInput) ? 'is-valid' : 'is-legacy'
+                }`}
+              >
+                {isValidStandardizedSku(customSkuInput)
+                  ? isAr
+                    ? '✓ صيغة معيارية صالحة (6 أجزاء)'
+                    : '✓ Valid 6-Part SKU'
+                  : isAr
+                    ? 'أدخلي صيغة مثل: LF-DN-WD-NY-01-M'
+                    : 'Format: LF-DN-WD-NY-01-M'}
+              </span>
+            </div>
+
+            <div
+              className="sku-preset-tags"
+              role="group"
+              aria-label={isAr ? 'تصنيفات الكبسولة السريعة' : 'Quick Capsule Line Tags'}
+            >
+              {CAPSULE_LINE_SKU_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`sku-preset-tag${skuPresetId === preset.id ? ' is-active' : ''}`}
+                  onClick={() => {
+                    const nextFab = preset.defaultFabric;
+                    const nextStyle = preset.styleOptions[0].code;
+                    setSkuPresetId(preset.id);
+                    setSkuFabric(nextFab);
+                    setSkuStyle(nextStyle);
+                    setCustomSkuInput(
+                      buildStandardizedSku({
+                        fabric: nextFab,
+                        style: nextStyle,
+                        color: skuColor,
+                        modelNumber: skuModelNum,
+                        size: skuSize,
+                      })
+                    );
+                  }}
+                >
+                  {preset.tagLabel}
+                </button>
+              ))}
+            </div>
+
+            {(() => {
+              const activePreset =
+                CAPSULE_LINE_SKU_PRESETS.find((p) => p.id === skuPresetId) ??
+                CAPSULE_LINE_SKU_PRESETS[0];
+              return (
+                <div className="erp-sku-builder-grid">
+                  <select
+                    className="sheets-select sku-mini-select"
+                    aria-label={isAr ? 'رمز القماش' : 'Fabric'}
+                    value={skuFabric}
+                    onChange={(e) => {
+                      const nextFab = e.target.value;
+                      setSkuFabric(nextFab);
+                      setCustomSkuInput(
+                        buildStandardizedSku({
+                          fabric: nextFab,
+                          style: skuStyle,
+                          color: skuColor,
+                          modelNumber: skuModelNum,
+                          size: skuSize,
+                        })
+                      );
+                    }}
+                  >
+                    {activePreset.fabricChoices.map((fc) => (
+                      <option key={fc.code} value={fc.code}>
+                        {isAr ? fc.ar : fc.en}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    className="sheets-select sku-mini-select"
+                    aria-label={isAr ? 'الستايل والقصة' : 'Cut / Style'}
+                    value={skuStyle}
+                    onChange={(e) => {
+                      const nextStyle = e.target.value;
+                      setSkuStyle(nextStyle);
+                      setCustomSkuInput(
+                        buildStandardizedSku({
+                          fabric: skuFabric,
+                          style: nextStyle,
+                          color: skuColor,
+                          modelNumber: skuModelNum,
+                          size: skuSize,
+                        })
+                      );
+                    }}
+                  >
+                    {activePreset.styleOptions.map((st) => (
+                      <option key={st.code} value={st.code}>
+                        {isAr ? st.ar : st.en}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    className="sheets-select sku-mini-select"
+                    aria-label={isAr ? 'اللون' : 'Color'}
+                    value={skuColor}
+                    onChange={(e) => {
+                      const nextColor = e.target.value;
+                      setSkuColor(nextColor);
+                      setCustomSkuInput(
+                        buildStandardizedSku({
+                          fabric: skuFabric,
+                          style: skuStyle,
+                          color: nextColor,
+                          modelNumber: skuModelNum,
+                          size: skuSize,
+                        })
+                      );
+                    }}
+                  >
+                    {SKU_COLOR_OPTIONS.map((col) => (
+                      <option key={col.code} value={col.code}>
+                        {isAr ? col.ar : col.en}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    className="sheets-select sku-mini-select"
+                    aria-label={isAr ? 'رقم الموديل 01..10' : 'Model # 01..10'}
+                    value={skuModelNum}
+                    onChange={(e) => {
+                      const nextNum = e.target.value;
+                      setSkuModelNum(nextNum);
+                      setCustomSkuInput(
+                        buildStandardizedSku({
+                          fabric: skuFabric,
+                          style: skuStyle,
+                          color: skuColor,
+                          modelNumber: nextNum,
+                          size: skuSize,
+                        })
+                      );
+                    }}
+                  >
+                    {SKU_MODEL_NUMBERS.map((num) => (
+                      <option key={num} value={num}>
+                        #{num}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    className="sheets-select sku-mini-select"
+                    aria-label={isAr ? 'المقاس' : 'Size'}
+                    value={skuSize}
+                    onChange={(e) => {
+                      const nextSz = e.target.value;
+                      setSkuSize(nextSz);
+                      setCustomSkuInput(
+                        buildStandardizedSku({
+                          fabric: skuFabric,
+                          style: skuStyle,
+                          color: skuColor,
+                          modelNumber: skuModelNum,
+                          size: nextSz,
+                        })
+                      );
+                    }}
+                  >
+                    {SKU_SIZES.map((sz) => (
+                      <option key={sz} value={sz}>
+                        {sz}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="text"
+                    className="sheets-input erp-sku-preview-input tabular-nums"
+                    dir="ltr"
+                    value={customSkuInput}
+                    onChange={(e) => setCustomSkuInput(e.target.value.toUpperCase())}
+                    placeholder="LF-DN-WD-NY-01-M"
+                    aria-label={isAr ? 'الكود المولد' : 'Generated SKU'}
+                  />
+
+                  <input
+                    type="text"
+                    className="sheets-input"
+                    value={newSkuNameAr}
+                    onChange={(e) => setNewSkuNameAr(e.target.value)}
+                    placeholder={isAr ? 'اسم الموديل بالعربية (اختياري)' : 'Arabic Name (optional)'}
+                    aria-label={isAr ? 'اسم الموديل' : 'Model Name'}
+                  />
+
+                  <div className="erp-sku-num-pair">
+                    <label className="erp-sku-mini-field">
+                      <span>{isAr ? 'التكلفة $' : 'Cost $'}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        className="erp-inline-num-input tabular-nums"
+                        value={newSkuCostUsd}
+                        onChange={(e) => setNewSkuCostUsd(Number(e.target.value))}
+                      />
+                    </label>
+                    <label className="erp-sku-mini-field">
+                      <span>{isAr ? 'البيع $' : 'Sell $'}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        className="erp-inline-num-input tabular-nums"
+                        value={newSkuSellUsd}
+                        onChange={(e) => setNewSkuSellUsd(Number(e.target.value))}
+                      />
+                    </label>
+                    <label className="erp-sku-mini-field">
+                      <span>{isAr ? 'شحن/تغليف $' : 'Ship $'}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.25"
+                        className="erp-inline-num-input tabular-nums"
+                        value={newSkuShippingUsd}
+                        onChange={(e) => setNewSkuShippingUsd(Number(e.target.value))}
+                      />
+                    </label>
+                    <label className="erp-sku-mini-field">
+                      <span>{isAr ? 'الكمية' : 'Qty'}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="1"
+                        className="erp-inline-num-input tabular-nums"
+                        value={newSkuProduced}
+                        onChange={(e) => setNewSkuProduced(Number(e.target.value))}
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary erp-btn-sm"
+                    onClick={handleAddStandardizedSkuVariant}
+                    disabled={!isValidStandardizedSku(customSkuInput)}
+                  >
+                    {isAr ? '+ إضافة الموديل للمخزون' : '+ Add SKU Variant'}
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        )}
 
         <div className="erp-table-scroll">
           <table className="erp-data-table">
@@ -1676,7 +2203,63 @@ export function WorkshopErpBiPanel({
                       className={isLow ? 'is-low-stock-row' : undefined}
                     >
                       <td className="tabular-nums">
-                        <strong>{item.sku}</strong>
+                        {editingSkuRowKey === item.sku && selectedTab !== 'annual' ? (
+                          <div className="erp-sku-edit-inline">
+                            <input
+                              type="text"
+                              className="erp-inline-text-input tabular-nums"
+                              dir="ltr"
+                              value={editingSkuDraft}
+                              onChange={(e) =>
+                                setEditingSkuDraft(e.target.value.toUpperCase())
+                              }
+                            />
+                            <div className="erp-sku-edit-actions">
+                              <button
+                                type="button"
+                                className="sku-mini-btn is-save"
+                                onClick={() =>
+                                  handleRenameModelSku(item.sku, editingSkuDraft)
+                                }
+                              >
+                                ✓
+                              </button>
+                              <button
+                                type="button"
+                                className="sku-mini-btn"
+                                onClick={() => setEditingSkuRowKey(null)}
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="erp-sku-code-stack">
+                            <strong dir="ltr">{item.sku}</strong>
+                            {isValidStandardizedSku(item.sku) ? (
+                              <span className="sku-validation-pill is-valid">
+                                {isAr ? 'معياري ✓' : '6-Part ✓'}
+                              </span>
+                            ) : selectedTab !== 'annual' ? (
+                              <button
+                                type="button"
+                                className="sku-upgrade-btn"
+                                onClick={() => {
+                                  setEditingSkuRowKey(item.sku);
+                                  setEditingSkuDraft(
+                                    suggestStandardizedSkuFromLegacy(
+                                      item.sku,
+                                      item.lineId,
+                                      item.categoryEn
+                                    )
+                                  );
+                                }}
+                              >
+                                {isAr ? 'ترقية إلى 6 أجزاء' : 'Upgrade SKU'}
+                              </button>
+                            ) : null}
+                          </div>
+                        )}
                       </td>
                       <td>
                         <div className="erp-sku-cell">

@@ -833,8 +833,8 @@ export function GoogleSheetsCatalogModal({
       await saveSingleProductionCycleToFirestore(targetCycle);
       setNotice({
         text: isAr
-          ? `تم حفظ ومزامنة سجل شهر (${targetCycle.monthKey}) فقط في Firebase Firestore (production_cycles/${targetCycle.monthKey}) دون التأثير على بقية الأشهر.`
-          : `Saved and synced only monthly cycle ${targetCycle.monthKey} to Firebase Firestore (production_cycles/${targetCycle.monthKey}) without modifying other months.`,
+          ? `تم حفظ ومزامنة سجل شهر (${targetCycle.monthKey}) فقط في Firebase Firestore (monthly_cycles/${targetCycle.monthKey}) دون التأثير على بقية الأشهر.`
+          : `Saved and synced only monthly cycle ${targetCycle.monthKey} to Firebase Firestore (monthly_cycles/${targetCycle.monthKey}) without modifying other months.`,
       });
     } catch (err) {
       setNotice({

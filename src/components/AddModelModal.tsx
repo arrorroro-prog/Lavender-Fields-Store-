@@ -28,6 +28,15 @@ import {
   getPiecePrimaryOccasion,
   getPiecePrimarySeason,
 } from '../data/capsule';
+import {
+  buildStandardizedSku,
+  CAPSULE_LINE_SKU_PRESETS,
+  CapsuleLineSkuPreset,
+  isValidStandardizedSku,
+  SKU_COLOR_OPTIONS,
+  SKU_MODEL_NUMBERS,
+  SKU_SIZES,
+} from '../data/skuArchitecture';
 import { uploadImageToFirebaseStorage } from '../firebase/client';
 
 interface AddModelModalProps {
@@ -142,6 +151,12 @@ export function AddModelModal({
   );
   const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [skuPresetId, setSkuPresetId] = useState<CapsuleLineSkuPreset['id']>('coats-jackets');
+  const [skuFabric, setSkuFabric] = useState<string>('WL');
+  const [skuStyle, setSkuStyle] = useState<string>('OVC');
+  const [skuColor, setSkuColor] = useState<string>('NY');
+  const [skuNum, setSkuNum] = useState<string>('01');
+  const [skuSize, setSkuSize] = useState<string>('M');
 
   const inventoryStats = useMemo(() => {
     const total = existingPieces.length;
@@ -588,10 +603,205 @@ export function AddModelModal({
             </div>
           )}
 
+          <div className="sku-builder-box" aria-label={isAr ? 'مولد الكود المعياري 6 أجزاء' : '6-Part Standardized SKU Builder'}>
+            <div className="sku-builder-head">
+              <strong>
+                {isAr
+                  ? 'مولد الكود المعياري (LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE])'
+                  : 'Standardized SKU Builder (LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE])'}
+              </strong>
+              <span className="sku-builder-example" dir="ltr">
+                {buildStandardizedSku({
+                  fabric: skuFabric,
+                  style: skuStyle,
+                  color: skuColor,
+                  modelNumber: skuNum,
+                  size: skuSize,
+                })}
+              </span>
+            </div>
+            <div className="sku-preset-tags" role="group" aria-label={isAr ? 'خطوط الكبسولة السريعة' : 'Capsule line quick tags'}>
+              {CAPSULE_LINE_SKU_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`sku-preset-tag${skuPresetId === preset.id ? ' is-active' : ''}`}
+                  onClick={() => {
+                    const nextFab = preset.defaultFabric;
+                    const nextStyle = preset.styleOptions[0].code;
+                    setSkuPresetId(preset.id);
+                    setSkuFabric(nextFab);
+                    setSkuStyle(nextStyle);
+                    setCategory(preset.storeCategory);
+                    if (preset.id === 'denim-skirts') setDenimSubcategory('denim-skirts');
+                    else if (preset.id === 'denim') setDenimSubcategory('jeans');
+                    setCode(
+                      buildStandardizedSku({
+                        fabric: nextFab,
+                        style: nextStyle,
+                        color: skuColor,
+                        modelNumber: skuNum,
+                        size: skuSize,
+                      })
+                    );
+                  }}
+                >
+                  {preset.tagLabel}
+                </button>
+              ))}
+            </div>
+            <div className="sku-builder-selectors">
+              {(() => {
+                const activePreset =
+                  CAPSULE_LINE_SKU_PRESETS.find((p) => p.id === skuPresetId) ??
+                  CAPSULE_LINE_SKU_PRESETS[0];
+                return (
+                  <>
+                    <select
+                      className="sheets-select sku-mini-select"
+                      aria-label={isAr ? 'رمز القماش' : 'Fabric code'}
+                      value={skuFabric}
+                      onChange={(e) => {
+                        const nextFab = e.target.value;
+                        setSkuFabric(nextFab);
+                        setCode(
+                          buildStandardizedSku({
+                            fabric: nextFab,
+                            style: skuStyle,
+                            color: skuColor,
+                            modelNumber: skuNum,
+                            size: skuSize,
+                          })
+                        );
+                      }}
+                    >
+                      {activePreset.fabricChoices.map((fc) => (
+                        <option key={fc.code} value={fc.code}>
+                          {isAr ? fc.ar : fc.en}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="sheets-select sku-mini-select"
+                      aria-label={isAr ? 'القصة والستايل' : 'Style code'}
+                      value={skuStyle}
+                      onChange={(e) => {
+                        const nextStyle = e.target.value;
+                        setSkuStyle(nextStyle);
+                        setCode(
+                          buildStandardizedSku({
+                            fabric: skuFabric,
+                            style: nextStyle,
+                            color: skuColor,
+                            modelNumber: skuNum,
+                            size: skuSize,
+                          })
+                        );
+                      }}
+                    >
+                      {activePreset.styleOptions.map((st) => (
+                        <option key={st.code} value={st.code}>
+                          {isAr ? st.ar : st.en}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="sheets-select sku-mini-select"
+                      aria-label={isAr ? 'اللون' : 'Color code'}
+                      value={skuColor}
+                      onChange={(e) => {
+                        const nextColor = e.target.value;
+                        setSkuColor(nextColor);
+                        setCode(
+                          buildStandardizedSku({
+                            fabric: skuFabric,
+                            style: skuStyle,
+                            color: nextColor,
+                            modelNumber: skuNum,
+                            size: skuSize,
+                          })
+                        );
+                      }}
+                    >
+                      {SKU_COLOR_OPTIONS.map((col) => (
+                        <option key={col.code} value={col.code}>
+                          {isAr ? col.ar : col.en}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="sheets-select sku-mini-select"
+                      aria-label={isAr ? 'رقم الموديل' : 'Model number'}
+                      value={skuNum}
+                      onChange={(e) => {
+                        const nextNum = e.target.value;
+                        setSkuNum(nextNum);
+                        setCode(
+                          buildStandardizedSku({
+                            fabric: skuFabric,
+                            style: skuStyle,
+                            color: skuColor,
+                            modelNumber: nextNum,
+                            size: skuSize,
+                          })
+                        );
+                      }}
+                    >
+                      {SKU_MODEL_NUMBERS.map((n) => (
+                        <option key={n} value={n}>
+                          #{n}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="sheets-select sku-mini-select"
+                      aria-label={isAr ? 'المقاس' : 'Size'}
+                      value={skuSize}
+                      onChange={(e) => {
+                        const nextSz = e.target.value;
+                        setSkuSize(nextSz);
+                        setCode(
+                          buildStandardizedSku({
+                            fabric: skuFabric,
+                            style: skuStyle,
+                            color: skuColor,
+                            modelNumber: skuNum,
+                            size: nextSz,
+                          })
+                        );
+                      }}
+                    >
+                      {SKU_SIZES.map((sz) => (
+                        <option key={sz} value={sz}>
+                          {sz}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+
           <div className="add-model-grid">
             <div className="sheets-field-group">
               <label htmlFor="lf-new-sku" className="sheets-field-label">
                 {isAr ? 'كود المنتج / SKU *' : 'Product SKU Code *'}
+                {code.trim() && (
+                  <span
+                    className={`sku-validation-pill ${
+                      isValidStandardizedSku(code) ? 'is-valid' : 'is-legacy'
+                    }`}
+                  >
+                    {isValidStandardizedSku(code)
+                      ? isAr
+                        ? 'صيغة معيارية ✓'
+                        : '6-Part Valid ✓'
+                      : isAr
+                        ? 'مثال: LF-DN-WD-NY-01-M'
+                        : 'e.g. LF-DN-WD-NY-01-M'}
+                  </span>
+                )}
               </label>
               <input
                 id="lf-new-sku"
@@ -599,8 +809,8 @@ export function AddModelModal({
                 className="sheets-input"
                 dir="ltr"
                 value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="FAB-W02 / LF-09"
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                placeholder="LF-DN-WD-NY-01-M"
                 required
               />
             </div>

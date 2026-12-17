@@ -851,6 +851,39 @@ service cloud.firestore {
       allow delete: if isAdmin() && isVerifiedEmail() && isValidId(year_month);
     }
 
+    // Primary Cloud Firestore Monthly Cycles ("monthly_cycles") keyed by YYYY-MM (admin-only read and write)
+    match /monthly_cycles/{year_month} {
+      allow get: if isAdmin() && isVerifiedEmail() && isValidId(year_month);
+      allow list: if isAdmin() && isVerifiedEmail();
+      allow create: if isAdmin() && isVerifiedEmail() && isValidId(year_month) &&
+        isValidErpCycle(incoming()) &&
+        incoming().id == year_month &&
+        incoming().monthKey == year_month &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isVerifiedEmail() && isValidId(year_month) &&
+        isValidErpCycle(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'isActiveCycle',
+          'exchangeRateSyp', 'wholesaleMarginPct', 'retailMarginPct',
+          'fixedOverheadTotalUsd', 'employeeCount', 'overheadBreakdown',
+          'monthlySummarySourceMonth', 'monthlySummarySalesUsd',
+          'monthlySummaryProfitUsd', 'monthlySummaryVisitors',
+          'monthlySummaryOrders', 'monthlySummaryRepeatCustomers',
+          'monthlySyncedSoldUnits', 'salesByModelBreakdown',
+          'syncedSourceLabel', 'lastSyncedAt',
+          'linesSummary', 'modelsInventory',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isVerifiedEmail() && isValidId(year_month);
+    }
+
     // Admin BI Cloud Connectors (admin-only)
     match /erpConfig/{configId} {
       allow get: if isAdmin() && isVerifiedEmail() && isValidId(configId);
