@@ -7,6 +7,7 @@ import {
   ErpModelStockItem,
   ErpMonthCycle,
   formatCurrencyAmount,
+  sanitizeModelsInventoryList,
   sanitizeOverheadBreakdown,
   tidyRowsToCsv,
   triggerFileDownload,
@@ -44,7 +45,7 @@ const TIDY_HEADERS = [
 export function DataScienceBiPanel({
   lang,
   cycles,
-  activeMonthKey = '2026-11',
+  activeMonthKey = '2026-12',
   connectorConfig,
   isBusy,
   isSyncingSheet = false,
@@ -153,10 +154,10 @@ export function DataScienceBiPanel({
       return sum + Math.max(fromModels, fromLines);
     }, 0);
 
-    // Consolidate inventory per SKU across selected scope
+    // Consolidate clean clothing inventory per SKU across selected scope
     const skuMap = new Map<string, ErpModelStockItem>();
     for (const c of targetCycles) {
-      for (const m of c.modelsInventory) {
+      for (const m of sanitizeModelsInventoryList(c.modelsInventory)) {
         const key = m.sku.trim().toUpperCase();
         const prev = skuMap.get(key);
         if (!prev) {
@@ -527,8 +528,8 @@ export function DataScienceBiPanel({
             </strong>
             <span>
               {isAr
-                ? 'مزامنة حية مع أوراق Google Sheets (واجهة المتجر · حساب المبيعات · المصاريف) وحزم Tidy Data لـ Colab و Tableau.'
-                : 'Live sync with Google Sheets tabs (Storefront, Sales, Expenses) plus cloud connectors for Looker Studio, Colab ML & Tableau.'}
+                ? 'قاعدة البيانات الرئيسية هي Cloud Firestore (بدون مزامنة خلفية تلقائية) مع استيراد اختياري يدوي وحزم Tidy Data لـ Colab و Tableau.'
+                : 'Powered by Cloud Firestore as the sole primary database (auto background sheet sync disconnected), plus optional manual sync and Tidy Data exports.'}
             </span>
           </div>
 

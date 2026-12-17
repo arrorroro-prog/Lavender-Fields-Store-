@@ -62,6 +62,7 @@ import {
   normalizeSkuCode,
 } from '../data/designersAtelier';
 import {
+  createDecember2026CleanCycle,
   createEmptyZeroErpCycle,
   createZeroLineSummaries,
   DEFAULT_CONNECTORS_CONFIG,
@@ -71,9 +72,11 @@ import {
   ErpModelStockItem,
   ErpMonthCycle,
   EXCHANGE_RATE_OLD_SYP,
+  isNonProductInventoryRow,
   OverheadCategory,
   parseMonthKeyParts,
   SalesModelSlice,
+  sanitizeModelsInventoryList,
 } from '../data/erpSystem';
 import {
   CommunityUserProfile,
@@ -449,7 +452,15 @@ export async function loadFirestoreCatalog(): Promise<CapsulePiece[] | null> {
       };
     });
 
-    return pieces.length > 0 ? pieces : null;
+    const cleanPieces = pieces.filter(
+      (piece) =>
+        !isNonProductInventoryRow(
+          piece.code,
+          `${piece.arabicName ?? ''} ${piece.name ?? ''}`
+        )
+    );
+
+    return cleanPieces.length > 0 ? cleanPieces : null;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1280,11 +1291,31 @@ function mapDocToProductionCycle(
       ? d.monthKey
       : docId;
   const { monthKey, year, monthIndex } = parseMonthKeyParts(rawMonthKey);
-  const zeroBase = createEmptyZeroErpCycle(monthKey);
+  const zeroBase =
+    monthKey === '2026-12'
+      ? createDecember2026CleanCycle()
+      : createEmptyZeroErpCycle(monthKey);
   const linesRaw = Array.isArray(d.linesSummary) ? d.linesSummary : [];
   const modelsRaw = Array.isArray(d.modelsInventory) ? d.modelsInventory : [];
   const overheadRaw = Array.isArray(d.overheadBreakdown) ? d.overheadBreakdown : [];
   const slicesRaw = Array.isArray(d.salesByModelBreakdown) ? d.salesByModelBreakdown : [];
+
+  const sanitizedModels = sanitizeModelsInventoryList(
+    modelsRaw.slice(0, 80).map((m) => sanitizeErpModelItem(m as ErpModelStockItem))
+  );
+  const hadNonProductRows = modelsRaw.length !== sanitizedModels.length;
+  const wasSheetPolluted =
+    typeof d.syncedSourceLabel === 'string' &&
+    d.syncedSourceLabel.toLowerCase().includes('google sheets');
+
+  if (monthKey === '2026-12' && (hadNonProductRows || wasSheetPolluted || sanitizedModels.length === 0)) {
+    return createDecember2026CleanCycle();
+  }
+
+  const cleanedSlices = slicesRaw
+    .slice(0, 60)
+    .map((s) => sanitizeSalesModelSlice(s as SalesModelSlice))
+    .filter((s) => !isNonProductInventoryRow(s.sku, `${s.nameAr} ${s.nameEn}`));
 
   const cycle: ErpMonthCycle = {
     ...zeroBase,
@@ -1316,16 +1347,12 @@ function mapDocToProductionCycle(
     overheadBreakdown: overheadRaw
       .slice(0, 20)
       .map((o, idx) => sanitizeOverheadItem(o as OverheadCategory, idx)),
-    salesByModelBreakdown: slicesRaw
-      .slice(0, 60)
-      .map((s) => sanitizeSalesModelSlice(s as SalesModelSlice)),
+    salesByModelBreakdown: cleanedSlices,
     linesSummary:
       linesRaw.length > 0
         ? linesRaw.slice(0, 12).map((l) => sanitizeErpLine(l as ErpLineSummary))
         : createZeroLineSummaries(),
-    modelsInventory: modelsRaw
-      .slice(0, 80)
-      .map((m) => sanitizeErpModelItem(m as ErpModelStockItem)),
+    modelsInventory: sanitizedModels,
   };
 
   if (typeof d.monthlySummarySourceMonth === 'string') {
@@ -1387,7 +1414,7 @@ function buildProductionCycleMutablePayload(
     )
       .slice(0, 12)
       .map(sanitizeErpLine),
-    modelsInventory: cycle.modelsInventory
+    modelsInventory: sanitizeModelsInventoryList(cycle.modelsInventory)
       .slice(0, 80)
       .map(sanitizeErpModelItem),
     updatedBy: userUid,
@@ -1431,6 +1458,7 @@ function buildProductionCycleMutablePayload(
   }
   if (Array.isArray(cycle.salesByModelBreakdown)) {
     payload.salesByModelBreakdown = cycle.salesByModelBreakdown
+      .filter((s) => !isNonProductInventoryRow(s.sku, `${s.nameAr} ${s.nameEn}`))
       .slice(0, 60)
       .map(sanitizeSalesModelSlice);
   }

@@ -17,10 +17,12 @@ import {
   formatCurrencyAmount,
   getModelUnitShippingUsd,
   getYearMonthLabels,
+  isNonProductInventoryRow,
   LOW_STOCK_THRESHOLD,
   parseCsvToMonthUpdates,
   parseMonthKeyParts,
   SalesModelSlice,
+  sanitizeModelsInventoryList,
   sanitizeOverheadBreakdown,
   sypToUsd,
 } from '../data/erpSystem';
@@ -101,7 +103,7 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[], targetYear: number): ErpM
 
   const modelsMap = new Map<string, ErpModelStockItem>();
   for (const cycle of yearCycles) {
-    for (const item of cycle.modelsInventory) {
+    for (const item of sanitizeModelsInventoryList(cycle.modelsInventory)) {
       const existing = modelsMap.get(item.sku);
       if (!existing) {
         modelsMap.set(item.sku, { ...item });
@@ -122,7 +124,7 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[], targetYear: number): ErpM
     }
   }
 
-  const refModels = referenceCycle?.modelsInventory ?? [];
+  const refModels = sanitizeModelsInventoryList(referenceCycle?.modelsInventory);
   const latestBySkuMap = new Map(refModels.map((m) => [m.sku, m]));
 
   const mergedModels = Array.from(modelsMap.values()).map((m) => {
@@ -309,13 +311,15 @@ export function WorkshopErpBiPanel({
   );
 
   const activeCycle = useMemo(() => {
-    if (selectedTab === 'annual') {
-      return aggregateAnnualCycle(cycles, selectedYear);
-    }
-    return (
-      cycles.find((c) => c.monthKey === selectedTab) ??
-      createEmptyZeroErpCycle(selectedTab)
-    );
+    const rawCycle =
+      selectedTab === 'annual'
+        ? aggregateAnnualCycle(cycles, selectedYear)
+        : (cycles.find((c) => c.monthKey === selectedTab) ??
+          createEmptyZeroErpCycle(selectedTab));
+    return {
+      ...rawCycle,
+      modelsInventory: sanitizeModelsInventoryList(rawCycle.modelsInventory),
+    };
   }, [selectedTab, cycles, selectedYear]);
 
   const activeOverheadList = useMemo(() => {
@@ -397,7 +401,7 @@ export function WorkshopErpBiPanel({
       0
     );
     const lowStockCount = models.filter(
-      (m) => Math.max(0, m.producedUnits - m.soldUnits) < LOW_STOCK_THRESHOLD
+      (m) => m.producedUnits > 0 && Math.max(0, m.producedUnits - m.soldUnits) < LOW_STOCK_THRESHOLD
     ).length;
 
     return {
@@ -420,7 +424,7 @@ export function WorkshopErpBiPanel({
 
   // Bar Chart data (models in selected cycle)
   const chartModels = useMemo(() => {
-    const list = (activeCycle?.modelsInventory ?? []).slice(0, 9);
+    const list = sanitizeModelsInventoryList(activeCycle?.modelsInventory).slice(0, 9);
     return list.map((m) => {
       const unitCostUsd =
         m.unitCostUsd ?? sypToUsd(m.unitCostSyp, exchangeRate);
@@ -667,8 +671,10 @@ export function WorkshopErpBiPanel({
     const palette = ['#4A3945', '#A6947A', '#7A6888', '#3E5573', '#7D4F2A', '#6E4C66', '#5B7065', '#8F7AA3'];
     const rawSlices: SalesModelSlice[] =
       activeCycle?.salesByModelBreakdown && activeCycle.salesByModelBreakdown.length > 0
-        ? activeCycle.salesByModelBreakdown
-        : (activeCycle?.modelsInventory ?? [])
+        ? activeCycle.salesByModelBreakdown.filter(
+            (s) => !isNonProductInventoryRow(s.sku, `${s.nameAr} ${s.nameEn}`)
+          )
+        : sanitizeModelsInventoryList(activeCycle?.modelsInventory)
             .filter((m) => m.soldUnits > 0)
             .sort((a, b) => b.soldUnits - a.soldUnits)
             .map((m, idx) => ({
@@ -891,16 +897,16 @@ export function WorkshopErpBiPanel({
             onClick={() => {
               onResetDefaults();
               setSelectedYear(2026);
-              setSelectedTab('2026-11');
-              onSelectMonthKey?.('2026-11');
+              setSelectedTab('2026-12');
+              onSelectMonthKey?.('2026-12');
               setLocalNotice(
                 isAr
-                  ? 'تمت استعادة بيانات تشرين الثاني الرسمية وتهيئة بقية الأشهر بقيم صفرية نظيفة.'
-                  : 'Restored official November 2026 seed and zero-initialized all other months.'
+                  ? 'تمت تهيئة كانون الأول 2026 بموديلات ملابس نظيفة وبكميات منتج ومباع (0)، مع حفظ سجل تشرين الثاني.'
+                  : 'Initialized clean December 2026 clothing products at 0 produced/sold while preserving November records.'
               );
             }}
           >
-            {isAr ? 'استعادة البيانات الرسمية' : 'Reset Seed Data'}
+            {isAr ? 'تصفير وتنظيف بيانات الدورات' : 'Reset Clean Cycles'}
           </button>
         </div>
 
@@ -1644,7 +1650,9 @@ export function WorkshopErpBiPanel({
                     0,
                     item.producedUnits - item.soldUnits
                   );
-                  const isLow = remaining < LOW_STOCK_THRESHOLD;
+                  const isUnstartedZero =
+                    item.producedUnits === 0 && item.soldUnits === 0;
+                  const isLow = !isUnstartedZero && remaining < LOW_STOCK_THRESHOLD;
                   const unitCostUsd =
                     item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRate);
                   const sellPriceUsd =
@@ -1774,7 +1782,11 @@ export function WorkshopErpBiPanel({
                         <strong>{remaining}</strong>
                       </td>
                       <td>
-                        {isLow ? (
+                        {isUnstartedZero ? (
+                          <span className="stock-ok-flag">
+                            {isAr ? 'بداية الدورة (0)' : 'Cycle Start (0)'}
+                          </span>
+                        ) : isLow ? (
                           <span className="low-stock-flag">
                             {isAr
                               ? `تنبيه نقص (< 3)`

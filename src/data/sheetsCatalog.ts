@@ -19,6 +19,7 @@ import {
   HOUSE_COLORS,
 } from './capsule';
 import { DENIM_CATALOG_PIECES } from './denimCatalog';
+import { isNonProductInventoryRow } from './erpSystem';
 import { FABRIC_TROUSERS_CATALOG } from './fabricsCatalog';
 import { TOPS_BLOUSES_CATALOG } from './topsCatalog';
 import { COATS_JACKETS_CATALOG } from './coatsCatalog';
@@ -33,10 +34,9 @@ const ALL_FALLBACK_PIECES: CapsulePiece[] = [
 
 export const ACTIVE_SHEET_URL_STORAGE_KEY = 'lf_active_sheet_url_v1';
 
-// Connected Google Sheets URL (overridable via VITE_GOOGLE_SHEETS_CSV_URL)
+// Disconnected hardcoded Google Sheets auto-sync: empty unless explicitly configured via env var or manual admin action
 export const GOOGLE_SHEETS_URL =
-  import.meta.env.VITE_GOOGLE_SHEETS_CSV_URL?.trim() ||
-  'https://docs.google.com/spreadsheets/d/1cz6Tic4xbFcUErMZPcqcGOQCRl-tGXtmQJ9Y7Te7oFk/edit?usp=drivesdk';
+  import.meta.env.VITE_GOOGLE_SHEETS_CSV_URL?.trim() || '';
 
 // Connected November 2026 8-Model Warehouse & Pricing Calculator spreadsheet
 const NOVEMBER_SHEET_ID = '1cz6Tic4xbFcUErMZPcqcGOQCRl-tGXtmQJ9Y7Te7oFk';
@@ -961,11 +961,8 @@ export function extractPricingMetaByCode(
     const modelName = getField(record, ['الموديل', 'اسم_الموديل']);
 
     if (
-      (code && (code === '—' || code.startsWith('الإجمالي') || code.startsWith('المجموع'))) ||
-      (modelName &&
-        (modelName.startsWith('الإجمالي') ||
-          modelName.startsWith('المجموع') ||
-          modelName.startsWith('المعادل')))
+      isNonProductInventoryRow(code ?? modelName, modelName) ||
+      (modelName && modelName.startsWith('المعادل'))
     ) {
       continue;
     }
@@ -1151,6 +1148,15 @@ export function mapTableRowsToCapsulePieces(
       continue;
     }
 
+    if (
+      isNonProductInventoryRow(
+        rawCode ?? rawNameAr ?? rawNameEn ?? rawModelTitle,
+        `${rawModelTitle ?? ''} ${rawNameAr ?? ''} ${rawNameEn ?? ''}`
+      )
+    ) {
+      continue;
+    }
+
     const fallbackPiece = ALL_FALLBACK_PIECES.find(
       (p) =>
         (rawId && p.id.toLowerCase() === rawId.toLowerCase()) ||
@@ -1162,6 +1168,7 @@ export function mapTableRowsToCapsulePieces(
     const name = rawNameEn ?? fallbackPiece?.name ?? rawNameAr;
     const arabicName = rawNameAr ?? fallbackPiece?.arabicName ?? rawNameEn;
     if (!name || !arabicName) continue;
+    if (isNonProductInventoryRow(rawCode, `${name} ${arabicName}`)) continue;
 
     const pricingMeta =
       (rawModelTitle ? pricingOverrides?.[rawModelTitle.trim()] : undefined) ??
@@ -1678,7 +1685,24 @@ export function extractStorefrontPricesByCode(
     if (!rawCode) continue;
 
     const normalizedCode = rawCode.trim().toUpperCase();
-    if (['الإجمالي', 'المجموع', 'TOTAL', '—', '-'].includes(normalizedCode)) {
+    const rowNameAr = getField(record, [
+      'name_ar',
+      'arabic_name',
+      'الاسم',
+      'الاسم_بالعربية',
+      'اسم_المنتج',
+      'اسم_الموديل',
+      'الموديل',
+    ]);
+    const rowNameEn = getField(record, [
+      'name',
+      'name_en',
+      'title',
+      'product_name',
+      'الاسم_بالانجليزية',
+      'الاسم_بالإنجليزية',
+    ]);
+    if (isNonProductInventoryRow(normalizedCode, `${rowNameAr ?? ''} ${rowNameEn ?? ''}`)) {
       continue;
     }
 
@@ -1725,23 +1749,8 @@ export function extractStorefrontPricesByCode(
     priceMap[normalizedCode] = {
       code: normalizedCode,
       price: resolvedPrice,
-      nameAr: getField(record, [
-        'name_ar',
-        'arabic_name',
-        'الاسم',
-        'الاسم_بالعربية',
-        'اسم_المنتج',
-        'اسم_الموديل',
-        'الموديل',
-      ]),
-      nameEn: getField(record, [
-        'name',
-        'name_en',
-        'title',
-        'product_name',
-        'الاسم_بالانجليزية',
-        'الاسم_بالإنجليزية',
-      ]),
+      nameAr: rowNameAr,
+      nameEn: rowNameEn,
     };
   }
 

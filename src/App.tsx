@@ -52,8 +52,6 @@ import { COATS_JACKETS_CATALOG } from './data/coatsCatalog';
 import {
   ACTIVE_SHEET_URL_STORAGE_KEY,
   extractSpreadsheetId,
-  fetchGoogleSheetsCatalog,
-  GOOGLE_SHEETS_URL,
   isValidGoogleSheetsInput,
   StorefrontLivePriceEntry,
 } from './data/sheetsCatalog';
@@ -81,6 +79,7 @@ import {
   ErpConnectorConfig,
   ErpLineId,
   ErpMonthCycle,
+  isNonProductInventoryRow,
   resetErpCyclesToOfficialNovember,
   resolveSingleMonthCycle,
   saveSingleMonthCycleToLocalStorage,
@@ -172,7 +171,6 @@ import {
   loadFabricSupplyOffersFromFirestore,
   loadFirestoreCatalog,
   loadFirestoreDesigners,
-  loadFirestoreStoreMeta,
   loadLiveMeetingsFromFirestore,
   loadMyCommunityProfile,
   loadSingleProductionCycleFromFirestore,
@@ -315,6 +313,14 @@ function sanitizeStoredCapsulePiece(raw: unknown): CapsulePiece | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const item = raw as Partial<CapsulePiece>;
   if (typeof item.id !== 'string' || !item.id.trim()) return null;
+  if (
+    isNonProductInventoryRow(
+      typeof item.code === 'string' ? item.code : item.id,
+      `${typeof item.arabicName === 'string' ? item.arabicName : ''} ${typeof item.name === 'string' ? item.name : ''}`
+    )
+  ) {
+    return null;
+  }
 
   const validColors = Array.isArray(item.availableColors)
     ? item.availableColors.filter((c): c is ColorId => typeof c === 'string' && c in COLOR_MAP)
@@ -673,7 +679,7 @@ export default function App() {
       loadLocalJson<SupplyChatMessage[]>(LF_SUPPLY_CHAT_KEY, INITIAL_SUPPLY_CHAT_MESSAGES)
     )
   );
-  const [activeErpMonthKey, setActiveErpMonthKey] = useState<string>('2026-11');
+  const [activeErpMonthKey, setActiveErpMonthKey] = useState<string>('2026-12');
   const activeErpMonthKeyRef = useRef<string>(activeErpMonthKey);
   activeErpMonthKeyRef.current = activeErpMonthKey;
 
@@ -688,9 +694,17 @@ export default function App() {
       const saved = window.localStorage.getItem(ERP_CONNECTORS_STORAGE_KEY);
       if (!saved) return DEFAULT_CONNECTORS_CONFIG;
       const parsed = JSON.parse(saved);
-      return parsed && typeof parsed === 'object'
-        ? ({ ...DEFAULT_CONNECTORS_CONFIG, ...parsed } as ErpConnectorConfig)
-        : DEFAULT_CONNECTORS_CONFIG;
+      if (parsed && typeof parsed === 'object') {
+        const merged = { ...DEFAULT_CONNECTORS_CONFIG, ...parsed } as ErpConnectorConfig;
+        if (
+          typeof merged.liveSheetUrl === 'string' &&
+          merged.liveSheetUrl.includes('1cz6Tic4xbFcUErMZPcqcGOQCRl-tGXtmQJ9Y7Te7oFk')
+        ) {
+          merged.liveSheetUrl = '';
+        }
+        return merged;
+      }
+      return DEFAULT_CONNECTORS_CONFIG;
     } catch {
       return DEFAULT_CONNECTORS_CONFIG;
     }
@@ -705,9 +719,21 @@ export default function App() {
       const saved = window.localStorage.getItem(LIVE_PRICES_STORAGE_KEY);
       if (!saved) return {};
       const parsed = JSON.parse(saved);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, StorefrontLivePriceEntry>)
-        : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+      }
+      const cleaned: Record<string, StorefrontLivePriceEntry> = {};
+      for (const [k, val] of Object.entries(
+        parsed as Record<string, StorefrontLivePriceEntry>
+      )) {
+        if (
+          val &&
+          !isNonProductInventoryRow(k, `${val.nameAr ?? ''} ${val.nameEn ?? ''}`)
+        ) {
+          cleaned[k] = val;
+        }
+      }
+      return cleaned;
     } catch {
       return {};
     }
@@ -1245,21 +1271,44 @@ export default function App() {
 
   useEffect(() => {
     let disposed = false;
-    let activeController: AbortController | null = null;
-    let configuredSheetUrl: string | undefined;
+
+    try {
+      const legacySheetUrl = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY);
+      if (
+        legacySheetUrl &&
+        legacySheetUrl.includes('1cz6Tic4xbFcUErMZPcqcGOQCRl-tGXtmQJ9Y7Te7oFk')
+      ) {
+        window.localStorage.removeItem(ACTIVE_SHEET_URL_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
 
     const mergeWithFirestoreProducts = (incomingPieces: CapsulePiece[]): CapsulePiece[] => {
+      const cleanIncoming = incomingPieces.filter(
+        (piece) =>
+          !isNonProductInventoryRow(
+            piece.code,
+            `${piece.arabicName ?? ''} ${piece.name ?? ''}`
+          )
+      );
       const firestoreMap = firestoreProductsRef.current;
-      if (firestoreMap.size === 0) return incomingPieces;
+      if (firestoreMap.size === 0) return cleanIncoming;
       const seen = new Set<string>();
       const merged: CapsulePiece[] = [];
       for (const piece of firestoreMap.values()) {
-        if (!seen.has(piece.id)) {
+        if (
+          !seen.has(piece.id) &&
+          !isNonProductInventoryRow(
+            piece.code,
+            `${piece.arabicName ?? ''} ${piece.name ?? ''}`
+          )
+        ) {
           seen.add(piece.id);
           merged.push(piece);
         }
       }
-      for (const piece of incomingPieces) {
+      for (const piece of cleanIncoming) {
         if (!seen.has(piece.id)) {
           seen.add(piece.id);
           merged.push(piece);
@@ -1268,105 +1317,23 @@ export default function App() {
       return merged;
     };
 
-    const applyPiecesWithSelections = (pieces: CapsulePiece[]) => {
-      const mergedPieces = mergeWithFirestoreProducts(pieces);
-      setCatalogPieces(mergedPieces);
-      setSelections((prev) => {
-        const next = { ...prev };
-        for (const piece of mergedPieces) {
-          const existing = next[piece.id];
-          if (!existing) {
-            next[piece.id] = { colorId: piece.defaultColor, size: 'M' };
-          } else if (!piece.availableColors.includes(existing.colorId)) {
-            next[piece.id] = { ...existing, colorId: piece.defaultColor };
-          }
-        }
-        return next;
-      });
-    };
-
-    const syncLiveSheet = () => {
-      if (disposed) return;
-      activeController?.abort();
-      const ctrl = new AbortController();
-      activeController = ctrl;
-
-      let storedUrl: string | undefined;
-      try {
-        const s = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY)?.trim();
-        if (s && isValidGoogleSheetsInput(s)) storedUrl = s;
-      } catch {
-        // Ignore storage restrictions
-      }
-
-      const targetUrl =
-        (configuredSheetUrl && isValidGoogleSheetsInput(configuredSheetUrl)
-          ? configuredSheetUrl
-          : undefined) ||
-        (connectorConfigRef.current.liveSheetUrl &&
-        isValidGoogleSheetsInput(connectorConfigRef.current.liveSheetUrl)
-          ? connectorConfigRef.current.liveSheetUrl
-          : undefined) ||
-        storedUrl ||
-        GOOGLE_SHEETS_URL;
-
-      const currentMonthKey = activeErpMonthKeyRef.current || '2026-11';
-      const targetCycle =
-        erpCyclesRef.current.find((c) => c.monthKey === currentMonthKey) ??
-        resolveSingleMonthCycle(currentMonthKey);
-
-      syncFullWorkbookPublic(targetUrl, targetCycle, ctrl.signal, { isManualSync: false })
-        .then((workbookResult) => {
-          if (disposed) return;
-          if (workbookResult) {
-            if (workbookResult.storefrontPieces.length > 0) {
-              applyPiecesWithSelections(workbookResult.storefrontPieces);
-            }
-            if (Object.keys(workbookResult.livePricesByCode).length > 0) {
-              setLivePricesByCode((prev) => ({
-                ...prev,
-                ...workbookResult.livePricesByCode,
-              }));
-            }
-            if (workbookResult.cycleMutated) {
-              saveSingleMonthCycleToLocalStorage(workbookResult.updatedCycle);
-              setErpCycles((prev) => {
-                const exists = prev.some(
-                  (c) => c.monthKey === workbookResult.updatedCycle.monthKey
-                );
-                return exists
-                  ? prev.map((c) =>
-                      c.monthKey === workbookResult.updatedCycle.monthKey
-                        ? workbookResult.updatedCycle
-                        : c
-                    )
-                  : [...prev, workbookResult.updatedCycle];
-              });
-            }
-            setLastSheetSyncAt(workbookResult.syncedAt);
-            return;
-          }
-
-          return fetchGoogleSheetsCatalog(ctrl.signal, targetUrl).then((sheetPieces) => {
-            if (disposed || !sheetPieces || sheetPieces.length === 0) return;
-            applyPiecesWithSelections(sheetPieces);
-          });
-        })
-        .catch(() => {
-          // Keep Firestore catalog or built-in CAPSULE_PIECES seamlessly as fallback
-        });
-    };
-
     loadFirestoreCatalog()
       .then((cachedPieces) => {
-        if (!disposed && cachedPieces && cachedPieces.length > 0) {
+        const cleanPieces = (cachedPieces ?? []).filter(
+          (piece) =>
+            !isNonProductInventoryRow(
+              piece.code,
+              `${piece.arabicName ?? ''} ${piece.name ?? ''}`
+            )
+        );
+        if (!disposed && cleanPieces.length > 0) {
           const map = new Map<string, CapsulePiece>();
-          cachedPieces.forEach((p) => map.set(p.id, p));
+          cleanPieces.forEach((p) => map.set(p.id, p));
           firestoreProductsRef.current = map;
           setCatalogPieces((prev) => mergeWithFirestoreProducts(prev));
           setSelections((prev) => {
             const next = { ...prev };
-            for (const piece of cachedPieces) {
+            for (const piece of cleanPieces) {
               const existing = next[piece.id];
               if (!existing) {
                 next[piece.id] = { colorId: piece.defaultColor, size: 'M' };
@@ -1470,18 +1437,6 @@ export default function App() {
       })
       .catch(() => {});
 
-    loadFirestoreStoreMeta()
-      .then((meta) => {
-        if (disposed) return;
-        if (meta?.sheetUrl) {
-          configuredSheetUrl = meta.sheetUrl;
-        }
-        syncLiveSheet();
-      })
-      .catch(() => {
-        syncLiveSheet();
-      });
-
     const unsubShippingRates = subscribeShippingRatesFromFirestore(
       (remoteRates) => {
         if (disposed || remoteRates.length === 0) return;
@@ -1497,22 +1452,9 @@ export default function App() {
       }
     );
 
-    const onVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        syncLiveSheet();
-      }
-    };
-    window.addEventListener('focus', onVisibilityOrFocus);
-    document.addEventListener('visibilitychange', onVisibilityOrFocus);
-    const intervalId = window.setInterval(syncLiveSheet, 60_000);
-
     return () => {
       disposed = true;
       unsubShippingRates();
-      activeController?.abort();
-      window.removeEventListener('focus', onVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
-      window.clearInterval(intervalId);
     };
   }, []);
 
@@ -1719,8 +1661,21 @@ export default function App() {
       isValidGoogleSheetsInput(connectorConfigRef.current.liveSheetUrl)
         ? connectorConfigRef.current.liveSheetUrl.trim()
         : '') ||
-      (storedUrl && isValidGoogleSheetsInput(storedUrl) ? storedUrl : '') ||
-      GOOGLE_SHEETS_URL;
+      (storedUrl &&
+      isValidGoogleSheetsInput(storedUrl) &&
+      !storedUrl.includes('1cz6Tic4xbFcUErMZPcqcGOQCRl-tGXtmQJ9Y7Te7oFk')
+        ? storedUrl
+        : '');
+
+    if (!targetInput) {
+      return {
+        ok: false,
+        messageAr:
+          'تم فصل المزامنة التلقائية مع Google Sheets لتكون Cloud Firestore قاعدة البيانات النظيفة الوحيدة. الصقي رابط جدول يدوياً فقط عند الرغبة بالاستيراد.',
+        messageEn:
+          'Automatic Google Sheets background sync is disconnected so Cloud Firestore serves as the sole clean database. Paste a Sheet URL explicitly if you need a one-off manual import.',
+      };
+    }
 
     const targetSheetId = extractSpreadsheetId(targetInput);
     if (!targetSheetId) {
@@ -1733,7 +1688,7 @@ export default function App() {
       };
     }
 
-    const effectiveMonthKey = targetMonthKey || activeErpMonthKeyRef.current || '2026-11';
+    const effectiveMonthKey = targetMonthKey || activeErpMonthKeyRef.current || '2026-12';
     const targetCycle =
       erpCyclesRef.current.find((c) => c.monthKey === effectiveMonthKey) ??
       resolveSingleMonthCycle(effectiveMonthKey);
@@ -1823,7 +1778,7 @@ export default function App() {
 
   const handleResetErpCycles = () => {
     setErpCycles(resetErpCyclesToOfficialNovember());
-    setActiveErpMonthKey('2026-11');
+    setActiveErpMonthKey('2026-12');
   };
 
   const handleSaveConnectorConfig = async (next: ErpConnectorConfig) => {

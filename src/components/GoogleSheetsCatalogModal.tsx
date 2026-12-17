@@ -4,7 +4,6 @@ import { CapsulePiece, Language } from '../data/capsule';
 import {
   ACTIVE_SHEET_URL_STORAGE_KEY,
   fetchGoogleSheetsCatalog,
-  GOOGLE_SHEETS_URL,
   isValidGoogleSheetsInput,
 } from '../data/sheetsCatalog';
 import { ADMIN_EMAIL, subscribeFirebaseAuth } from '../firebase/client';
@@ -124,7 +123,7 @@ export function GoogleSheetsCatalogModal({
   currentPieces,
   designers,
   erpCycles,
-  activeErpMonthKey = '2026-11',
+  activeErpMonthKey = '2026-12',
   connectorConfig,
   storeContactPhone = '',
   customerOrders = [],
@@ -183,11 +182,17 @@ export function GoogleSheetsCatalogModal({
     }
     try {
       const saved = window.localStorage.getItem(ACTIVE_SHEET_URL_STORAGE_KEY)?.trim();
-      if (saved && isValidGoogleSheetsInput(saved)) return saved;
+      if (
+        saved &&
+        isValidGoogleSheetsInput(saved) &&
+        !saved.includes('1cz6Tic4xbFcUErMZPcqcGOQCRl-tGXtmQJ9Y7Te7oFk')
+      ) {
+        return saved;
+      }
     } catch {
       // Ignore storage errors
     }
-    return GOOGLE_SHEETS_URL;
+    return '';
   });
 
   useEffect(() => {
@@ -589,7 +594,7 @@ export function GoogleSheetsCatalogModal({
     setNotice(null);
     try {
       const count = await publishCatalogToFirestore(currentPieces, {
-        sheetUrl: publicCsvUrl.trim() || GOOGLE_SHEETS_URL,
+        sheetUrl: publicCsvUrl.trim() || 'firestore://products',
         spreadsheetId: selectedSpreadsheetId || undefined,
         sheetTitle: selectedSheetTitle || 'Catalog',
         productCount: currentPieces.length,

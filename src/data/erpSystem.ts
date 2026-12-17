@@ -207,7 +207,7 @@ export function getYearMonthLabels(year = 2026): Array<{
       ...item,
       year,
       monthKey,
-      isActiveDefault: year === 2026 && item.monthIndex === 11,
+      isActiveDefault: year === 2026 && item.monthIndex === 12,
     };
   });
 }
@@ -559,16 +559,146 @@ export function createNovember2026SeedCycle(): ErpMonthCycle {
   };
 }
 
+function normalizeInventoryText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Identifies non-product configuration, fixed overhead, or summary rows
+ * (e.g. "سعر الصرف المعتمد", "إيجار المشغل", "رواتب طاقم العمل", "صيانة ونثريات", "الإجمالي")
+ * so they never enter Inventory tables, KPIs, or Storefront catalogs.
+ */
+export function isNonProductInventoryRow(
+  skuOrCode: string | undefined,
+  extraName?: string
+): boolean {
+  const normalizedSku = normalizeInventoryText(skuOrCode ?? '');
+  const normalizedExtra = normalizeInventoryText(extraName ?? '');
+  const combined = `${normalizedSku} ${normalizedExtra}`.trim();
+
+  if (!combined) return true;
+  if (['—', '-', '_', 'sku', 'code', 'الكود', 'كود', 'اسم المنتج', 'اسم الموديل', 'الموديل'].includes(normalizedSku)) {
+    return true;
+  }
+
+  const blockedArabicPhrases = [
+    'سعر الصرف',
+    'سعر صرف',
+    'صرف الدولار',
+    'ايجار المشغل',
+    'ايجار مشغل',
+    'ايجار',
+    'رواتب طاقم العمل',
+    'رواتب الطاقم',
+    'رواتب',
+    'طاقم العمل',
+    'صيانه ونثريات',
+    'نثريات',
+    'كهرباء الماكينات',
+    'الشودير',
+    'البند الثابت',
+    'المصاريف الثابته',
+    'مصاريف ثابته',
+    'اجمالي المصاريف',
+    'اجمالي القطع',
+    'الاجمالي',
+    'اجمالي',
+    'المجموع',
+    'تفصيل هيكل',
+    'المعادل',
+    'عدد الموظفين',
+    'عدد العمال',
+    'نصيب القطعه',
+    'حصه القطعه',
+  ];
+
+  if (blockedArabicPhrases.some((phrase) => combined.includes(phrase))) {
+    return true;
+  }
+
+  if (
+    /\b(exchange\s*rate|fx\s*rate|workshop\s*rent|staff\s*salaries|salaries|payroll|wages|fixed\s*overhead|grand\s*total|subtotal|employee\s*count|headcount)\b/i.test(
+      combined
+    ) ||
+    /^(total|sum|summary|rent|electricity|maintenance)\b/i.test(normalizedSku) ||
+    /^(total|sum|summary|rent|electricity|maintenance)\b/i.test(normalizedExtra)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function sanitizeModelsInventoryList(
+  items: ErpModelStockItem[] | undefined
+): ErpModelStockItem[] {
+  if (!Array.isArray(items)) return [];
+  return items.filter(
+    (item) =>
+      Boolean(item) &&
+      !isNonProductInventoryRow(
+        item.sku,
+        `${item.nameAr ?? ''} ${item.nameEn ?? ''} ${item.categoryEn ?? ''}`
+      )
+  );
+}
+
+/**
+ * Clean clothing-only baseline SKUs initialized to 0 produced / 0 sold for new cycles (e.g. December 2026).
+ */
+export function createZeroClothingInventoryModels(): ErpModelStockItem[] {
+  return sanitizeModelsInventoryList(NOVEMBER_2026_MODELS).map((model) => ({
+    ...model,
+    producedUnits: 0,
+    soldUnits: 0,
+    uncollectedUsd: 0,
+    shippingPackagingUsd: 0,
+    saleDate: undefined,
+    soldAmountUsd: undefined,
+    netProfitUsd: undefined,
+  }));
+}
+
+export function createDecember2026CleanCycle(): ErpMonthCycle {
+  return {
+    id: '2026-12',
+    monthKey: '2026-12',
+    monthIndex: 12,
+    year: 2026,
+    isActiveCycle: true,
+    exchangeRateSyp: EXCHANGE_RATE_OLD_SYP,
+    wholesaleMarginPct: 15,
+    retailMarginPct: 30,
+    fixedOverheadTotalUsd: 0,
+    employeeCount: 0,
+    overheadBreakdown: [],
+    salesByModelBreakdown: [],
+    syncedSourceLabel: 'Cloud Firestore',
+    linesSummary: createZeroLineSummaries(),
+    modelsInventory: createZeroClothingInventoryModels(),
+  };
+}
+
 export function cycleHasSavedData(cycle: ErpMonthCycle | null | undefined): boolean {
   if (!cycle) return false;
-  if (cycle.modelsInventory.length > 0) return true;
+  const cleanModels = sanitizeModelsInventoryList(cycle.modelsInventory);
+  if (cleanModels.some((m) => m.producedUnits > 0 || m.soldUnits > 0 || m.uncollectedUsd > 0)) {
+    return true;
+  }
   if (cycle.fixedOverheadTotalUsd > 0) return true;
   if ((cycle.monthlySummarySalesUsd ?? 0) > 0) return true;
   if ((cycle.monthlySyncedSoldUnits ?? 0) > 0) return true;
   if (cycle.linesSummary.some((l) => l.producedUnits > 0 || l.soldUnits > 0 || l.realizedSalesUsd > 0)) {
     return true;
   }
-  return Boolean(cycle.lastSyncedAt);
+  return Boolean(cycle.lastSyncedAt && cycle.monthKey !== '2026-12');
 }
 
 export function loadSingleMonthCycleFromLocalStorage(
@@ -580,28 +710,58 @@ export function loadSingleMonthCycleFromLocalStorage(
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ErpMonthCycle> | null;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const base = createEmptyZeroErpCycle(monthKey);
-        return {
+        const base =
+          monthKey === '2026-12'
+            ? createDecember2026CleanCycle()
+            : createEmptyZeroErpCycle(monthKey);
+        const rawModels = Array.isArray(parsed.modelsInventory)
+          ? parsed.modelsInventory
+          : [];
+        const cleanedModels = sanitizeModelsInventoryList(rawModels);
+        const hadNonProductRows = rawModels.length !== cleanedModels.length;
+        const wasSheetPolluted =
+          typeof parsed.syncedSourceLabel === 'string' &&
+          parsed.syncedSourceLabel.toLowerCase().includes('google sheets');
+
+        if (monthKey === '2026-12' && (hadNonProductRows || wasSheetPolluted || cleanedModels.length === 0)) {
+          const cleanDec = createDecember2026CleanCycle();
+          saveSingleMonthCycleToLocalStorage(cleanDec);
+          return cleanDec;
+        }
+
+        const cleanedSlices = Array.isArray(parsed.salesByModelBreakdown)
+          ? parsed.salesByModelBreakdown.filter(
+              (s) => s && !isNonProductInventoryRow(s.sku, `${s.nameAr ?? ''} ${s.nameEn ?? ''}`)
+            )
+          : [];
+
+        const cleanedLines =
+          Array.isArray(parsed.linesSummary) && parsed.linesSummary.length > 0
+            ? hadNonProductRows
+              ? recomputeLinesFromModels(parsed.linesSummary, cleanedModels, parsed.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP)
+              : parsed.linesSummary
+            : base.linesSummary;
+
+        const normalizedLoaded: ErpMonthCycle = {
           ...base,
           ...parsed,
           id: monthKey,
           monthKey,
           year,
           monthIndex,
-          linesSummary:
-            Array.isArray(parsed.linesSummary) && parsed.linesSummary.length > 0
-              ? parsed.linesSummary
-              : base.linesSummary,
-          modelsInventory: Array.isArray(parsed.modelsInventory)
-            ? parsed.modelsInventory
-            : [],
-          overheadBreakdown: Array.isArray(parsed.overheadBreakdown)
-            ? parsed.overheadBreakdown
-            : [],
-          salesByModelBreakdown: Array.isArray(parsed.salesByModelBreakdown)
-            ? parsed.salesByModelBreakdown
-            : [],
+          linesSummary: cleanedLines,
+          modelsInventory: cleanedModels,
+          overheadBreakdown: sanitizeOverheadBreakdown(
+            Array.isArray(parsed.overheadBreakdown) ? parsed.overheadBreakdown : []
+          ),
+          salesByModelBreakdown: cleanedSlices,
         };
+
+        if (hadNonProductRows) {
+          saveSingleMonthCycleToLocalStorage(normalizedLoaded);
+        }
+
+        return normalizedLoaded;
       }
     }
 
@@ -622,6 +782,11 @@ export function loadSingleMonthCycleFromLocalStorage(
               monthKey: '2026-11',
               year: 2026,
               monthIndex: 11,
+              modelsInventory: sanitizeModelsInventoryList(
+                Array.isArray(novLegacy.modelsInventory)
+                  ? novLegacy.modelsInventory
+                  : NOVEMBER_2026_MODELS
+              ),
             };
             saveSingleMonthCycleToLocalStorage(migrated);
             return migrated;
@@ -643,6 +808,12 @@ export function saveSingleMonthCycleToLocalStorage(cycle: ErpMonthCycle): void {
     monthKey,
     year,
     monthIndex,
+    modelsInventory: sanitizeModelsInventoryList(cycle.modelsInventory),
+    salesByModelBreakdown: Array.isArray(cycle.salesByModelBreakdown)
+      ? cycle.salesByModelBreakdown.filter(
+          (s) => s && !isNonProductInventoryRow(s.sku, `${s.nameAr ?? ''} ${s.nameEn ?? ''}`)
+        )
+      : [],
   };
   try {
     window.localStorage.setItem(
@@ -662,6 +833,11 @@ export function resolveSingleMonthCycle(monthKeyInput: string): ErpMonthCycle {
     const seedNov = createNovember2026SeedCycle();
     saveSingleMonthCycleToLocalStorage(seedNov);
     return seedNov;
+  }
+  if (monthKey === '2026-12') {
+    const cleanDec = createDecember2026CleanCycle();
+    saveSingleMonthCycleToLocalStorage(cleanDec);
+    return cleanDec;
   }
   return createEmptyZeroErpCycle(monthKey);
 }
@@ -695,12 +871,16 @@ export function createInitialErpCycles(years: readonly number[] = ERP_SUPPORTED_
 export function resetErpCyclesToOfficialNovember(years: readonly number[] = ERP_SUPPORTED_YEARS): ErpMonthCycle[] {
   clearAllSavedMonthCyclesFromLocalStorage();
   const novSeed = createNovember2026SeedCycle();
+  const decClean = createDecember2026CleanCycle();
   saveSingleMonthCycleToLocalStorage(novSeed);
+  saveSingleMonthCycleToLocalStorage(decClean);
   const all: ErpMonthCycle[] = [];
   for (const year of years) {
     for (const meta of getYearMonthLabels(year)) {
       if (meta.monthKey === '2026-11') {
         all.push(novSeed);
+      } else if (meta.monthKey === '2026-12') {
+        all.push(decClean);
       } else {
         all.push(createEmptyZeroErpCycle(meta.monthKey));
       }
@@ -903,13 +1083,14 @@ export function parseCsvToMonthUpdates(
   if (skuIdx < 0 && nameIdx < 0) return baseCycle;
 
   const exRate = baseCycle.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP;
-  const updatedModels = [...baseCycle.modelsInventory];
+  const updatedModels = sanitizeModelsInventoryList(baseCycle.modelsInventory);
   let importedAny = false;
 
   for (let i = 1; i < lines.length; i += 1) {
     const cols = splitRow(lines[i]);
-    const rawSku = ((skuIdx >= 0 ? cols[skuIdx] : cols[nameIdx]) ?? '').trim().toUpperCase();
-    if (!rawSku || ['TOTAL', 'الإجمالي', 'الاجمالي', 'المجموع'].includes(rawSku)) continue;
+    const rawName = (nameIdx >= 0 ? cols[nameIdx] : '') ?? '';
+    const rawSku = ((skuIdx >= 0 ? cols[skuIdx] : rawName) ?? '').trim().toUpperCase();
+    if (!rawSku || isNonProductInventoryRow(rawSku, rawName)) continue;
 
     const produced =
       prodIdx >= 0 ? Math.max(0, Math.round(parseErpNumber(cols[prodIdx]) ?? 0)) : undefined;
@@ -1475,27 +1656,11 @@ export function parseSalesTabRowsToSingleCycle(
     const rawDateCell = (cols[dateIdx] ?? '').trim();
     const rawNameCell = (cols[nameIdx] ?? '').trim();
 
-    const leftJoined = [rawSkuCell, rawDateCell, rawNameCell].join(' ').toLowerCase();
-    if (
-      leftJoined.startsWith('الإجمالي') ||
-      leftJoined.startsWith('الاجمالي') ||
-      leftJoined.startsWith('المجموع') ||
-      leftJoined.startsWith('total') ||
-      ['الإجمالي', 'الاجمالي', 'المجموع', 'TOTAL', '—', '-'].includes(rawSkuCell.toUpperCase())
-    ) {
+    if (isNonProductInventoryRow(rawSkuCell, `${rawDateCell} ${rawNameCell}`)) {
       continue;
     }
 
-    if (!rawSkuCell && !rawNameCell) continue;
     const normalizedSku = (rawSkuCell || rawNameCell).toUpperCase();
-    if (
-      normalizedSku === 'الكود' ||
-      normalizedSku === 'CODE' ||
-      normalizedSku === 'SKU' ||
-      normalizedSku === 'اسم المنتج'
-    ) {
-      continue;
-    }
 
     // Strict isolation: if rows carry explicit dates, keep ONLY rows belonging to targetCycle
     if (sheetHasExplicitProductDates) {
