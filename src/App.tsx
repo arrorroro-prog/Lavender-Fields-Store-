@@ -207,6 +207,7 @@ import {
   subscribeMyPartnerApplications,
   subscribeNotificationsForAdmin,
   subscribePartnersForAdmin,
+  subscribeShippingRatesFromFirestore,
   subscribeVerifiedPublicDirectory,
   updateClientCareStatusInFirestore,
   updateCustomerOrderInFirestore,
@@ -1481,6 +1482,21 @@ export default function App() {
         syncLiveSheet();
       });
 
+    const unsubShippingRates = subscribeShippingRatesFromFirestore(
+      (remoteRates) => {
+        if (disposed || remoteRates.length === 0) return;
+        setShippingRates((prev) => {
+          const map = new Map<string, GovernorateShippingRate>();
+          prev.forEach((r) => map.set(r.id, r));
+          remoteRates.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values());
+        });
+      },
+      () => {
+        // Fallback to initial loadShippingRatesFromFirestore / defaults on offline errors
+      }
+    );
+
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         syncLiveSheet();
@@ -1492,6 +1508,7 @@ export default function App() {
 
     return () => {
       disposed = true;
+      unsubShippingRates();
       activeController?.abort();
       window.removeEventListener('focus', onVisibilityOrFocus);
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
@@ -2009,6 +2026,23 @@ export default function App() {
     let syncedToFirestore = false;
     if (firebaseUser?.emailVerified) {
       syncedToFirestore = await seedShippingRatesBatchToFirestore(shippingRates).catch(
+        () => false
+      );
+    }
+    return { ok: true, syncedToFirestore };
+  };
+
+  const handleSaveAllShippingRates = async (
+    nextRates: GovernorateShippingRate[]
+  ): Promise<{ ok: boolean; syncedToFirestore: boolean }> => {
+    const normalized = nextRates.map((r) => ({
+      ...r,
+      feeUsd: Math.min(500, Math.max(0, Math.round((Number(r.feeUsd) || 0) * 100) / 100)),
+    }));
+    setShippingRates(normalized);
+    let syncedToFirestore = false;
+    if (firebaseUser?.emailVerified) {
+      syncedToFirestore = await seedShippingRatesBatchToFirestore(normalized).catch(
         () => false
       );
     }
@@ -8513,6 +8547,7 @@ export default function App() {
         onUpdateCustomerOrderStatus={handleAdminUpdateCustomerOrderStatus}
         onDeductOrderInventory={handleAdminDeductOrderInventory}
         onSaveShippingRate={handleUpdateShippingRate}
+        onSaveAllShippingRates={handleSaveAllShippingRates}
         onSeedShippingRatesToFirestore={handleSeedShippingRatesToFirestore}
         onSyncNow={handleSyncNowFromSheets}
         onOpenAddModel={() => openAddModelModal()}

@@ -1,6 +1,11 @@
 import { ChangeEvent, useEffect, useMemo, useState } from 'react';
 import { Language } from '../data/capsule';
 import {
+  DEFAULT_SHIPPING_RATES,
+  GovernorateShippingRate,
+} from '../data/communitySupplyChain';
+import {
+  computeModelNetProfitUsd,
   createEmptyZeroErpCycle,
   ERP_LINE_META,
   ERP_SUPPORTED_YEARS,
@@ -10,6 +15,7 @@ import {
   ErpModelStockItem,
   ErpMonthCycle,
   formatCurrencyAmount,
+  getModelUnitShippingUsd,
   getYearMonthLabels,
   LOW_STOCK_THRESHOLD,
   parseCsvToMonthUpdates,
@@ -29,6 +35,10 @@ interface WorkshopErpBiPanelProps {
   liveSheetUrl?: string;
   isSyncingSheet?: boolean;
   lastSheetSyncAt?: string;
+  shippingRates?: GovernorateShippingRate[];
+  onSaveAllShippingRates?: (
+    rates: GovernorateShippingRate[]
+  ) => Promise<{ ok: boolean; syncedToFirestore: boolean }>;
   onSelectMonthKey?: (monthKey: string) => void;
   onUpdateCycle: (updated: ErpMonthCycle) => void;
   onSyncActiveMonthToFirebase: (cycle: ErpMonthCycle) => Promise<void>;
@@ -123,6 +133,8 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[], targetYear: number): ErpM
           unitCostSyp: latest.unitCostSyp,
           wholesalePriceSyp: latest.wholesalePriceSyp,
           retailPriceSyp: latest.retailPriceSyp,
+          shippingPackagingUsd:
+            latest.shippingPackagingUsd ?? m.shippingPackagingUsd ?? 0,
         }
       : m;
   });
@@ -229,6 +241,8 @@ export function WorkshopErpBiPanel({
   liveSheetUrl = '',
   isSyncingSheet = false,
   lastSheetSyncAt,
+  shippingRates,
+  onSaveAllShippingRates,
   onSelectMonthKey,
   onUpdateCycle,
   onSyncActiveMonthToFirebase,
@@ -248,6 +262,24 @@ export function WorkshopErpBiPanel({
   const [hoveredLineMonth, setHoveredLineMonth] = useState<number | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [sheetUrlDraft, setSheetUrlDraft] = useState<string>(liveSheetUrl);
+  const [shippingDrafts, setShippingDrafts] = useState<GovernorateShippingRate[]>(() => {
+    const source = shippingRates && shippingRates.length > 0 ? shippingRates : DEFAULT_SHIPPING_RATES;
+    const byId = new Map(source.map((r) => [r.id, r]));
+    return DEFAULT_SHIPPING_RATES.map((def) => byId.get(def.id) ?? { ...def });
+  });
+  const [savingShipping, setSavingShipping] = useState<boolean>(false);
+  const [shippingNotice, setShippingNotice] = useState<{
+    text: string;
+    isError?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const source = shippingRates && shippingRates.length > 0 ? shippingRates : DEFAULT_SHIPPING_RATES;
+    const byId = new Map(source.map((r) => [r.id, r]));
+    setShippingDrafts(
+      DEFAULT_SHIPPING_RATES.map((def) => byId.get(def.id) ?? { ...def })
+    );
+  }, [shippingRates]);
 
   useEffect(() => {
     if (liveSheetUrl) {
@@ -331,10 +363,20 @@ export function WorkshopErpBiPanel({
       activeCycle?.monthlySummarySalesUsd !== undefined
         ? activeCycle.monthlySummarySalesUsd
         : lineSalesUsd;
-    const syncedModelsProfitUsd = models.reduce(
-      (s, m) => s + (m.netProfitUsd ?? 0),
-      0
-    );
+    const modelsNetProfitUsd =
+      Math.round(
+        models.reduce(
+          (s, m) => s + computeModelNetProfitUsd(m, exchangeRate),
+          0
+        ) * 100
+      ) / 100;
+    const totalShippingCostUsd =
+      Math.round(
+        models.reduce(
+          (s, m) => s + getModelUnitShippingUsd(m) * m.soldUnits,
+          0
+        ) * 100
+      ) / 100;
     const targetWholesaleProfitUsd = lines.reduce(
       (s, l) => s + l.targetWholesaleProfitUsd,
       0
@@ -345,9 +387,9 @@ export function WorkshopErpBiPanel({
     );
     const realizedProfitUsd =
       activeCycle?.monthlySummaryProfitUsd !== undefined
-        ? activeCycle.monthlySummaryProfitUsd
-        : syncedModelsProfitUsd > 0
-          ? Math.round(syncedModelsProfitUsd * 100) / 100
+        ? Math.round((activeCycle.monthlySummaryProfitUsd - totalShippingCostUsd) * 100) / 100
+        : models.length > 0
+          ? modelsNetProfitUsd
           : targetRetailProfitUsd;
     const uncollectedUsd = lines.reduce((s, l) => s + l.uncollectedUsd, 0);
     const remainingStockValueUsd = lines.reduce(
@@ -367,13 +409,14 @@ export function WorkshopErpBiPanel({
       fixedOverheadUsd,
       realizedSalesUsd,
       realizedProfitUsd,
+      totalShippingCostUsd,
       uncollectedUsd,
       remainingStockValueUsd,
       targetWholesaleProfitUsd,
       targetRetailProfitUsd,
       lowStockCount,
     };
-  }, [activeCycle]);
+  }, [activeCycle, exchangeRate]);
 
   // Bar Chart data (models in selected cycle)
   const chartModels = useMemo(() => {
@@ -439,18 +482,32 @@ export function WorkshopErpBiPanel({
 
   const handleModelStockChange = (
     sku: string,
-    field: 'producedUnits' | 'soldUnits' | 'uncollectedUsd',
+    field: 'producedUnits' | 'soldUnits' | 'uncollectedUsd' | 'shippingPackagingUsd',
     rawVal: number
   ) => {
     if (!activeCycle || selectedTab === 'annual') return;
-    const cleanVal = Math.max(0, Math.round(rawVal));
+    const safeRaw = Number.isFinite(rawVal) ? rawVal : 0;
+    const cleanVal =
+      field === 'shippingPackagingUsd'
+        ? Math.min(1000, Math.max(0, Math.round(safeRaw * 100) / 100))
+        : Math.max(0, Math.round(safeRaw));
+
     const nextModels = activeCycle.modelsInventory.map((item) => {
       if (item.sku !== sku) return item;
       const updated = { ...item, [field]: cleanVal };
       if (updated.soldUnits > updated.producedUnits) {
         updated.soldUnits = updated.producedUnits;
       }
-      return updated;
+      const nextProfitUsd = computeModelNetProfitUsd(updated, exchangeRate);
+      const sellUsd = updated.unitPriceUsd ?? sypToUsd(updated.retailPriceSyp, exchangeRate);
+      return {
+        ...updated,
+        soldAmountUsd:
+          field === 'soldUnits'
+            ? Math.round(sellUsd * updated.soldUnits * 100) / 100
+            : updated.soldAmountUsd,
+        netProfitUsd: nextProfitUsd,
+      };
     });
 
     // Recompute affected line summaries cleanly from models
@@ -467,7 +524,11 @@ export function WorkshopErpBiPanel({
         0
       );
       const lineRealizedUsd = lineModels.reduce(
-        (s, m) => s + sypToUsd(m.retailPriceSyp, exchangeRate) * m.soldUnits,
+        (s, m) =>
+          s +
+          (m.soldAmountUsd !== undefined
+            ? m.soldAmountUsd
+            : sypToUsd(m.retailPriceSyp, exchangeRate) * m.soldUnits),
         0
       );
       const lineRemainingUsd = lineModels.reduce(
@@ -477,6 +538,10 @@ export function WorkshopErpBiPanel({
             Math.max(0, m.producedUnits - m.soldUnits),
         0
       );
+      const lineRetailProfitUsd = lineModels.reduce(
+        (s, m) => s + computeModelNetProfitUsd(m, exchangeRate),
+        0
+      );
       return {
         ...line,
         producedUnits: lineProducedUnits,
@@ -484,19 +549,76 @@ export function WorkshopErpBiPanel({
         uncollectedUsd: Math.round(lineUncollected * 100) / 100,
         realizedSalesUsd: Math.round(lineRealizedUsd * 100) / 100,
         remainingStockValueUsd: Math.round(lineRemainingUsd * 100) / 100,
+        targetRetailProfitUsd: Math.round(lineRetailProfitUsd * 100) / 100,
       };
     });
 
     onUpdateCycle({
       ...activeCycle,
+      monthlySummaryProfitUsd: undefined,
       linesSummary: nextLines,
       modelsInventory: nextModels,
     });
     setLocalNotice(
       isAr
-        ? `تم تحديث مخزون ومبيعات ${sku} في ${activeCycle.monthKey}.`
-        : `Updated ${sku} stock & sales for ${activeCycle.monthKey}.`
+        ? field === 'shippingPackagingUsd'
+          ? `تم تحديث تكلفة الشحن والتغليف لـ ${sku} وإعادة حساب صافي الربح.`
+          : `تم تحديث مخزون ومبيعات ${sku} في ${activeCycle.monthKey}.`
+        : field === 'shippingPackagingUsd'
+          ? `Updated shipping/packaging cost for ${sku} and recalculated Net Profit.`
+          : `Updated ${sku} stock & sales for ${activeCycle.monthKey}.`
     );
+  };
+
+  const handleShippingRateDraftChange = (govId: string, rawFee: number) => {
+    const cleanFee = Number.isFinite(rawFee)
+      ? Math.min(500, Math.max(0, Math.round(rawFee * 100) / 100))
+      : 0;
+    setShippingDrafts((prev) =>
+      prev.map((r) => (r.id === govId ? { ...r, feeUsd: cleanFee } : r))
+    );
+    setShippingNotice(null);
+  };
+
+  const handleShippingDaysDraftChange = (govId: string, nextDays: string) => {
+    setShippingDrafts((prev) =>
+      prev.map((r) =>
+        r.id === govId ? { ...r, estimatedDays: nextDays.slice(0, 40) } : r
+      )
+    );
+    setShippingNotice(null);
+  };
+
+  const handleSaveShippingRatesClick = async () => {
+    if (!onSaveAllShippingRates) return;
+    setSavingShipping(true);
+    setShippingNotice(null);
+    try {
+      const normalized = shippingDrafts.map((r) => ({
+        ...r,
+        feeUsd: Math.min(500, Math.max(0, Math.round((Number(r.feeUsd) || 0) * 100) / 100)),
+      }));
+      const res = await onSaveAllShippingRates(normalized);
+      setShippingNotice({
+        text: res.syncedToFirestore
+          ? isAr
+            ? 'تم حفظ تسعيرة الشحن لجميع المحافظات الـ 14 في Cloud Firestore (shipping_rates) ومزامنتها فوراً مع سلة الزبون.'
+            : 'Saved all 14 governorate shipping rates to Cloud Firestore (shipping_rates) and synced with Customer Cart.'
+          : isAr
+            ? 'تم حفظ تسعيرة الشحن في المتجر وسلة الزبون محلياً (سجّلي دخول Google للمزامنة السحابية في Firestore).'
+            : 'Saved shipping rates locally for Customer Cart (sign in with Google Admin to sync to Firestore).',
+        isError: !res.ok,
+      });
+    } catch {
+      setShippingNotice({
+        text: isAr
+          ? 'تعذر حفظ تسعيرة الشحن حالياً. يرجى المحاولة مجدداً.'
+          : 'Unable to save shipping rates right now. Please try again.',
+        isError: true,
+      });
+    } finally {
+      setSavingShipping(false);
+    }
   };
 
   const handleImportCsvUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1496,6 +1618,7 @@ export function WorkshopErpBiPanel({
                 <th>{isAr ? 'اسم المنتج والتاريخ' : 'Product & Date'}</th>
                 <th>{isAr ? 'التكلفة' : 'Cost'}</th>
                 <th>{isAr ? 'سعر البيع' : 'Sell Price'}</th>
+                <th>{isAr ? 'تكلفة الشحن/تغليف ($)' : 'Shipping/Pkg ($)'}</th>
                 <th>{isAr ? 'المنتج' : 'Produced'}</th>
                 <th>{isAr ? 'المباع' : 'Sold'}</th>
                 <th>{isAr ? 'إجمالي المبيعات' : 'Total Sales'}</th>
@@ -1507,7 +1630,7 @@ export function WorkshopErpBiPanel({
             <tbody>
               {activeCycle.modelsInventory.length === 0 ? (
                 <tr>
-                  <td colSpan={10}>
+                  <td colSpan={11}>
                     <div style={{ textAlign: 'center', padding: '1.25rem 0.5rem', color: '#7D756D' }}>
                       {isAr
                         ? `لا توجد بيانات مبيعات أو موديلات مسجلة لشهر ${activeCycle.monthKey} بعد (0). يمكنك استيراد ملف Excel/CSV أو الضغط على Sync Now لتعبئة هذا الشهر فقط.`
@@ -1526,12 +1649,18 @@ export function WorkshopErpBiPanel({
                     item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRate);
                   const sellPriceUsd =
                     item.unitPriceUsd ?? sypToUsd(item.retailPriceSyp, exchangeRate);
+                  const shippingPkgUsd = getModelUnitShippingUsd(item);
+                  const rowShippingTotalUsd =
+                    Math.round(shippingPkgUsd * item.soldUnits * 100) / 100;
                   const rowSalesUsd =
                     item.soldAmountUsd ??
                     Math.round(sellPriceUsd * item.soldUnits * 100) / 100;
                   const rowProfitUsd =
-                    item.netProfitUsd ??
-                    Math.round((sellPriceUsd - unitCostUsd) * item.soldUnits * 100) / 100;
+                    Math.round(
+                      (sellPriceUsd - unitCostUsd - shippingPkgUsd) *
+                        item.soldUnits *
+                        100
+                    ) / 100;
 
                   return (
                     <tr
@@ -1555,6 +1684,37 @@ export function WorkshopErpBiPanel({
                       </td>
                       <td className="tabular-nums">
                         {fmt(sellPriceUsd)}
+                      </td>
+                      <td className="tabular-nums">
+                        {selectedTab === 'annual' ? (
+                          <span>
+                            ${shippingPkgUsd.toFixed(2)}
+                          </span>
+                        ) : (
+                          <div className="erp-shipping-cell-wrap">
+                            <input
+                              type="number"
+                              min={0}
+                              max={1000}
+                              step="0.25"
+                              className="erp-inline-num-input erp-shipping-num-input tabular-nums"
+                              value={shippingPkgUsd}
+                              aria-label={`${item.sku} shipping packaging usd`}
+                              onChange={(e) =>
+                                handleModelStockChange(
+                                  item.sku,
+                                  'shippingPackagingUsd',
+                                  Number(e.target.value)
+                                )
+                              }
+                            />
+                            {rowShippingTotalUsd > 0 && (
+                              <span className="erp-shipping-row-sub">
+                                -{fmt(rowShippingTotalUsd)}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td>
                         {selectedTab === 'annual' ? (
@@ -1602,7 +1762,13 @@ export function WorkshopErpBiPanel({
                         <strong>{fmt(rowSalesUsd)}</strong>
                       </td>
                       <td className="tabular-nums">
-                        <span className="erp-profit-pair">{fmt(rowProfitUsd)}</span>
+                        <span
+                          className={
+                            rowProfitUsd < 0 ? 'erp-profit-neg' : 'erp-profit-pair'
+                          }
+                        >
+                          {fmt(rowProfitUsd)}
+                        </span>
                       </td>
                       <td className="tabular-nums">
                         <strong>{remaining}</strong>
@@ -1624,6 +1790,198 @@ export function WorkshopErpBiPanel({
                   );
                 })
               )}
+            </tbody>
+            {activeCycle.modelsInventory.length > 0 && (
+              <tfoot>
+                <tr className="erp-table-tfoot-summary tabular-nums">
+                  <td colSpan={4}>
+                    <strong>
+                      {isAr
+                        ? 'الإجمالي (شامل خصم الشحن والتغليف)'
+                        : 'Total Summary (Net of Shipping/Pkg)'}
+                    </strong>
+                  </td>
+                  <td>
+                    <strong>{fmt(totals.totalShippingCostUsd)}</strong>
+                  </td>
+                  <td>
+                    <strong>
+                      {activeCycle.modelsInventory
+                        .reduce((s, m) => s + m.producedUnits, 0)
+                        .toLocaleString('en-US')}
+                    </strong>
+                  </td>
+                  <td>
+                    <strong>
+                      {activeCycle.modelsInventory
+                        .reduce((s, m) => s + m.soldUnits, 0)
+                        .toLocaleString('en-US')}
+                    </strong>
+                  </td>
+                  <td>
+                    <strong>
+                      {fmt(
+                        activeCycle.modelsInventory.reduce((s, item) => {
+                          const sellPriceUsd =
+                            item.unitPriceUsd ??
+                            sypToUsd(item.retailPriceSyp, exchangeRate);
+                          return (
+                            s +
+                            (item.soldAmountUsd ??
+                              Math.round(sellPriceUsd * item.soldUnits * 100) /
+                                100)
+                          );
+                        }, 0)
+                      )}
+                    </strong>
+                  </td>
+                  <td>
+                    <strong className="erp-profit-pair">
+                      {fmt(
+                        activeCycle.modelsInventory.reduce(
+                          (s, item) =>
+                            s + computeModelNetProfitUsd(item, exchangeRate),
+                          0
+                        )
+                      )}
+                    </strong>
+                  </td>
+                  <td>
+                    <strong>
+                      {activeCycle.modelsInventory
+                        .reduce(
+                          (s, m) => s + Math.max(0, m.producedUnits - m.soldUnits),
+                          0
+                        )
+                        .toLocaleString('en-US')}
+                    </strong>
+                  </td>
+                  <td>
+                    <span className="erp-tfoot-note">
+                      {isAr ? 'محدّث لحظياً' : 'Live Net'}
+                    </span>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </section>
+
+      {/* Editable 14 Syrian Governorates Shipping Pricing Table linked to Firestore shipping_rates */}
+      <section className="sheets-section-card erp-shipping-rates-panel">
+        <div className="admin-designers-head">
+          <div>
+            <h3 className="sheets-section-title">
+              {isAr
+                ? 'تسعيرة الشحن والتوصيل للمحافظات (shipping_rates)'
+                : 'Shipping Rates by Governorate (shipping_rates)'}
+            </h3>
+            <p className="sheets-section-desc" style={{ marginBottom: 0 }}>
+              {isAr
+                ? 'تحكّمي بأجرة الشحن والتوصيل للمحافظات السورية الـ 14 بالدولار. عند الحفظ تتحدّث مجموعة shipping_rates في Cloud Firestore وسلة المشتريات للزبائن تلقائياً.'
+                : 'Configure USD delivery rates for all 14 Syrian governorates. Saving updates Cloud Firestore (shipping_rates) and syncs directly with Customer Cart Checkout.'}
+            </p>
+          </div>
+          <div className="sheets-actions-wrap">
+            <button
+              type="button"
+              className="btn btn-secondary erp-btn-sm"
+              disabled={savingShipping}
+              onClick={() => {
+                setShippingDrafts(DEFAULT_SHIPPING_RATES.map((r) => ({ ...r })));
+                setShippingNotice({
+                  text: isAr
+                    ? 'تمت تعبئة الأسعار الافتراضية (اللاذقية $2.00، الوسطى/دمشق $3.50، البقية $4.50). اضغطي "حفظ تسعيرة الشحن" للتثبيت.'
+                    : 'Reset draft fees to default rates (Latakia $2.00, Central/Damascus $3.50, Others $4.50). Click Save Shipping Rates to apply.',
+                });
+              }}
+            >
+              {isAr ? 'استعادة الأسعار الافتراضية' : 'Reset Defaults'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary erp-btn-sm"
+              disabled={savingShipping || !onSaveAllShippingRates}
+              onClick={handleSaveShippingRatesClick}
+            >
+              {savingShipping
+                ? isAr
+                  ? 'جارٍ الحفظ...'
+                  : 'Saving...'
+                : isAr
+                  ? 'حفظ تسعيرة الشحن'
+                  : 'Save Shipping Rates'}
+            </button>
+          </div>
+        </div>
+
+        {shippingNotice && (
+          <div
+            className={`sheets-notice${shippingNotice.isError ? ' is-error' : ''}`}
+            role="status"
+          >
+            {shippingNotice.text}
+          </div>
+        )}
+
+        <div className="erp-table-scroll">
+          <table className="erp-data-table erp-shipping-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>{isAr ? 'المحافظة' : 'Governorate'}</th>
+                <th>{isAr ? 'الاسم بالإنجليزية' : 'Arabic Name'}</th>
+                <th>{isAr ? 'مدة التوصيل المتوقعة' : 'Estimated Delivery'}</th>
+                <th>{isAr ? 'أجرة الشحن (USD $)' : 'Shipping Rate ($ USD)'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shippingDrafts.map((gov, idx) => (
+                <tr key={gov.id}>
+                  <td className="tabular-nums">{idx + 1}</td>
+                  <td>
+                    <strong>{isAr ? gov.governorateNameAr : gov.governorateNameEn}</strong>
+                  </td>
+                  <td>
+                    <span className="erp-shipping-alt-name">
+                      {isAr ? gov.governorateNameEn : gov.governorateNameAr}
+                    </span>
+                  </td>
+                  <td>
+                    <input
+                      type="text"
+                      className="erp-inline-text-input"
+                      value={gov.estimatedDays ?? ''}
+                      placeholder="1-3 days"
+                      aria-label={`${gov.governorateNameEn} estimated days`}
+                      onChange={(e) =>
+                        handleShippingDaysDraftChange(gov.id, e.target.value)
+                      }
+                    />
+                  </td>
+                  <td>
+                    <div className="erp-shipping-usd-cell">
+                      <span className="erp-usd-prefix">$</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        step="0.5"
+                        className="erp-inline-num-input tabular-nums"
+                        value={gov.feeUsd}
+                        aria-label={`${gov.governorateNameEn} shipping fee usd`}
+                        onChange={(e) =>
+                          handleShippingRateDraftChange(
+                            gov.id,
+                            Number(e.target.value)
+                          )
+                        }
+                      />
+                    </div>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

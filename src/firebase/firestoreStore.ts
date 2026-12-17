@@ -1220,6 +1220,16 @@ function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
     retailPriceSyp: Math.max(0, Number(item.retailPriceSyp) || 0),
     uncollectedUsd: Math.max(0, Number(item.uncollectedUsd) || 0),
   };
+  if (
+    typeof item.shippingPackagingUsd === 'number' &&
+    Number.isFinite(item.shippingPackagingUsd) &&
+    item.shippingPackagingUsd >= 0
+  ) {
+    cleaned.shippingPackagingUsd = Math.min(
+      10000,
+      Math.round(item.shippingPackagingUsd * 100) / 100
+    );
+  }
   if (typeof item.saleDate === 'string' && item.saleDate.trim()) {
     cleaned.saleDate = item.saleDate.trim().slice(0, 64);
   }
@@ -2515,6 +2525,29 @@ export async function loadShippingRatesFromFirestore(): Promise<GovernorateShipp
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeShippingRatesFromFirestore(
+  onRates: (rates: GovernorateShippingRate[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = 'shipping_rates';
+  const q = query(collection(db, path), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (!snap.empty) {
+        onRates(mapShippingRateDocs(snap.docs));
+      }
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
 }
 
 export async function saveShippingRateToFirestore(

@@ -89,6 +89,9 @@ interface GoogleSheetsCatalogModalProps {
   onSaveShippingRate?: (
     rate: GovernorateShippingRate
   ) => Promise<{ ok: boolean; syncedToFirestore: boolean }>;
+  onSaveAllShippingRates?: (
+    rates: GovernorateShippingRate[]
+  ) => Promise<{ ok: boolean; syncedToFirestore: boolean }>;
   onSeedShippingRatesToFirestore?: () => Promise<{
     ok: boolean;
     syncedToFirestore: boolean;
@@ -144,6 +147,7 @@ export function GoogleSheetsCatalogModal({
   onUpdateCustomerOrderStatus,
   onDeductOrderInventory,
   onSaveShippingRate,
+  onSaveAllShippingRates,
   onSeedShippingRatesToFirestore,
   onSyncNow,
   onOpenAddModel,
@@ -1362,6 +1366,8 @@ export function GoogleSheetsCatalogModal({
               liveSheetUrl={connectorConfig.liveSheetUrl || publicCsvUrl}
               isSyncingSheet={isSyncingSheet}
               lastSheetSyncAt={lastSheetSyncAt}
+              shippingRates={shippingRates}
+              onSaveAllShippingRates={onSaveAllShippingRates}
               onSelectMonthKey={handleMonthKeyChange}
               onUpdateCycle={onUpdateErpCycle}
               onSyncActiveMonthToFirebase={handleSaveActiveErpMonthToFirebase}

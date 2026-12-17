@@ -11355,3 +11355,79 @@ html.dark .admin-order-deducted-tag {
     grid-template-columns: 1fr;
   }
 }
+
+.erp-shipping-cell-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.erp-shipping-num-input {
+  width: 76px;
+}
+
+.erp-shipping-row-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.erp-profit-neg {
+  color: #991B1B;
+  font-weight: 700;
+}
+
+html.dark .erp-profit-neg {
+  color: #FCA5A5;
+}
+
+.erp-table-tfoot-summary td {
+  background: var(--surface);
+  border-top: 2px solid var(--border-strong);
+  border-bottom: none;
+  padding: 11px 10px;
+  color: var(--text-primary);
+}
+
+.erp-tfoot-note {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gold-deep);
+}
+
+.erp-shipping-rates-panel {
+  border-color: var(--border-gold);
+}
+
+.erp-shipping-table {
+  min-width: 560px;
+}
+
+.erp-shipping-alt-name {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.erp-inline-text-input {
+  width: 120px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--card-bg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.erp-shipping-usd-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.erp-usd-prefix {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+

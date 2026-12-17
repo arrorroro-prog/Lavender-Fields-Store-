@@ -44,6 +44,7 @@ export interface ErpModelStockItem {
   wholesalePriceSyp: number;
   retailPriceSyp: number;
   uncollectedUsd: number;
+  shippingPackagingUsd?: number;
   saleDate?: string;
   unitPriceUsd?: number;
   unitCostUsd?: number;
@@ -749,6 +750,22 @@ export function sypToUsd(
   return sypAmount / exchangeRateOld;
 }
 
+export function getModelUnitShippingUsd(item: ErpModelStockItem): number {
+  const val = Number(item.shippingPackagingUsd);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  return Math.min(10000, Math.round(val * 100) / 100);
+}
+
+export function computeModelNetProfitUsd(
+  item: ErpModelStockItem,
+  exchangeRateOld = EXCHANGE_RATE_OLD_SYP
+): number {
+  const unitCostUsd = item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRateOld);
+  const sellPriceUsd = item.unitPriceUsd ?? sypToUsd(item.retailPriceSyp, exchangeRateOld);
+  const shippingPkgUsd = getModelUnitShippingUsd(item);
+  return Math.round((sellPriceUsd - unitCostUsd - shippingPkgUsd) * item.soldUnits * 100) / 100;
+}
+
 export function buildTidyDataRows(cycles: ErpMonthCycle[]): TidyDataRow[] {
   const rows: TidyDataRow[] = [];
 
@@ -766,9 +783,10 @@ export function buildTidyDataRows(cycles: ErpMonthCycle[]): TidyDataRow[] {
       const retailUsd =
         Math.round(sypToUsd(model.retailPriceSyp, cycle.exchangeRateSyp) * 100) /
         100;
+      const shippingPkgUsd = getModelUnitShippingUsd(model);
       const remaining = Math.max(0, model.producedUnits - model.soldUnits);
       const netProfitUsd =
-        Math.round((retailUsd - unitCostUsd) * model.soldUnits * 100) / 100;
+        Math.round((retailUsd - unitCostUsd - shippingPkgUsd) * model.soldUnits * 100) / 100;
 
       rows.push({
         Date: isoDate,
@@ -880,6 +898,7 @@ export function parseCsvToMonthUpdates(
   const lineIdx = findCol(['line', 'category', 'الخط', 'الفئة']);
   const salesTotalIdx = findCol(['total_sales', 'total sales', 'إجمالي المبيعات', 'المبيعات']);
   const profitTotalIdx = findCol(['net_profit', 'net profit', 'صافي الربح', 'الربح']);
+  const shippingCostIdx = findCol(['shipping', 'packaging', 'تكلفة الشحن', 'شحن', 'تغليف']);
 
   if (skuIdx < 0 && nameIdx < 0) return baseCycle;
 
@@ -898,6 +917,10 @@ export function parseCsvToMonthUpdates(
       soldIdx >= 0 ? Math.max(0, Math.round(parseErpNumber(cols[soldIdx]) ?? 0)) : undefined;
     const costUsd = costIdx >= 0 ? parseCurrencyUsd(cols[costIdx], exRate) ?? 0 : 0;
     const retailUsd = retailIdx >= 0 ? parseCurrencyUsd(cols[retailIdx], exRate) ?? 0 : 0;
+    const shippingUsd =
+      shippingCostIdx >= 0
+        ? Math.max(0, parseCurrencyUsd(cols[shippingCostIdx], exRate) ?? 0)
+        : undefined;
     const totalSalesUsd = salesTotalIdx >= 0 ? parseCurrencyUsd(cols[salesTotalIdx], exRate) : null;
     const netProfitUsd = profitTotalIdx >= 0 ? parseCurrencyUsd(cols[profitTotalIdx], exRate) : null;
 
@@ -917,6 +940,8 @@ export function parseCsvToMonthUpdates(
         produced !== undefined
           ? Math.max(produced, nextSold)
           : Math.max(cur.producedUnits, nextSold);
+      const nextShippingPkg =
+        shippingUsd !== undefined ? shippingUsd : getModelUnitShippingUsd(cur);
       updatedModels[existingIdx] = {
         ...cur,
         producedUnits: nextProduced,
@@ -925,6 +950,7 @@ export function parseCsvToMonthUpdates(
         wholesalePriceSyp:
           costUsd > 0 ? Math.round(nextUnitCostSyp * 1.15) : cur.wholesalePriceSyp,
         retailPriceSyp: nextRetailSyp,
+        shippingPackagingUsd: nextShippingPkg,
         unitCostUsd: costUsd > 0 ? costUsd : cur.unitCostUsd,
         unitPriceUsd: retailUsd > 0 ? retailUsd : cur.unitPriceUsd,
         soldAmountUsd:
@@ -937,7 +963,7 @@ export function parseCsvToMonthUpdates(
           netProfitUsd !== null
             ? netProfitUsd
             : retailUsd > 0 && costUsd > 0
-              ? Math.round((retailUsd - costUsd) * nextSold * 100) / 100
+              ? Math.round((retailUsd - costUsd - nextShippingPkg) * nextSold * 100) / 100
               : cur.netProfitUsd,
       };
     } else {
@@ -948,6 +974,7 @@ export function parseCsvToMonthUpdates(
       const effProduced = produced !== undefined ? Math.max(produced, effSold) : effSold;
       const unitCostSyp = Math.round(costUsd * exRate);
       const retailPriceSyp = Math.round(retailUsd * exRate);
+      const effShippingPkg = shippingUsd ?? 0;
       updatedModels.push({
         sku: rawSku,
         nameAr: label,
@@ -963,6 +990,7 @@ export function parseCsvToMonthUpdates(
         wholesalePriceSyp: Math.round(unitCostSyp * 1.15),
         retailPriceSyp,
         uncollectedUsd: 0,
+        shippingPackagingUsd: effShippingPkg,
         unitCostUsd: costUsd > 0 ? costUsd : undefined,
         unitPriceUsd: retailUsd > 0 ? retailUsd : undefined,
         soldAmountUsd:
@@ -975,7 +1003,7 @@ export function parseCsvToMonthUpdates(
           netProfitUsd !== null
             ? netProfitUsd
             : retailUsd > 0 && costUsd > 0 && effSold > 0
-              ? Math.round((retailUsd - costUsd) * effSold * 100) / 100
+              ? Math.round((retailUsd - costUsd - effShippingPkg) * effSold * 100) / 100
               : undefined,
       });
     }
@@ -1211,8 +1239,7 @@ function recomputeLinesFromModels(
         s +
         (m.netProfitUsd !== undefined
           ? m.netProfitUsd
-          : Math.max(0, sypToUsd(m.retailPriceSyp - m.unitCostSyp, exchangeRate)) *
-            m.producedUnits),
+          : computeModelNetProfitUsd(m, exchangeRate)),
       0
     );
 
@@ -1588,6 +1615,10 @@ export function parseSalesTabRowsToSingleCycle(
         displayNameAr = agg.name || cur.nameAr;
         displayNameEn = cur.nameEn || agg.name;
 
+        const curShippingPkg = getModelUnitShippingUsd(cur);
+        const computedShippingAdjustedProfit =
+          Math.round((agg.netProfitUsd - curShippingPkg * agg.soldUnits) * 100) / 100;
+
         workingCycle.modelsInventory[existingModelIdx] = {
           ...cur,
           nameAr: displayNameAr,
@@ -1599,6 +1630,7 @@ export function parseSalesTabRowsToSingleCycle(
             agg.unitPriceUsd !== null && agg.unitPriceUsd > 0
               ? Math.round(nextUnitCostSyp * 1.15)
               : cur.wholesalePriceSyp,
+          shippingPackagingUsd: curShippingPkg,
           saleDate: agg.latestDate || cur.saleDate,
           unitPriceUsd:
             agg.unitPriceUsd !== null
@@ -1609,7 +1641,7 @@ export function parseSalesTabRowsToSingleCycle(
               ? agg.unitCostUsd
               : Math.round(sypToUsd(nextUnitCostSyp, exRate) * 100) / 100,
           soldAmountUsd: agg.totalSalesUsd,
-          netProfitUsd: agg.netProfitUsd,
+          netProfitUsd: computedShippingAdjustedProfit,
         };
       } else {
         const lineId = detectLineIdFromHint(`${agg.sku} ${agg.name} ${agg.lineHint}`);
