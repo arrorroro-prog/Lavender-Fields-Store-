@@ -7,6 +7,7 @@ import kensingtonCoatRealImg from '../assets/images/kensington_wool_coat_1795958
 import lumiereBlouseRealImg from '../assets/images/lumiere_silk_blouse_1795958849778.jpg';
 import elanSkirtRealImg from '../assets/images/elan_pleated_skirt_1795958849670.jpg';
 import { Language } from './capsule';
+import { standardizeLegacyOrCustomSku } from './skuArchitecture';
 
 export interface DesignerProfile {
   id: string;
@@ -65,15 +66,15 @@ export const DEFAULT_DESIGNERS: DesignerProfile[] = [
     monogram: 'R·A',
     image: designerRubaImg,
     linkedCodes: [
-      'LF-LUX-01',
-      'LF-01',
-      'LF-02',
-      'LF-04',
-      'COT-WL01',
-      'COT-TR01',
-      'COT-BZ01',
-      'FAB-WL01',
-      'FAB-GB01',
+      'LF-WL-OVC-NY-01-M',
+      'LF-WL-CRP-GR-01-M',
+      'LF-WL-BLZ-GR-02-M',
+      'LF-FB-BTC-BG-02-M',
+      'LF-WL-OVC-BG-02-M',
+      'LF-JK-TRN-BG-03-M',
+      'LF-WL-BLZ-NY-04-M',
+      'LF-FB-STR-BG-01-M',
+      'LF-FB-PLT-GR-04-M',
     ],
     isActive: true,
     sortOrder: 0,
@@ -90,21 +91,21 @@ export const DEFAULT_DESIGNERS: DesignerProfile[] = [
     monogram: 'R·Q',
     image: designerRawanImg,
     linkedCodes: [
-      'LF-03',
-      'LF-05',
-      'LF-06',
-      'LF-07',
-      'COT-CP01',
-      'COT-PF01',
-      'TOP-ST01',
-      'TOP-PF01',
-      'TOP-KN01',
-      'TOP-CD01',
-      'FAB-VL01',
-      'FAB-CR01',
-      'LF-DNM-01',
-      'LF-DNM-03',
-      'LF-DNM-S01',
+      'LF-FB-WD-BR-01-M',
+      'LF-SKT-PLT-LV-01-M',
+      'LF-SH-SAT-CR-01-M',
+      'LF-TP-KNT-OL-01-M',
+      'LF-WL-CAP-BGND-10-M',
+      'LF-JK-PFR-CR-05-M',
+      'LF-TP-SAT-CR-05-M',
+      'LF-SH-PUF-PS-09-M',
+      'LF-TP-KNT-CR-02-M',
+      'LF-TP-CRD-BG-04-M',
+      'LF-FB-PAL-BGND-05-M',
+      'LF-FB-WD-BR-02-M',
+      'LF-DN-STR-DI-01-M',
+      'LF-DN-WD-DI-03-M',
+      'LF-DN-MIDI-DI-01-M',
     ],
     isActive: true,
     sortOrder: 1,
@@ -114,7 +115,7 @@ export const DEFAULT_DESIGNERS: DesignerProfile[] = [
 export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   {
     id: 'sketch-lf01-kensington',
-    code: 'LF-LUX-01',
+    code: 'LF-WL-OVC-NY-01-M',
     designerId: 'designer-ruba-ashi',
     titleEn: 'The Kensington Wool Coat',
     titleAr: 'معطف كينسينغتون الصوفي',
@@ -129,7 +130,7 @@ export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   },
   {
     id: 'sketch-lf06-lumiere',
-    code: 'LF-06',
+    code: 'LF-SH-SAT-CR-01-M',
     designerId: 'designer-rawan-qaddour',
     titleEn: 'The Lumière Silk-Satin Blouse',
     titleAr: 'بلوزة لوميير حرير ساتان',
@@ -144,7 +145,7 @@ export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   },
   {
     id: 'sketch-lf05-elan',
-    code: 'LF-05',
+    code: 'LF-SKT-PLT-LV-01-M',
     designerId: 'designer-rawan-qaddour',
     titleEn: 'The Élan Pleated Midi Skirt',
     titleAr: 'تنورة إيلان ميدي بكسرات',
@@ -170,8 +171,18 @@ export function findDesignerBySku(
   code: string
 ): DesignerProfile | undefined {
   const target = normalizeSkuCode(code);
+  const standardizedTarget = standardizeLegacyOrCustomSku(target);
   if (!target) return undefined;
   return designers.find(
-    (d) => d.isActive && d.linkedCodes.some((c) => normalizeSkuCode(c) === target)
+    (d) =>
+      d.isActive &&
+      d.linkedCodes.some((c) => {
+        const normC = normalizeSkuCode(c);
+        return (
+          normC === target ||
+          normC === standardizedTarget ||
+          standardizeLegacyOrCustomSku(normC) === standardizedTarget
+        );
+      })
   );
 }

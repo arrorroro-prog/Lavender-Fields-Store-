@@ -41,7 +41,7 @@ function denimSpecs(
 export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   {
     id: 'denim-straight-leg',
-    code: 'LF-DNM-01',
+    code: 'LF-DN-STR-DI-01-M',
     name: 'Straight-Leg Heritage Jeans',
     arabicName: 'بنطلون جينز ستريت ليج (Straight-Leg)',
     price: 34,
@@ -65,7 +65,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-skinny',
-    code: 'LF-DNM-02',
+    code: 'LF-DN-SKN-NY-02-M',
     name: 'Sculpted Skinny Atelier Jeans',
     arabicName: 'بنطلون جينز سكيني (Skinny)',
     price: 32,
@@ -89,7 +89,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-wide-leg',
-    code: 'LF-DNM-03',
+    code: 'LF-DN-WD-DI-03-M',
     name: 'Architectural Wide-Leg Jeans',
     arabicName: 'بنطلون جينز وايد ليج (Wide-Leg)',
     price: 38,
@@ -113,7 +113,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-mom-jeans',
-    code: 'LF-DNM-04',
+    code: 'LF-DN-MOM-MB-04-M',
     name: 'Vintage Wash Mom Jeans',
     arabicName: 'بنطلون مام جينز (Mom Jeans)',
     price: 34,
@@ -137,7 +137,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-boyfriend',
-    code: 'LF-DNM-05',
+    code: 'LF-DN-BYF-MB-05-M',
     name: 'Relaxed Boyfriend Denim',
     arabicName: 'بنطلون جينز بوي فريند (Boyfriend)',
     price: 35,
@@ -161,7 +161,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-bootcut',
-    code: 'LF-DNM-06',
+    code: 'LF-DN-BTC-DI-06-M',
     name: 'Elongated Bootcut Jeans',
     arabicName: 'بنطلون جينز بوت كت (Bootcut)',
     price: 36,
@@ -185,7 +185,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-flare',
-    code: 'LF-DNM-07',
+    code: 'LF-DN-FLR-NY-07-M',
     name: 'Atelier Bell Flare Jeans',
     arabicName: 'بنطلون جينز فلير كلوش (Flare)',
     price: 38,
@@ -209,7 +209,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-baggy',
-    code: 'LF-DNM-08',
+    code: 'LF-DN-BGY-IB-08-M',
     name: 'Icy Wash Baggy Lounge Jeans',
     arabicName: 'بنطلون جينز باغي فضفاض (Baggy)',
     price: 36,
@@ -233,7 +233,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-cropped',
-    code: 'LF-DNM-09',
+    code: 'LF-DN-CRP-IB-09-M',
     name: 'Ankle Cropped Atelier Jeans',
     arabicName: 'بنطلون جينز كروبد قصير (Cropped)',
     price: 33,
@@ -257,7 +257,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-high-waisted',
-    code: 'LF-DNM-10',
+    code: 'LF-DN-HIW-DI-10-M',
     name: 'High-Waisted Corset-Rise Jeans',
     arabicName: 'بنطلون جينز خصر عالٍ (High-Waisted)',
     price: 37,
@@ -281,7 +281,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-skirt-midi-slit',
-    code: 'LF-DNM-S01',
+    code: 'LF-DN-MIDI-DI-01-M',
     name: 'Atelier Front-Slit Denim Midi Skirt',
     arabicName: 'تنورة جينز ميدي بشق أمامي',
     price: 34,
@@ -304,7 +304,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-skirt-flared-maxi',
-    code: 'LF-DNM-S02',
+    code: 'LF-DN-MXI-MB-02-M',
     name: 'High-Waist Flared Denim Maxi Skirt',
     arabicName: 'تنورة جينز ماكسي كلوش بخصر عالٍ',
     price: 39,
@@ -327,7 +327,7 @@ export const DENIM_CATALOG_PIECES: CapsulePiece[] = [
   },
   {
     id: 'denim-skirt-pleated-indigo',
-    code: 'LF-DNM-S03',
+    code: 'LF-DN-SKT-NY-03-M',
     name: 'Architectural Tailored Denim Skirt',
     arabicName: 'تنورة جينز كلاسيكية بتفصيل معماري',
     price: 36,

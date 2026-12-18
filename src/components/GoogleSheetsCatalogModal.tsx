@@ -20,6 +20,10 @@ import {
   normalizeSkuCode,
 } from '../data/designersAtelier';
 import {
+  hasArabicCharacters,
+  standardizeLegacyOrCustomSku,
+} from '../data/skuArchitecture';
+import {
   createEmptyZeroErpCycle,
   ErpConnectorConfig,
   ErpMonthCycle,
@@ -107,6 +111,12 @@ interface GoogleSheetsCatalogModalProps {
     messageEn: string;
   }>;
   isMigratingCatalogToCloud?: boolean;
+  onCleanupDuplicateSkus?: () => Promise<{
+    ok: boolean;
+    messageAr: string;
+    messageEn: string;
+  }>;
+  isCleaningDuplicates?: boolean;
 }
 
 type PendingMutation =
@@ -159,6 +169,8 @@ export function GoogleSheetsCatalogModal({
   onOpenAddModel,
   onMigrateAllProductsToCloud,
   isMigratingCatalogToCloud = false,
+  onCleanupDuplicateSkus,
+  isCleaningDuplicates = false,
 }: GoogleSheetsCatalogModalProps) {
   const isAr = lang === 'ar';
   const [localActiveMonthKey, setLocalActiveMonthKey] = useState<string>(activeErpMonthKey);
@@ -733,7 +745,9 @@ export function GoogleSheetsCatalogModal({
       new Set(
         designerCodesInput
           .split(/[,\n]+/)
-          .map(normalizeSkuCode)
+          .map((token) => token.trim())
+          .filter((token) => Boolean(token) && !hasArabicCharacters(token))
+          .map((token) => standardizeLegacyOrCustomSku(normalizeSkuCode(token)))
           .filter(Boolean)
       )
     ).slice(0, 40);
@@ -1390,6 +1404,8 @@ export function GoogleSheetsCatalogModal({
               onLiveSheetUrlChange={(next) => setPublicCsvUrl(next)}
               onMigrateAllProductsToCloud={onMigrateAllProductsToCloud}
               isMigratingCatalogToCloud={isMigratingCatalogToCloud}
+              onCleanupDuplicateSkus={onCleanupDuplicateSkus}
+              isCleaningDuplicates={isCleaningDuplicates}
             />
           ) : activeTab === 'data-science' ? (
             <DataScienceBiPanel
@@ -1624,7 +1640,7 @@ export function GoogleSheetsCatalogModal({
                       dir="ltr"
                       value={designerCodesInput}
                       onChange={(e) => setDesignerCodesInput(e.target.value)}
-                      placeholder="LF-01, LF-05, COT-WL01"
+                      placeholder="LF-WL-CRP-GR-01-M, LF-SKT-PLT-LV-01-M, LF-WL-OVC-BG-02-M"
                     />
                     <div className="admin-sku-picker">
                       {currentPieces.slice(0, 36).map((piece) => {

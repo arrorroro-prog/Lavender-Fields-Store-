@@ -56,7 +56,7 @@ function buildTopSpecs(
 export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   {
     id: 'lf-leopard-blouse',
-    code: 'LF-BLOUSE-LP',
+    code: 'LF-TP-SAT-BG-01-M',
     name: 'Leopard Silk-Touch Blouse',
     arabicName: 'بلوزة نسائية قماش جلد النمر',
     price: 25,
@@ -90,7 +90,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-cable-knit-kn01',
-    code: 'TOP-KN01',
+    code: 'LF-TP-KNT-CR-02-M',
     name: 'Classic Cable-Knit Wool Sweater',
     arabicName: 'كنزة صوف ناعمة بضفائر كلاسيكية',
     price: 46,
@@ -118,7 +118,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-ribbed-turtleneck-tn01',
-    code: 'TOP-TN01',
+    code: 'LF-TP-TRL-BR-03-M',
     name: 'Ribbed Slim-Fit Turtleneck Top',
     arabicName: 'بلوز هاينك مضلع بقصة أنيقة',
     price: 34,
@@ -153,7 +153,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-button-cardigan-cd01',
-    code: 'TOP-CD01',
+    code: 'LF-TP-CRD-BG-04-M',
     name: 'Cozy Button-Front Knit Cardigan',
     arabicName: 'كارديغان شتوي طويل بأزرار أمامية',
     price: 49,
@@ -181,7 +181,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-satin-evening-blouse-st01',
-    code: 'TOP-ST01',
+    code: 'LF-TP-SAT-CR-05-M',
     name: 'Luxe Draped Satin Evening Blouse',
     arabicName: 'بلوز ساتان فاخر بياقة منسدلة',
     price: 44,
@@ -209,7 +209,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-poplin-shirt-sh01',
-    code: 'TOP-SH01',
+    code: 'LF-SH-SHT-CR-06-M',
     name: 'Tailored Heavy Cotton Poplin Shirt',
     arabicName: 'قميص قطني سميك بقصة كلاسيكية',
     price: 36,
@@ -243,7 +243,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-oversized-pullover-ov01',
-    code: 'TOP-OV01',
+    code: 'LF-TP-OVR-LV-07-M',
     name: 'Relaxed Oversized Winter Pullover',
     arabicName: 'كنزة شتوية واسعة بقصة عصرية',
     price: 42,
@@ -271,7 +271,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-cashmere-pullover-cs01',
-    code: 'TOP-CS01',
+    code: 'LF-TP-CSH-BG-08-M',
     name: 'Featherlight Pure Cashmere Crewneck',
     arabicName: 'كنزة كشمير ناعمة بياقة مستديرة',
     price: 58,
@@ -299,7 +299,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-puff-sleeve-blouse-pf01',
-    code: 'TOP-PF01',
+    code: 'LF-SH-PUF-PS-09-M',
     name: 'Sculpted Puff-Sleeve Winter Blouse',
     arabicName: 'بلوز شتوية بأكمام منفوخة أنيقة',
     price: 39,
@@ -327,7 +327,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-winter-bodysuit-bd01',
-    code: 'TOP-BD01',
+    code: 'LF-TP-BDS-BK-10-M',
     name: 'Thermal Sculpted Winter Bodysuit',
     arabicName: 'بودي سوت شتوي ناعم بياقة أنيقة',
     price: 32,
@@ -360,7 +360,7 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'top-fleece-hoodie-sw01',
-    code: 'TOP-SW01',
+    code: 'LF-TP-SWT-GR-10-M',
     name: 'Heavy Brushed-Fleece Casual Sweatshirt',
     arabicName: 'سويت شيرت وهودي كاجوال شتوي مبطن',
     price: 35,

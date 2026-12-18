@@ -64,7 +64,7 @@ function buildFabricSpecs(
 export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   {
     id: 'fab-wool-straight-wl01',
-    code: 'FAB-WL01',
+    code: 'LF-FB-STR-BG-01-M',
     name: 'Classic Straight-Leg Wool Trousers',
     arabicName: 'بنطال جوخ كلاسيكي بقصة مستقيمة',
     price: 45,
@@ -92,7 +92,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-corduroy-wide-cr01',
-    code: 'FAB-CR01',
+    code: 'LF-FB-WD-BR-02-M',
     name: 'High-Waisted Wide-Leg Corduroy Pants',
     arabicName: 'بنطال مخمل مضلع عريض بخصر عالٍ',
     price: 38,
@@ -120,7 +120,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-leather-relaxed-fl01',
-    code: 'FAB-FL01',
+    code: 'LF-FB-RLX-BK-03-M',
     name: 'Luxe Relaxed-Fit Faux Leather Trousers',
     arabicName: 'بنطال جلد فاخر بقصة مريحة',
     price: 42,
@@ -153,7 +153,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-gabardine-pleated-gb01',
-    code: 'FAB-GB01',
+    code: 'LF-FB-PLT-GR-04-M',
     name: 'Tailored Heavy Gabardine Pleated Trousers',
     arabicName: 'بنطال جبردين شتوي عملي بكسرات أمامية',
     price: 39,
@@ -181,7 +181,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-velvet-palazzo-vl01',
-    code: 'FAB-VL01',
+    code: 'LF-FB-PAL-BGND-05-M',
     name: 'Fluid Evening Velvet Palazzo Pants',
     arabicName: 'بنطال مخمل ناعم انسيابي للسهرات',
     price: 44,
@@ -209,7 +209,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-tweed-tailored-tw01',
-    code: 'FAB-TW01',
+    code: 'LF-FB-TWD-OL-06-M',
     name: 'Classic Tailored Winter Tweed Trousers',
     arabicName: 'بنطال تويد كلاسيكي بنقشة شتوية راقية',
     price: 46,
@@ -237,7 +237,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-cashmere-blend-trouser',
-    code: 'FAB-CSH01',
+    code: 'LF-FB-CSH-CR-07-M',
     name: 'Ivory Cashmere-Blend Luxe Trousers',
     arabicName: 'بنطلون كشمير مخلوط فائق النعومة',
     price: 52,
@@ -271,7 +271,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-brushed-denim-winter-trouser',
-    code: 'FAB-BDN01',
+    code: 'LF-FB-BDN-DI-08-M',
     name: 'Brushed Heavyweight Winter Denim Trousers',
     arabicName: 'بنطلون دنيم شتوي مبطن دافئ',
     price: 37,
@@ -299,7 +299,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-heavy-crepe-office-trouser',
-    code: 'FAB-CRP01',
+    code: 'LF-FB-CRP-BR-09-M',
     name: 'Fluid Heavy Winter Crepe Trousers',
     arabicName: 'بنطلون كريب شتوي ثقيل انسيابي',
     price: 41,
@@ -327,7 +327,7 @@ export const FABRIC_TROUSERS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'fab-flannel-daily-trouser',
-    code: 'FAB-FLN01',
+    code: 'LF-FB-FLN-GR-10-M',
     name: 'Brushed Wool Flannel Comfort Trousers',
     arabicName: 'بنطلون فلانيل صوفي ناعم للاستخدام اليومي',
     price: 40,

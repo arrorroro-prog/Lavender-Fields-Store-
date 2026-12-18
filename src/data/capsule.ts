@@ -1000,7 +1000,7 @@ const PIECE_PALETTE_8: ColorId[] = [
 export const CAPSULE_PIECES: CapsulePiece[] = [
   {
     id: 'kensington-wool-coat',
-    code: 'LF-LUX-01',
+    code: 'LF-WL-OVC-NY-01-M',
     name: 'The Kensington Wool Coat',
     arabicName: 'معطف كينسينغتون الصوفي',
     price: 185,
@@ -1037,7 +1037,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
   },
   {
     id: 'provence-tailored-blazer',
-    code: 'LF-02',
+    code: 'LF-WL-BLZ-GR-02-M',
     name: 'The Provence Tailored Blazer',
     arabicName: 'بليزر بروفانس المفصّل',
     price: 135,
@@ -1072,7 +1072,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
   },
   {
     id: 'mayfair-wide-trousers',
-    code: 'LF-03',
+    code: 'LF-FB-WD-BR-01-M',
     name: 'The Mayfair Wide-Leg Trousers',
     arabicName: 'بنطلون مايفير واسع الساق',
     price: 95,
@@ -1106,7 +1106,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
   },
   {
     id: 'belgravia-bootcut-trousers',
-    code: 'LF-04',
+    code: 'LF-FB-BTC-BG-02-M',
     name: 'The Belgravia Bootcut Trousers',
     arabicName: 'بنطلون بلغرافيا بقصة بوت كت',
     price: 95,
@@ -1151,7 +1151,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
   },
   {
     id: 'elan-pleated-skirt',
-    code: 'LF-05',
+    code: 'LF-SKT-PLT-LV-01-M',
     name: 'The Élan Pleated Midi Skirt',
     arabicName: 'تنورة إيلان ميدي بكسرات',
     price: 90,
@@ -1196,7 +1196,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
   },
   {
     id: 'lumiere-silk-blouse',
-    code: 'LF-06',
+    code: 'LF-SH-SAT-CR-01-M',
     name: 'The Lumière Silk-Satin Blouse',
     arabicName: 'بلوزة لوميير حرير ساتان',
     price: 85,
@@ -1232,7 +1232,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
   },
   {
     id: 'solace-merino-knitwear',
-    code: 'LF-07',
+    code: 'LF-TP-KNT-OL-01-M',
     name: 'The Solace Merino Knitwear',
     arabicName: 'كنزة سولاس من صوف الميرينو',
     price: 75,

@@ -47,7 +47,7 @@ function buildCoatSpecs(
 export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   {
     id: 'lf-short-jacket-85',
-    code: 'LF-01',
+    code: 'LF-WL-CRP-GR-01-M',
     name: 'Cropped Wool Jacket (85 cm)',
     arabicName: 'جاكيت جوخ قصير 85 سم',
     price: 30.5,
@@ -82,7 +82,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-wool-belted-wl01',
-    code: 'COT-WL01',
+    code: 'LF-WL-OVC-BG-02-M',
     name: 'Belted Longline Wool Blend Coat',
     arabicName: 'معطف جوخ طويل بحزام خصر',
     price: 165,
@@ -110,7 +110,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-classic-trench-tr01',
-    code: 'COT-TR01',
+    code: 'LF-JK-TRN-BG-03-M',
     name: 'Classic Water-Resistant Trench Coat',
     arabicName: 'معطف ترنش كلاسيكي مقاوم للمطر',
     price: 138,
@@ -144,7 +144,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-winter-blazer-bz01',
-    code: 'COT-BZ01',
+    code: 'LF-WL-BLZ-NY-04-M',
     name: 'Structured Winter Wool-Blend Blazer',
     arabicName: 'بليزر شتوي مبطن بقصة رسمية',
     price: 118,
@@ -172,7 +172,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-high-puffer-pf01',
-    code: 'COT-PF01',
+    code: 'LF-JK-PFR-CR-05-M',
     name: 'Cozy High-Neck Quilted Puffer Jacket',
     arabicName: 'جاكيت بافر دافئ بياقة عالية',
     price: 112,
@@ -209,7 +209,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-leather-moto-lt01',
-    code: 'COT-LT01',
+    code: 'LF-JK-MTO-BK-06-M',
     name: 'Edgy Faux Leather Moto Jacket',
     arabicName: 'جاكيت جلد عصري بسحّاب جانبي',
     price: 98,
@@ -244,7 +244,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-teddy-plush-td01',
-    code: 'COT-TD01',
+    code: 'LF-WL-TDY-BR-07-M',
     name: 'Plush Cozy Winter Teddy Coat',
     arabicName: 'معطف تيدي ناعم فائق الدفء',
     price: 129,
@@ -278,7 +278,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-sherpa-denim-dn01',
-    code: 'COT-DN01',
+    code: 'LF-JK-SHP-DI-08-M',
     name: 'Sherpa-Lined Winter Denim Jacket',
     arabicName: 'جاكيت دنيم شتوي مبطن بالشيربا الدافئ',
     price: 89,
@@ -306,7 +306,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-quilted-jacket-qt01',
-    code: 'COT-QT01',
+    code: 'LF-JK-QLT-OL-09-M',
     name: 'Diamond-Quilted Countryside Jacket',
     arabicName: 'جاكيت كويلت مبطن بنقشة ماسية أنيقة',
     price: 96,
@@ -334,7 +334,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-winter-cape-cp01',
-    code: 'COT-CP01',
+    code: 'LF-WL-CAP-BGND-10-M',
     name: 'Draped Cashmere-Wool Winter Cape',
     arabicName: 'كاب شتوي فاخر من الصوف والكشمير',
     price: 124,
@@ -368,7 +368,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
   },
   {
     id: 'coat-bomber-jacket-bm01',
-    code: 'COT-BM01',
+    code: 'LF-JK-BMB-OL-10-M',
     name: 'Cropped Brushed-Wool Bomber Jacket',
     arabicName: 'جاكيت بومبر شتوي بقصة عصرية أنيقة',
     price: 92,

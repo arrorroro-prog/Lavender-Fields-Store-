@@ -44,6 +44,7 @@ import { COATS_JACKETS_CATALOG } from './coatsCatalog';
 import { DENIM_CATALOG_PIECES } from './denimCatalog';
 import { normalizeSkuCode } from './designersAtelier';
 import { FABRIC_TROUSERS_CATALOG } from './fabricsCatalog';
+import { standardizeLegacyOrCustomSku } from './skuArchitecture';
 import { TOPS_BLOUSES_CATALOG } from './topsCatalog';
 
 const LIVE_BUNDLED_ASSET_URLS = new Set<string>(
@@ -102,7 +103,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
 }> = [
   {
     id: 'lf-short-jacket-85',
-    code: 'LF-01',
+    code: 'LF-WL-CRP-GR-01-M',
     name: 'Cropped Wool Jacket (85 cm)',
     arabicName: 'جاكيت جوخ قصير 85 سم',
     price: 30.5,
@@ -112,7 +113,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
   },
   {
     id: 'lf-long-coat-125',
-    code: 'LF-COAT-125',
+    code: 'LF-WL-OVC-NY-02-M',
     name: 'Full-Length Wool Overcoat (125 cm)',
     arabicName: 'كبوت جوخ طويل (125 سم)',
     price: 42,
@@ -122,7 +123,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
   },
   {
     id: 'lf-navy-velvet-set',
-    code: 'LF-VELVET-SET',
+    code: 'LF-SET-VEL-NY-01-M',
     name: 'Midnight Velvet Suit Set',
     arabicName: 'طقم مخمل كحلي (جاكيت وبنطال)',
     price: 48,
@@ -131,7 +132,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
   },
   {
     id: 'lf-pleated-wide-skirt',
-    code: 'LF-SKIRT-PL',
+    code: 'LF-SKT-PLT-LV-02-M',
     name: 'Wide Pleated Winter Skirt',
     arabicName: 'تنورة مكسرة واسعة',
     price: 36,
@@ -140,7 +141,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
   },
   {
     id: 'lf-leopard-blouse',
-    code: 'LF-BLOUSE-LP',
+    code: 'LF-TP-SAT-BG-01-M',
     name: 'Leopard Silk-Touch Blouse',
     arabicName: 'بلوزة نسائية قماش جلد النمر',
     price: 25,
@@ -150,7 +151,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
   },
   {
     id: 'lf-wide-trousers',
-    code: 'LF-TROUSER-WD',
+    code: 'LF-FB-WD-BR-03-M',
     name: 'Wide-Leg Winter Trousers',
     arabicName: 'بنطلون واسع (6$ للمتر)',
     price: 34,
@@ -160,7 +161,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
   },
   {
     id: 'lf-winter-suede-dress',
-    code: 'LF-DRESS-SD',
+    code: 'LF-DRS-SWD-LV-01-M',
     name: 'Scuba Suede Winter Dress',
     arabicName: 'فستان شتوي (شاموا سكوبا سويد)',
     price: 39,
@@ -169,7 +170,7 @@ const WINTER_ERP_CANONICAL_FALLBACKS: Array<{
   },
   {
     id: 'lf-winter-sport-pajama',
-    code: 'LF-PAJAMA-SP',
+    code: 'LF-PJ-SPR-CR-01-M',
     name: 'Winter Sport Lounge Set (Milton Fleece)',
     arabicName: 'بيجاما شتوية سبور (ميلتون/فليس)',
     price: 29,
@@ -308,6 +309,7 @@ function isKensingtonHint(piece: Partial<CapsulePiece>): boolean {
   const sku = normalizeSkuCode(piece.code ?? '');
   return (
     sku === 'LF-LUX-01' ||
+    sku === 'LF-WL-OVC-NY-01-M' ||
     ar.includes('كينسينغتون') ||
     ar.includes('كنسينغتون') ||
     en.includes('kensington')
@@ -392,7 +394,7 @@ export function findCanonicalCatalogPiece(
 export function reconcileCanonicalPiece(raw: CapsulePiece): CapsulePiece {
   const piece: CapsulePiece = { ...raw };
 
-  // 1) Strict Kensington Wool Coat binding: LF-LUX-01, $185, Coats & Jackets, kensingtonWoolCoatImg
+  // 1) Strict Kensington Wool Coat binding: LF-WL-OVC-NY-01-M, $185, Coats & Jackets, kensingtonWoolCoatImg
   if (
     isKensingtonHint(piece) ||
     (piece.id === 'kensington-wool-coat' && !isShortWoolJacketHint(piece))
@@ -418,7 +420,7 @@ export function reconcileCanonicalPiece(raw: CapsulePiece): CapsulePiece {
       ...canonical,
       ...piece,
       id: 'kensington-wool-coat',
-      code: 'LF-LUX-01',
+      code: 'LF-WL-OVC-NY-01-M',
       name: canonical.name,
       arabicName: canonical.arabicName,
       category: 'Coats & Jackets',
@@ -429,10 +431,11 @@ export function reconcileCanonicalPiece(raw: CapsulePiece): CapsulePiece {
     };
   }
 
-  // 2) Strict Cropped Wool Jacket (85 cm) binding: LF-01, $30.50, Coats & Jackets, coatCroppedWool85Img
+  // 2) Strict Cropped Wool Jacket (85 cm) binding: LF-WL-CRP-GR-01-M, $30.50, Coats & Jackets, coatCroppedWool85Img
   if (
     isShortWoolJacketHint(piece) ||
-    (normalizeSkuCode(piece.code) === 'LF-01' &&
+    ((normalizeSkuCode(piece.code) === 'LF-01' ||
+      normalizeSkuCode(piece.code) === 'LF-WL-CRP-GR-01-M') &&
       piece.category === 'Coats & Jackets')
   ) {
     const canonical =
@@ -455,7 +458,7 @@ export function reconcileCanonicalPiece(raw: CapsulePiece): CapsulePiece {
       ...canonical,
       ...piece,
       id: 'lf-short-jacket-85',
-      code: 'LF-01',
+      code: 'LF-WL-CRP-GR-01-M',
       name: canonical.name || 'Cropped Wool Jacket (85 cm)',
       arabicName: canonical.arabicName || 'جاكيت جوخ قصير 85 سم',
       category: 'Coats & Jackets',
@@ -466,7 +469,7 @@ export function reconcileCanonicalPiece(raw: CapsulePiece): CapsulePiece {
     };
   }
 
-  // 3) Strict Leopard Blouse ("بلوزة نسائية قماش جلد النمر") binding: clean top photo
+  // 3) Strict Leopard Blouse ("بلوزة نسائية قماش جلد النمر") binding: LF-TP-SAT-BG-01-M, clean top photo
   if (isLeopardBlouseHint(piece)) {
     const canonical =
       ALL_CANONICAL_CATALOG_PIECES.find((p) => p.id === 'lf-leopard-blouse') ??
@@ -482,6 +485,7 @@ export function reconcileCanonicalPiece(raw: CapsulePiece): CapsulePiece {
       ...canonical,
       ...piece,
       id: 'lf-leopard-blouse',
+      code: 'LF-TP-SAT-BG-01-M',
       category: 'Shirts & Blouses',
       topSubcategory: piece.topSubcategory ?? 'satin-silk-blouses',
       image: validImage,
@@ -528,8 +532,17 @@ export function reconcileCanonicalPiece(raw: CapsulePiece): CapsulePiece {
         : piece.atelierPlate
       : piece.atelierPlate;
 
+  const standardizedCode =
+    matchedCanonical?.code ??
+    presetFallback?.code ??
+    standardizeLegacyOrCustomSku(piece.code, {
+      id: piece.id,
+      categoryEn: `${resolvedCategory} ${piece.name ?? ''}`,
+    });
+
   return {
     ...piece,
+    code: standardizedCode,
     category: resolvedCategory,
     ...(matchedCanonical?.coatSubcategory && !piece.coatSubcategory
       ? { coatSubcategory: matchedCanonical.coatSubcategory }

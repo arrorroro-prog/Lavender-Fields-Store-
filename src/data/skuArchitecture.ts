@@ -221,6 +221,7 @@ export const SKU_COLOR_OPTIONS: Array<{ code: string; ar: string; en: string }> 
   { code: 'GR', ar: 'رمادي فحمي (GR)', en: 'Charcoal Gray (GR)' },
   { code: 'BGND', ar: 'عنابي (BGND)', en: 'Burgundy (BGND)' },
   { code: 'OL', ar: 'زيتي (OL)', en: 'Olive Green (OL)' },
+  { code: 'PS', ar: 'فضي لؤلؤي (PS)', en: 'Pearl Silver (PS)' },
 ];
 
 export interface StandardizedSkuParts {
@@ -234,6 +235,104 @@ export interface StandardizedSkuParts {
 
 const STANDARD_SKU_REGEX =
   /^LF-([A-Z0-9]{2,6})-([A-Z0-9]{2,6})-([A-Z0-9]{2,6})-(0[1-9]|10)-(XS|S|M|L|XL|XXL)$/;
+
+const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+
+export function hasArabicCharacters(value: string | undefined | null): boolean {
+  if (!value) return false;
+  return ARABIC_CHAR_REGEX.test(value);
+}
+
+export const LEGACY_TO_STANDARD_SKU_MAP: Record<string, string> = {
+  // Capsule Signature Pieces
+  'LF-LUX-01': 'LF-WL-OVC-NY-01-M',
+  'LF-01': 'LF-WL-CRP-GR-01-M',
+  'LF-02': 'LF-WL-BLZ-GR-02-M',
+  'LF-03': 'LF-FB-WD-BR-01-M',
+  'LF-04': 'LF-FB-BTC-BG-02-M',
+  'LF-05': 'LF-SKT-PLT-LV-01-M',
+  'LF-06': 'LF-SH-SAT-CR-01-M',
+  'LF-07': 'LF-TP-KNT-OL-01-M',
+
+  // Coats & Jackets Catalog
+  'COT-WL01': 'LF-WL-OVC-BG-02-M',
+  'COT-TR01': 'LF-JK-TRN-BG-03-M',
+  'COT-BZ01': 'LF-WL-BLZ-NY-04-M',
+  'COT-PF01': 'LF-JK-PFR-CR-05-M',
+  'COT-LT01': 'LF-JK-MTO-BK-06-M',
+  'COT-TD01': 'LF-WL-TDY-BR-07-M',
+  'COT-DN01': 'LF-JK-SHP-DI-08-M',
+  'COT-QT01': 'LF-JK-QLT-OL-09-M',
+  'COT-CP01': 'LF-WL-CAP-BGND-10-M',
+  'COT-BM01': 'LF-JK-BMB-OL-10-M',
+
+  // Tops & Blouses Catalog
+  'LF-BLOUSE-LP': 'LF-TP-SAT-BG-01-M',
+  'TOP-KN01': 'LF-TP-KNT-CR-02-M',
+  'TOP-TN01': 'LF-TP-TRL-BR-03-M',
+  'TOP-CD01': 'LF-TP-CRD-BG-04-M',
+  'TOP-ST01': 'LF-TP-SAT-CR-05-M',
+  'TOP-SH01': 'LF-SH-SHT-CR-06-M',
+  'TOP-OV01': 'LF-TP-OVR-LV-07-M',
+  'TOP-CS01': 'LF-TP-CSH-BG-08-M',
+  'TOP-PF01': 'LF-SH-PUF-PS-09-M',
+  'TOP-BD01': 'LF-TP-BDS-BK-10-M',
+  'TOP-SW01': 'LF-TP-SWT-GR-10-M',
+
+  // Denim Catalog (Trousers & Skirts)
+  'LF-DNM-01': 'LF-DN-STR-DI-01-M',
+  'LF-DNM-02': 'LF-DN-SKN-NY-02-M',
+  'LF-DNM-03': 'LF-DN-WD-DI-03-M',
+  'LF-DNM-04': 'LF-DN-MOM-MB-04-M',
+  'LF-DNM-05': 'LF-DN-BYF-MB-05-M',
+  'LF-DNM-06': 'LF-DN-BTC-DI-06-M',
+  'LF-DNM-07': 'LF-DN-FLR-NY-07-M',
+  'LF-DNM-08': 'LF-DN-BGY-IB-08-M',
+  'LF-DNM-09': 'LF-DN-CRP-IB-09-M',
+  'LF-DNM-10': 'LF-DN-HIW-DI-10-M',
+  'LF-DNM-S01': 'LF-DN-MIDI-DI-01-M',
+  'LF-DNM-S02': 'LF-DN-MXI-MB-02-M',
+  'LF-DNM-S03': 'LF-DN-SKT-NY-03-M',
+
+  // Fabric Trousers Catalog
+  'FAB-WL01': 'LF-FB-STR-BG-01-M',
+  'FAB-CR01': 'LF-FB-WD-BR-02-M',
+  'FAB-FL01': 'LF-FB-RLX-BK-03-M',
+  'FAB-GB01': 'LF-FB-PLT-GR-04-M',
+  'FAB-VL01': 'LF-FB-PAL-BGND-05-M',
+  'FAB-TW01': 'LF-FB-TWD-OL-06-M',
+  'FAB-CSH01': 'LF-FB-CSH-CR-07-M',
+  'FAB-BDN01': 'LF-FB-BDN-DI-08-M',
+  'FAB-CRP01': 'LF-FB-CRP-BR-09-M',
+  'FAB-FLN01': 'LF-FB-FLN-GR-10-M',
+
+  // ERP Winter & Cycle Presets
+  'LF-COAT-85': 'LF-WL-CRP-GR-01-M',
+  'LF-COAT-125': 'LF-WL-OVC-NY-02-M',
+  'LF-VELVET-SET': 'LF-SET-VEL-NY-01-M',
+  'LF-SKIRT-PL': 'LF-SKT-PLT-LV-02-M',
+  'LF-TROUSER-WD': 'LF-FB-WD-BR-03-M',
+  'LF-DRESS-SD': 'LF-DRS-SWD-LV-01-M',
+  'LF-PAJAMA-SP': 'LF-PJ-SPR-CR-01-M',
+};
+
+export const ID_TO_STANDARD_SKU_MAP: Record<string, string> = {
+  'kensington-wool-coat': 'LF-WL-OVC-NY-01-M',
+  'provence-tailored-blazer': 'LF-WL-BLZ-GR-02-M',
+  'mayfair-wide-trousers': 'LF-FB-WD-BR-01-M',
+  'belgravia-bootcut-trousers': 'LF-FB-BTC-BG-02-M',
+  'elan-pleated-skirt': 'LF-SKT-PLT-LV-01-M',
+  'lumiere-silk-blouse': 'LF-SH-SAT-CR-01-M',
+  'solace-merino-knitwear': 'LF-TP-KNT-OL-01-M',
+  'lf-short-jacket-85': 'LF-WL-CRP-GR-01-M',
+  'lf-long-coat-125': 'LF-WL-OVC-NY-02-M',
+  'lf-navy-velvet-set': 'LF-SET-VEL-NY-01-M',
+  'lf-pleated-wide-skirt': 'LF-SKT-PLT-LV-02-M',
+  'lf-leopard-blouse': 'LF-TP-SAT-BG-01-M',
+  'lf-wide-trousers': 'LF-FB-WD-BR-03-M',
+  'lf-winter-suede-dress': 'LF-DRS-SWD-LV-01-M',
+  'lf-winter-sport-pajama': 'LF-PJ-SPR-CR-01-M',
+};
 
 export function normalizeSkuSegment(raw: string, fallback = 'XX'): string {
   const clean = raw
@@ -287,28 +386,85 @@ export function parseStandardizedSku(
   };
 }
 
+export function inferErpLineFromCategoryOrSku(
+  categoryOrSku: string | undefined | null
+): ErpLineId {
+  const upper = (categoryOrSku ?? '').toUpperCase();
+  if (
+    upper.includes('COAT') ||
+    upper.includes('JACKET') ||
+    upper.includes('WL-') ||
+    upper.includes('JK-') ||
+    upper.includes('COT-')
+  ) {
+    return 'coats';
+  }
+  if (
+    upper.includes('DENIM') ||
+    upper.includes('DN-') ||
+    upper.includes('DNM') ||
+    upper.includes('JEANS')
+  ) {
+    return 'jeans';
+  }
+  if (
+    upper.includes('SET') ||
+    upper.includes('DRESS') ||
+    upper.includes('DRS-') ||
+    upper.includes('EVN-') ||
+    upper.includes('VELVET')
+  ) {
+    return 'velvet';
+  }
+  if (
+    upper.includes('TOP') ||
+    upper.includes('SHIRT') ||
+    upper.includes('BLOUSE') ||
+    upper.includes('TP-') ||
+    upper.includes('SH-') ||
+    upper.includes('PJ-')
+  ) {
+    return 'tops';
+  }
+  return 'wool';
+}
+
 export function suggestStandardizedSkuFromLegacy(
   legacySku: string,
   lineId: ErpLineId,
   categoryEn = ''
 ): string {
-  const upper = `${legacySku} ${categoryEn}`.toUpperCase();
+  const cleanUpper = legacySku.trim().toUpperCase().replace(/\s+/g, '');
+  if (isValidStandardizedSku(cleanUpper)) {
+    return cleanUpper;
+  }
+  if (LEGACY_TO_STANDARD_SKU_MAP[cleanUpper]) {
+    return LEGACY_TO_STANDARD_SKU_MAP[cleanUpper];
+  }
+
+  const upper = `${cleanUpper} ${categoryEn}`.toUpperCase();
   let presetId: CapsuleLineSkuPreset['id'] = 'denim';
-  if (upper.includes('SKIRT') && upper.includes('DNM')) presetId = 'denim-skirts';
+  if (upper.includes('SKIRT') && (upper.includes('DNM') || upper.includes('DN')))
+    presetId = 'denim-skirts';
   else if (lineId === 'jeans' || upper.includes('DNM')) presetId = 'denim';
-  else if (lineId === 'coats' || upper.includes('COAT')) presetId = 'coats-jackets';
-  else if (upper.includes('TROUSER') || upper.includes('PNT')) presetId = 'fabric-pants';
+  else if (lineId === 'coats' || upper.includes('COAT') || upper.includes('COT'))
+    presetId = 'coats-jackets';
+  else if (upper.includes('TROUSER') || upper.includes('PNT') || upper.includes('FAB'))
+    presetId = 'fabric-pants';
   else if (upper.includes('PAJAMA') || upper.includes('PJ')) presetId = 'pajamas';
   else if (upper.includes('SET')) presetId = 'formal-sets';
   else if (upper.includes('DRESS') || lineId === 'velvet') presetId = 'dresses';
-  else if (lineId === 'tops' || upper.includes('BLOUSE')) presetId = 'blouses-shirts';
+  else if (lineId === 'tops' || upper.includes('BLOUSE') || upper.includes('TOP'))
+    presetId = 'blouses-shirts';
   else if (lineId === 'wool') presetId = 'fabric-pants';
 
   const preset =
     CAPSULE_LINE_SKU_PRESETS.find((p) => p.id === presetId) ??
     CAPSULE_LINE_SKU_PRESETS[0];
-  const digitsMatch = legacySku.match(/(\d{1,2})/);
-  const numVal = digitsMatch ? Math.min(10, Math.max(1, Number(digitsMatch[1]))) : 1;
+  const digitsMatch = cleanUpper.match(/(\d{1,2})/);
+  const numVal = digitsMatch
+    ? Math.min(10, Math.max(1, Number(digitsMatch[1])))
+    : 1;
 
   return buildStandardizedSku({
     fabric: preset.defaultFabric,
@@ -318,3 +474,28 @@ export function suggestStandardizedSkuFromLegacy(
     size: 'M',
   });
 }
+
+export function standardizeLegacyOrCustomSku(
+  rawSku: string | undefined | null,
+  hints?: {
+    id?: string;
+    lineId?: ErpLineId;
+    categoryEn?: string;
+  }
+): string {
+  const trimmed = (rawSku ?? '').trim();
+  const upper = trimmed.toUpperCase().replace(/\s+/g, '');
+  if (isValidStandardizedSku(upper)) {
+    return upper;
+  }
+  if (hints?.id && ID_TO_STANDARD_SKU_MAP[hints.id]) {
+    return ID_TO_STANDARD_SKU_MAP[hints.id];
+  }
+  if (upper && LEGACY_TO_STANDARD_SKU_MAP[upper]) {
+    return LEGACY_TO_STANDARD_SKU_MAP[upper];
+  }
+  const resolvedLine =
+    hints?.lineId ?? inferErpLineFromCategoryOrSku(`${hints?.categoryEn ?? ''} ${upper}`);
+  return suggestStandardizedSkuFromLegacy(upper, resolvedLine, hints?.categoryEn ?? '');
+}
+

@@ -89,8 +89,14 @@ import {
   isNonProductInventoryRow,
   resetErpCyclesToOfficialNovember,
   resolveSingleMonthCycle,
+  sanitizeModelsInventoryList,
+  sanitizeSalesBreakdownList,
   saveSingleMonthCycleToLocalStorage,
 } from './data/erpSystem';
+import {
+  hasArabicCharacters,
+  standardizeLegacyOrCustomSku,
+} from './data/skuArchitecture';
 import {
   AdminModalTab,
   GoogleSheetsCatalogModal,
@@ -168,6 +174,7 @@ import {
   uploadImageToFirebaseStorage,
 } from './firebase/client';
 import {
+  cleanupAndStandardizeFirestoreCyclesAndProducts,
   createCustomerOrderInFirestore,
   deleteLiveMeetingFromFirestore,
   deleteProductFromFirestore,
@@ -323,6 +330,7 @@ function sanitizeStoredCapsulePiece(raw: unknown): CapsulePiece | null {
   const item = raw as Partial<CapsulePiece>;
   if (typeof item.id !== 'string' || !item.id.trim()) return null;
   if (
+    (typeof item.code === 'string' && hasArabicCharacters(item.code)) ||
     isNonProductInventoryRow(
       typeof item.code === 'string' ? item.code : item.id,
       `${typeof item.arabicName === 'string' ? item.arabicName : ''} ${typeof item.name === 'string' ? item.name : ''}`
@@ -424,7 +432,16 @@ export default function App() {
         .filter((d): d is DesignerProfile => Boolean(d && typeof d === 'object' && d.id))
         .map((d) => ({
           ...d,
-          linkedCodes: Array.isArray(d.linkedCodes) ? d.linkedCodes : [],
+          linkedCodes: Array.isArray(d.linkedCodes)
+            ? Array.from(
+                new Set(
+                  d.linkedCodes
+                    .map((c) => String(c ?? '').trim())
+                    .filter((c) => Boolean(c) && !hasArabicCharacters(c))
+                    .map((c) => standardizeLegacyOrCustomSku(c))
+                )
+              )
+            : [],
         }));
       return cleaned.length > 0 ? cleaned : DEFAULT_DESIGNERS;
     } catch {
@@ -1885,17 +1902,176 @@ export default function App() {
     }
   };
 
-  const handleUpdateErpCycle = (updated: ErpMonthCycle) => {
-    saveSingleMonthCycleToLocalStorage(updated);
-    setErpCycles((prev) => {
-      const exists = prev.some((c) => c.monthKey === updated.monthKey);
-      if (exists) {
-        return prev.map((c) => (c.monthKey === updated.monthKey ? updated : c));
+  const [isCleaningDuplicates, setIsCleaningDuplicates] =
+    useState<boolean>(false);
+
+  const handleCleanupDuplicateSkus = async (): Promise<{
+    ok: boolean;
+    messageAr: string;
+    messageEn: string;
+  }> => {
+    setIsCleaningDuplicates(true);
+    try {
+      let localRemovedCount = 0;
+      let localStandardizedCount = 0;
+
+      const cleanedCycles = erpCyclesRef.current.map((cycle) => {
+        const beforeModels = cycle.modelsInventory ?? [];
+        const beforeBreakdown = cycle.salesByModelBreakdown ?? [];
+        const cleanModels = sanitizeModelsInventoryList(beforeModels);
+        const cleanBreakdown = sanitizeSalesBreakdownList(beforeBreakdown);
+
+        localRemovedCount += Math.max(0, beforeModels.length - cleanModels.length);
+        localRemovedCount += Math.max(0, beforeBreakdown.length - cleanBreakdown.length);
+
+        for (const item of cleanModels) {
+          const orig = beforeModels.find(
+            (m) => m.sku === item.sku || standardizeLegacyOrCustomSku(m.sku, m) === item.sku
+          );
+          if (orig && orig.sku.trim().toUpperCase() !== item.sku) {
+            localStandardizedCount += 1;
+          }
+        }
+
+        const nextCycle: ErpMonthCycle = {
+          ...cycle,
+          modelsInventory: cleanModels,
+          salesByModelBreakdown: cleanBreakdown,
+        };
+        saveSingleMonthCycleToLocalStorage(nextCycle);
+        return nextCycle;
+      });
+
+      setErpCycles(cleanedCycles);
+
+      const seenPieceKeys = new Set<string>();
+      const cleanCustom: CapsulePiece[] = [];
+      for (const piece of customModels) {
+        if (
+          hasArabicCharacters(piece.code) ||
+          isNonProductInventoryRow(piece.code, `${piece.arabicName} ${piece.name}`)
+        ) {
+          localRemovedCount += 1;
+          continue;
+        }
+        const reconciled = reconcileCanonicalPiece(piece);
+        if (reconciled.code !== piece.code) {
+          localStandardizedCount += 1;
+        }
+        const dedupKey = `${reconciled.code}::${reconciled.arabicName.trim()}`;
+        if (seenPieceKeys.has(dedupKey)) {
+          localRemovedCount += 1;
+          continue;
+        }
+        seenPieceKeys.add(dedupKey);
+        cleanCustom.push(reconciled);
       }
-      return [...prev, updated];
+      setCustomModels(cleanCustom);
+
+      setEditedModels((prev) => {
+        const next: Record<string, CapsulePiece> = {};
+        for (const [k, piece] of Object.entries(prev)) {
+          if (
+            hasArabicCharacters(piece.code) ||
+            isNonProductInventoryRow(piece.code, `${piece.arabicName} ${piece.name}`)
+          ) {
+            localRemovedCount += 1;
+            continue;
+          }
+          const reconciled = reconcileCanonicalPiece(piece);
+          if (reconciled.code !== piece.code) {
+            localStandardizedCount += 1;
+          }
+          next[k] = reconciled;
+        }
+        return next;
+      });
+
+      setDesigners((prev) =>
+        prev.map((d) => ({
+          ...d,
+          linkedCodes: Array.from(
+            new Set(
+              d.linkedCodes
+                .filter((c) => Boolean(c.trim()) && !hasArabicCharacters(c))
+                .map((c) => standardizeLegacyOrCustomSku(c))
+            )
+          ),
+        }))
+      );
+
+      const canonicalPayloadMap = new Map<string, CapsulePiece>();
+      for (const candidate of [...allPiecesForLookup, ...ALL_CANONICAL_CATALOG_PIECES]) {
+        if (
+          hasArabicCharacters(candidate.code) ||
+          isNonProductInventoryRow(candidate.code, `${candidate.arabicName} ${candidate.name}`)
+        ) {
+          continue;
+        }
+        const clean = reconcileCanonicalPiece(candidate);
+        if (!deletedIdSet.has(clean.id) && !canonicalPayloadMap.has(clean.id)) {
+          canonicalPayloadMap.set(clean.id, clean);
+        }
+      }
+      const canonicalPayload = Array.from(canonicalPayloadMap.values());
+
+      let cloudNoteAr = '';
+      let cloudNoteEn = '';
+      const activeUser = auth.currentUser;
+      const canRunCloudCleanup =
+        Boolean(activeUser?.emailVerified) &&
+        (isBootstrapAdminEmail(activeUser?.email) ||
+          (activeUser ? await isStoreAdmin(activeUser).catch(() => false) : false));
+
+      if (canRunCloudCleanup) {
+        const cloudRes = await cleanupAndStandardizeFirestoreCyclesAndProducts(
+          canonicalPayload
+        );
+        cloudNoteAr = ` وفي السحابة: حذف ${cloudRes.removedDirtyRows + cloudRes.deletedDuplicateProducts} سجل مكرر/عربي وتوحيد ${cloudRes.upgradedProducts} منتج عبر ${cloudRes.cleanedCycles} دورة شهرية.`;
+        cloudNoteEn = ` Cloud Firestore: removed ${cloudRes.removedDirtyRows + cloudRes.deletedDuplicateProducts} duplicate/Arabic rows and standardized ${cloudRes.upgradedProducts} product SKUs across ${cloudRes.cleanedCycles} cycle doc(s).`;
+      } else {
+        cloudNoteAr = ' (تم التنظيف محلياً بالكامل؛ سجّلي الدخول بحساب Google الإدارة لتطبيق التنظيف السحابي في Firestore أيضاً).';
+        cloudNoteEn = ' (Local state cleaned; sign in with verified Admin Google account to also clean Cloud Firestore).';
+      }
+
+      const msgAr = `تم حذف ${localRemovedCount} سجل مكرر/تالف وتوحيد ${localStandardizedCount} كود SKU وفق الصيغة المعيارية LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE].${cloudNoteAr}`;
+      const msgEn = `Purged ${localRemovedCount} duplicate/corrupted rows and standardized ${localStandardizedCount} SKUs to LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE].${cloudNoteEn}`;
+
+      setAdminStatusNote(isAr ? msgAr : msgEn);
+      setShareToastMsg(isAr ? msgAr : msgEn);
+
+      return {
+        ok: true,
+        messageAr: msgAr,
+        messageEn: msgEn,
+      };
+    } catch {
+      return {
+        ok: false,
+        messageAr: 'تعذر إكمال تنظيف السجلات بالكامل. يرجى التحقق من الاتصال والمحاولة مجدداً.',
+        messageEn: 'Could not complete full SKU cleanup. Please check connectivity and try again.',
+      };
+    } finally {
+      setIsCleaningDuplicates(false);
+    }
+  };
+
+  const handleUpdateErpCycle = (updated: ErpMonthCycle) => {
+    const cleanUpdated: ErpMonthCycle = {
+      ...updated,
+      modelsInventory: sanitizeModelsInventoryList(updated.modelsInventory),
+      salesByModelBreakdown: sanitizeSalesBreakdownList(updated.salesByModelBreakdown),
+    };
+    saveSingleMonthCycleToLocalStorage(cleanUpdated);
+    setErpCycles((prev) => {
+      const exists = prev.some((c) => c.monthKey === cleanUpdated.monthKey);
+      if (exists) {
+        return prev.map((c) => (c.monthKey === cleanUpdated.monthKey ? cleanUpdated : c));
+      }
+      return [...prev, cleanUpdated];
     });
     if (firebaseUser?.emailVerified) {
-      saveErpCycleToFirestore(updated).catch(() => {});
+      saveErpCycleToFirestore(cleanUpdated).catch(() => {});
     }
   };
 
@@ -2158,12 +2334,18 @@ export default function App() {
 
     const nextModelsInventory = baseCycle.modelsInventory.map((model) => {
       const normModelSku = normalizeSkuCode(model.sku);
-      const matchingItems = order.items.filter(
-        (item) =>
-          normalizeSkuCode(item.code) === normModelSku ||
+      const stdModelSku = standardizeLegacyOrCustomSku(normModelSku, model);
+      const matchingItems = order.items.filter((item) => {
+        const itemSku = normalizeSkuCode(item.code);
+        const stdItemSku = standardizeLegacyOrCustomSku(itemSku);
+        return (
+          itemSku === normModelSku ||
+          stdItemSku === stdModelSku ||
           item.pieceId === model.sku ||
-          item.pieceId === normModelSku
-      );
+          item.pieceId === normModelSku ||
+          item.pieceId === stdModelSku
+        );
+      });
       if (matchingItems.length === 0) return model;
 
       matchedSkus += 1;
@@ -5056,8 +5238,8 @@ export default function App() {
                 }}
                 placeholder={
                   isAr
-                    ? 'ابحثي عن معطف، طقم، فستان، جينز أو كود (مثال: LF-01)...'
-                    : 'Search coats, sets, dresses, denim or SKU (e.g. LF-01)...'
+                    ? 'ابحثي عن معطف، طقم، فستان، جينز أو كود (مثال: LF-WL-CRP-GR-01-M)...'
+                    : 'Search coats, sets, dresses, denim or SKU (e.g. LF-WL-CRP-GR-01-M)...'
                 }
                 aria-label={isAr ? 'البحث في المنتجات' : 'Search products'}
               />
@@ -8675,6 +8857,8 @@ export default function App() {
         onOpenAddModel={() => openAddModelModal()}
         onMigrateAllProductsToCloud={handleMigrateAllProductsToCloud}
         isMigratingCatalogToCloud={isMigratingCatalogToCloud}
+        onCleanupDuplicateSkus={handleCleanupDuplicateSkus}
+        isCleaningDuplicates={isCleaningDuplicates}
       />
 
       {/* STANDALONE COMPACT CLIENT CARE MODAL */}

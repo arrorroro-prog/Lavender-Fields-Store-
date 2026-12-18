@@ -1,4 +1,9 @@
 import { Language } from './capsule';
+import {
+  hasArabicCharacters,
+  isValidStandardizedSku,
+  standardizeLegacyOrCustomSku,
+} from './skuArchitecture';
 
 export type ErpCurrency = 'USD' | 'SYP_NEW' | 'SYP_OLD';
 
@@ -217,7 +222,7 @@ export const ERP_MONTH_LABELS = getYearMonthLabels(2026);
 // Official November 2026 Latakia Workshop Seed (Winter 230 units + Denim 255 units)
 const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
   {
-    sku: 'LF-COAT-85',
+    sku: 'LF-WL-CRP-GR-01-M',
     nameAr: 'جاكيت جوخ قصير (85 سم)',
     nameEn: 'Cropped Wool Jacket (85 cm)',
     lineId: 'coats',
@@ -233,7 +238,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 95,
   },
   {
-    sku: 'LF-COAT-125',
+    sku: 'LF-WL-OVC-NY-02-M',
     nameAr: 'كبوت جوخ طويل (125 سم)',
     nameEn: 'Long Wool Overcoat (125 cm)',
     lineId: 'coats',
@@ -249,7 +254,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 120,
   },
   {
-    sku: 'LF-VELVET-SET',
+    sku: 'LF-SET-VEL-NY-01-M',
     nameAr: 'طقم مخمل كحلي (جاكيت وبنطال)',
     nameEn: 'Navy Velvet 2-Piece Set',
     lineId: 'velvet',
@@ -265,7 +270,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 145,
   },
   {
-    sku: 'LF-SKIRT-PL',
+    sku: 'LF-SKT-PLT-LV-02-M',
     nameAr: 'تنورة مكسرة واسعة',
     nameEn: 'Wide Pleated Winter Skirt',
     lineId: 'wool',
@@ -281,7 +286,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 65,
   },
   {
-    sku: 'LF-BLOUSE-LP',
+    sku: 'LF-TP-SAT-BG-01-M',
     nameAr: 'بلوزة نسائية (جلد النمر)',
     nameEn: 'Leopard Silk-Touch Blouse',
     lineId: 'tops',
@@ -297,7 +302,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 30,
   },
   {
-    sku: 'LF-TROUSER-WD',
+    sku: 'LF-FB-WD-BR-03-M',
     nameAr: 'بنطلون واسع (6$ للمتر)',
     nameEn: 'Wide-Leg Trousers ($6/m Fabric)',
     lineId: 'wool',
@@ -313,7 +318,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 85,
   },
   {
-    sku: 'LF-DRESS-SD',
+    sku: 'LF-DRS-SWD-LV-01-M',
     nameAr: 'فستان شتوي (شاموا سكوبا سويد)',
     nameEn: 'Scuba Suede Winter Dress',
     lineId: 'velvet',
@@ -329,7 +334,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 60,
   },
   {
-    sku: 'LF-PAJAMA-SP',
+    sku: 'LF-PJ-SPR-CR-01-M',
     nameAr: 'بيجاما شتوية سبور (ميلتون/فليس)',
     nameEn: 'Winter Sport Lounge Set (Milton Fleece)',
     lineId: 'tops',
@@ -346,7 +351,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
   },
   // Denim Line Merged Batch: 6 Rolls (360 m) = 255 Produced | $1,821.36 Direct Cost | 32 Sold ($380) | $1,610.25 Stock Value
   {
-    sku: 'LF-DNM-01',
+    sku: 'LF-DN-STR-DI-01-M',
     nameAr: 'جينز مستقيم كلاسيك (خط الدنيم)',
     nameEn: 'Classic Straight-Leg Denim',
     lineId: 'jeans',
@@ -362,7 +367,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 40,
   },
   {
-    sku: 'LF-DNM-03',
+    sku: 'LF-DN-WD-DI-03-M',
     nameAr: 'جينز وايد ليغ (خط الدنيم)',
     nameEn: 'Wide-Leg Atelier Denim',
     lineId: 'jeans',
@@ -378,7 +383,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 25,
   },
   {
-    sku: 'LF-DNM-08',
+    sku: 'LF-DN-BGY-IB-08-M',
     nameAr: 'جينز باغي كاجوال (خط الدنيم)',
     nameEn: 'Relaxed Baggy Winter Denim',
     lineId: 'jeans',
@@ -394,7 +399,7 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
     uncollectedUsd: 0,
   },
   {
-    sku: 'LF-DNM-S01',
+    sku: 'LF-DN-MIDI-DI-01-M',
     nameAr: 'تنورة جينز ميدي (خط الدنيم)',
     nameEn: 'Boutique Midi Denim Skirt',
     lineId: 'jeans',
@@ -636,18 +641,120 @@ export function isNonProductInventoryRow(
   return false;
 }
 
+export function isCorruptedInventoryQuantity(value: number | undefined | null): boolean {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+  return value >= 2000 || value < 0;
+}
+
 export function sanitizeModelsInventoryList(
   items: ErpModelStockItem[] | undefined
 ): ErpModelStockItem[] {
   if (!Array.isArray(items)) return [];
-  return items.filter(
-    (item) =>
-      Boolean(item) &&
-      !isNonProductInventoryRow(
-        item.sku,
-        `${item.nameAr ?? ''} ${item.nameEn ?? ''} ${item.categoryEn ?? ''}`
-      )
-  );
+
+  const dedupedBySku = new Map<string, ErpModelStockItem>();
+  const seenNames = new Set<string>();
+
+  for (const rawItem of items) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+
+    const rawSku = String(rawItem.sku ?? '').trim();
+    const combinedLabel = `${rawItem.nameAr ?? ''} ${rawItem.nameEn ?? ''} ${rawItem.categoryEn ?? ''}`;
+
+    // Drop non-product overhead/currency rows
+    if (isNonProductInventoryRow(rawSku, combinedLabel)) {
+      continue;
+    }
+
+    // Purge any duplicate/corrupted record containing Arabic text inside the SKU column (e.g. "جاكيت جوخ قصير")
+    if (hasArabicCharacters(rawSku)) {
+      continue;
+    }
+
+    // Purge SYP-leaked absurd quantities (e.g. 15000, 18000)
+    if (
+      isCorruptedInventoryQuantity(rawItem.producedUnits) ||
+      isCorruptedInventoryQuantity(rawItem.soldUnits)
+    ) {
+      continue;
+    }
+
+    const standardizedSku = standardizeLegacyOrCustomSku(rawSku, {
+      lineId: rawItem.lineId,
+      categoryEn: `${rawItem.categoryEn ?? ''} ${rawItem.nameEn ?? ''}`,
+    });
+
+    const cleanItem: ErpModelStockItem = {
+      ...rawItem,
+      sku: standardizedSku,
+      producedUnits: Math.max(0, Math.round(Number(rawItem.producedUnits) || 0)),
+      soldUnits: Math.max(0, Math.round(Number(rawItem.soldUnits) || 0)),
+    };
+
+    const normNameKey = normalizeInventoryText(
+      rawItem.nameAr || rawItem.nameEn || standardizedSku
+    );
+
+    const existing = dedupedBySku.get(standardizedSku);
+    if (existing) {
+      const existingWasLegacy = !isValidStandardizedSku(rawSku);
+      const currentIsStandard = isValidStandardizedSku(rawSku);
+      if (currentIsStandard && !existingWasLegacy) {
+        // Keep entry with higher meaningful retail pricing / activity or first valid
+        if (cleanItem.producedUnits > existing.producedUnits || cleanItem.soldUnits > existing.soldUnits) {
+          dedupedBySku.set(standardizedSku, cleanItem);
+        }
+      } else if (currentIsStandard && existingWasLegacy) {
+        dedupedBySku.set(standardizedSku, cleanItem);
+      }
+      continue;
+    }
+
+    if (normNameKey && seenNames.has(normNameKey)) {
+      continue;
+    }
+
+    dedupedBySku.set(standardizedSku, cleanItem);
+    if (normNameKey) {
+      seenNames.add(normNameKey);
+    }
+  }
+
+  return Array.from(dedupedBySku.values());
+}
+
+export function sanitizeSalesBreakdownList(
+  items: SalesModelSlice[] | undefined
+): SalesModelSlice[] {
+  if (!Array.isArray(items)) return [];
+  const bySku = new Map<string, SalesModelSlice>();
+
+  for (const slice of items) {
+    if (!slice || typeof slice !== 'object') continue;
+    const rawSku = String(slice.sku ?? '').trim();
+    if (
+      !rawSku ||
+      hasArabicCharacters(rawSku) ||
+      isNonProductInventoryRow(rawSku, `${slice.nameAr ?? ''} ${slice.nameEn ?? ''}`) ||
+      isCorruptedInventoryQuantity(slice.soldUnits)
+    ) {
+      continue;
+    }
+    const standardizedSku = standardizeLegacyOrCustomSku(rawSku, {
+      categoryEn: `${slice.nameEn ?? ''} ${slice.nameAr ?? ''}`,
+    });
+    const cleanSlice: SalesModelSlice = {
+      ...slice,
+      sku: standardizedSku,
+    };
+    const existing = bySku.get(standardizedSku);
+    if (!existing) {
+      bySku.set(standardizedSku, cleanSlice);
+    } else if (isValidStandardizedSku(rawSku)) {
+      bySku.set(standardizedSku, cleanSlice);
+    }
+  }
+
+  return Array.from(bySku.values());
 }
 
 /**
@@ -718,27 +825,36 @@ export function loadSingleMonthCycleFromLocalStorage(
           ? parsed.modelsInventory
           : [];
         const cleanedModels = sanitizeModelsInventoryList(rawModels);
-        const hadNonProductRows = rawModels.length !== cleanedModels.length;
+        const hadNonProductOrDuplicateRows = rawModels.length !== cleanedModels.length;
+        const hadLegacySkus = rawModels.some(
+          (m) => m && (!isValidStandardizedSku(m.sku) || hasArabicCharacters(m.sku))
+        );
         const wasSheetPolluted =
           typeof parsed.syncedSourceLabel === 'string' &&
           parsed.syncedSourceLabel.toLowerCase().includes('google sheets');
 
-        if (monthKey === '2026-12' && (hadNonProductRows || wasSheetPolluted || cleanedModels.length === 0)) {
+        if (monthKey === '2026-12' && (wasSheetPolluted || cleanedModels.length === 0)) {
           const cleanDec = createDecember2026CleanCycle();
           saveSingleMonthCycleToLocalStorage(cleanDec);
           return cleanDec;
         }
 
-        const cleanedSlices = Array.isArray(parsed.salesByModelBreakdown)
-          ? parsed.salesByModelBreakdown.filter(
-              (s) => s && !isNonProductInventoryRow(s.sku, `${s.nameAr ?? ''} ${s.nameEn ?? ''}`)
-            )
+        const rawSlices = Array.isArray(parsed.salesByModelBreakdown)
+          ? parsed.salesByModelBreakdown
           : [];
+        const cleanedSlices = sanitizeSalesBreakdownList(rawSlices);
+        const hadDirtySlices =
+          rawSlices.length !== cleanedSlices.length ||
+          rawSlices.some((s) => s && !isValidStandardizedSku(s.sku));
 
         const cleanedLines =
           Array.isArray(parsed.linesSummary) && parsed.linesSummary.length > 0
-            ? hadNonProductRows
-              ? recomputeLinesFromModels(parsed.linesSummary, cleanedModels, parsed.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP)
+            ? hadNonProductOrDuplicateRows || hadLegacySkus
+              ? recomputeLinesFromModels(
+                  parsed.linesSummary,
+                  cleanedModels,
+                  parsed.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP
+                )
               : parsed.linesSummary
             : base.linesSummary;
 
@@ -757,7 +873,7 @@ export function loadSingleMonthCycleFromLocalStorage(
           salesByModelBreakdown: cleanedSlices,
         };
 
-        if (hadNonProductRows) {
+        if (hadNonProductOrDuplicateRows || hadLegacySkus || hadDirtySlices) {
           saveSingleMonthCycleToLocalStorage(normalizedLoaded);
         }
 
@@ -809,11 +925,7 @@ export function saveSingleMonthCycleToLocalStorage(cycle: ErpMonthCycle): void {
     year,
     monthIndex,
     modelsInventory: sanitizeModelsInventoryList(cycle.modelsInventory),
-    salesByModelBreakdown: Array.isArray(cycle.salesByModelBreakdown)
-      ? cycle.salesByModelBreakdown.filter(
-          (s) => s && !isNonProductInventoryRow(s.sku, `${s.nameAr ?? ''} ${s.nameEn ?? ''}`)
-        )
-      : [],
+    salesByModelBreakdown: sanitizeSalesBreakdownList(cycle.salesByModelBreakdown),
   };
   try {
     window.localStorage.setItem(
@@ -1089,13 +1201,30 @@ export function parseCsvToMonthUpdates(
   for (let i = 1; i < lines.length; i += 1) {
     const cols = splitRow(lines[i]);
     const rawName = (nameIdx >= 0 ? cols[nameIdx] : '') ?? '';
-    const rawSku = ((skuIdx >= 0 ? cols[skuIdx] : rawName) ?? '').trim().toUpperCase();
-    if (!rawSku || isNonProductInventoryRow(rawSku, rawName)) continue;
+    const rawSkuCell = ((skuIdx >= 0 ? cols[skuIdx] : rawName) ?? '').trim();
+    if (
+      !rawSkuCell ||
+      hasArabicCharacters(rawSkuCell) ||
+      isNonProductInventoryRow(rawSkuCell, rawName)
+    ) {
+      continue;
+    }
+
+    const rawLineHint = lineIdx >= 0 ? cols[lineIdx] ?? '' : '';
+    const rawSku = standardizeLegacyOrCustomSku(rawSkuCell, {
+      categoryEn: `${rawName} ${rawLineHint}`,
+    });
 
     const produced =
       prodIdx >= 0 ? Math.max(0, Math.round(parseErpNumber(cols[prodIdx]) ?? 0)) : undefined;
     const sold =
       soldIdx >= 0 ? Math.max(0, Math.round(parseErpNumber(cols[soldIdx]) ?? 0)) : undefined;
+    if (
+      isCorruptedInventoryQuantity(produced) ||
+      isCorruptedInventoryQuantity(sold)
+    ) {
+      continue;
+    }
     const costUsd = costIdx >= 0 ? parseCurrencyUsd(cols[costIdx], exRate) ?? 0 : 0;
     const retailUsd = retailIdx >= 0 ? parseCurrencyUsd(cols[retailIdx], exRate) ?? 0 : 0;
     const shippingUsd =
@@ -1656,11 +1785,17 @@ export function parseSalesTabRowsToSingleCycle(
     const rawDateCell = (cols[dateIdx] ?? '').trim();
     const rawNameCell = (cols[nameIdx] ?? '').trim();
 
-    if (isNonProductInventoryRow(rawSkuCell, `${rawDateCell} ${rawNameCell}`)) {
+    if (
+      !rawSkuCell ||
+      hasArabicCharacters(rawSkuCell) ||
+      isNonProductInventoryRow(rawSkuCell, `${rawDateCell} ${rawNameCell}`)
+    ) {
       continue;
     }
 
-    const normalizedSku = (rawSkuCell || rawNameCell).toUpperCase();
+    const normalizedSku = standardizeLegacyOrCustomSku(rawSkuCell, {
+      categoryEn: `${rawNameCell} ${lineIdxHeader >= 0 ? cols[lineIdxHeader] ?? '' : ''}`,
+    });
 
     // Strict isolation: if rows carry explicit dates, keep ONLY rows belonging to targetCycle
     if (sheetHasExplicitProductDates) {
@@ -1677,6 +1812,13 @@ export function parseSalesTabRowsToSingleCycle(
     const rowNetProfitUsd = parseCurrencyUsd(cols[netProfitIdx], exRate);
     const rowProducedOpt =
       prodIdxHeader >= 0 && prodIdxHeader !== nameIdx ? parseErpNumber(cols[prodIdxHeader]) : null;
+
+    if (
+      isCorruptedInventoryQuantity(soldQty) ||
+      isCorruptedInventoryQuantity(rowProducedOpt)
+    ) {
+      continue;
+    }
 
     if (
       soldQty === null &&

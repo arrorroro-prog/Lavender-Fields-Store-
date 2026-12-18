@@ -32,10 +32,12 @@ import {
   buildStandardizedSku,
   CAPSULE_LINE_SKU_PRESETS,
   CapsuleLineSkuPreset,
+  hasArabicCharacters,
   isValidStandardizedSku,
   SKU_COLOR_OPTIONS,
   SKU_MODEL_NUMBERS,
   SKU_SIZES,
+  standardizeLegacyOrCustomSku,
 } from '../data/skuArchitecture';
 import { uploadImageToFirebaseStorage } from '../firebase/client';
 
@@ -86,7 +88,14 @@ export function AddModelModal({
   const [showCatalogDrawer, setShowCatalogDrawer] = useState<boolean>(false);
   const [catalogSearch, setCatalogSearch] = useState<string>('');
 
-  const [code, setCode] = useState<string>(editingPiece?.code ?? '');
+  const [code, setCode] = useState<string>(
+    editingPiece?.code
+      ? standardizeLegacyOrCustomSku(editingPiece.code, {
+          id: editingPiece.id,
+          categoryEn: editingPiece.category,
+        })
+      : ''
+  );
   const [arabicName, setArabicName] = useState<string>(
     editingPiece?.arabicName ?? ''
   );
@@ -248,25 +257,96 @@ export function AddModelModal({
     });
   };
 
+  const FABRIC_TROUSER_STYLE_CODE: Record<FabricTrouserType, string> = {
+    wool: 'WD',
+    corduroy: 'WD',
+    velvet: 'PAL',
+    'faux-leather': 'RLX',
+    tweed: 'TWD',
+    'cashmere-blend': 'CSH',
+    'heavy-gabardine': 'PLT',
+    'brushed-denim': 'BDN',
+    'heavy-crepe': 'CRP',
+    flannel: 'FLN',
+  };
+
+  const TOPS_STYLE_MAP: Record<TopsSubcategory, { fabric: string; style: string }> = {
+    'knit-sweaters': { fabric: 'TP', style: 'KNT' },
+    'turtleneck-tops': { fabric: 'TP', style: 'TRL' },
+    cardigans: { fabric: 'TP', style: 'CRD' },
+    'button-down-shirts': { fabric: 'SH', style: 'SHT' },
+    'satin-silk-blouses': { fabric: 'TP', style: 'SAT' },
+    'cashmere-pullovers': { fabric: 'TP', style: 'CSH' },
+    'puff-sleeve-blouses': { fabric: 'SH', style: 'PUF' },
+    'oversized-sweaters': { fabric: 'TP', style: 'OVR' },
+    'winter-bodysuits': { fabric: 'TP', style: 'BDS' },
+    'sweatshirts-hoodies': { fabric: 'TP', style: 'SWT' },
+  };
+
+  const COATS_STYLE_MAP: Record<CoatSubcategory, { fabric: string; style: string }> = {
+    'wool-overcoats': { fabric: 'WL', style: 'OVC' },
+    'trench-coats': { fabric: 'JK', style: 'TRN' },
+    'tailored-blazers': { fabric: 'WL', style: 'BLZ' },
+    'puffer-jackets': { fabric: 'JK', style: 'PFR' },
+    'leather-moto-jackets': { fabric: 'JK', style: 'MTO' },
+    'faux-fur-teddy-coats': { fabric: 'WL', style: 'TDY' },
+    'sherpa-denim-jackets': { fabric: 'JK', style: 'SHP' },
+    'quilted-jackets': { fabric: 'JK', style: 'QLT' },
+    'capes-ponchos': { fabric: 'WL', style: 'CAP' },
+    'bomber-jackets': { fabric: 'JK', style: 'BMB' },
+  };
+
   const handleCategorySelect = (nextCat: Exclude<CategoryFilter, 'All'>) => {
     setCategory(nextCat);
     if (nextCat === 'Fabric Trousers' && !isEditing) {
       setSelectedSizes(['S', 'M', 'L', 'XL']);
-      if (!code.trim()) {
-        const meta = FABRIC_TROUSER_TYPES.find((f) => f.id === fabricTrouserType);
-        setCode(`${meta?.defaultSkuPrefix ?? 'FAB-WL'}02`);
+      setSkuPresetId('fabric-pants');
+      setSkuFabric('FB');
+      setSkuStyle(FABRIC_TROUSER_STYLE_CODE[fabricTrouserType] ?? 'PNT');
+      if (!code.trim() || !isValidStandardizedSku(code)) {
+        setCode(
+          buildStandardizedSku({
+            fabric: 'FB',
+            style: FABRIC_TROUSER_STYLE_CODE[fabricTrouserType] ?? 'PNT',
+            color: skuColor,
+            modelNumber: skuNum,
+            size: skuSize,
+          })
+        );
       }
     } else if (nextCat === 'Shirts & Blouses' && !isEditing) {
       setSelectedSizes(['S', 'M', 'L', 'XL']);
-      if (!code.trim()) {
-        const topMeta = TOPS_SUBCATEGORIES.find((t) => t.id === topSubcategory);
-        setCode(`${topMeta?.defaultSkuPrefix ?? 'TOP-KN'}02`);
+      const map = TOPS_STYLE_MAP[topSubcategory] ?? { fabric: 'TP', style: 'BLS' };
+      setSkuPresetId('blouses-shirts');
+      setSkuFabric(map.fabric);
+      setSkuStyle(map.style);
+      if (!code.trim() || !isValidStandardizedSku(code)) {
+        setCode(
+          buildStandardizedSku({
+            fabric: map.fabric,
+            style: map.style,
+            color: skuColor,
+            modelNumber: skuNum,
+            size: skuSize,
+          })
+        );
       }
     } else if (nextCat === 'Coats & Jackets' && !isEditing) {
       setSelectedSizes(['S', 'M', 'L', 'XL']);
-      if (!code.trim()) {
-        const coatMeta = COAT_SUBCATEGORIES.find((c) => c.id === coatSubcategory);
-        setCode(`${coatMeta?.defaultSkuPrefix ?? 'COT-WL'}02`);
+      const map = COATS_STYLE_MAP[coatSubcategory] ?? { fabric: 'WL', style: 'OVC' };
+      setSkuPresetId('coats-jackets');
+      setSkuFabric(map.fabric);
+      setSkuStyle(map.style);
+      if (!code.trim() || !isValidStandardizedSku(code)) {
+        setCode(
+          buildStandardizedSku({
+            fabric: map.fabric,
+            style: map.style,
+            color: skuColor,
+            modelNumber: skuNum,
+            size: skuSize,
+          })
+        );
       }
     }
   };
@@ -274,9 +354,20 @@ export function AddModelModal({
   const handleFabricTypeSelect = (nextFabric: FabricTrouserType) => {
     setFabricTrouserType(nextFabric);
     if (!isEditing) {
-      const meta = FABRIC_TROUSER_TYPES.find((f) => f.id === nextFabric);
-      if (meta && (!code.trim() || code.startsWith('FAB-'))) {
-        setCode(`${meta.defaultSkuPrefix}02`);
+      const styleCode = FABRIC_TROUSER_STYLE_CODE[nextFabric] ?? 'PNT';
+      setSkuPresetId('fabric-pants');
+      setSkuFabric('FB');
+      setSkuStyle(styleCode);
+      if (!code.trim() || !isValidStandardizedSku(code) || code.startsWith('LF-FB-')) {
+        setCode(
+          buildStandardizedSku({
+            fabric: 'FB',
+            style: styleCode,
+            color: skuColor,
+            modelNumber: skuNum,
+            size: skuSize,
+          })
+        );
       }
     }
   };
@@ -284,9 +375,25 @@ export function AddModelModal({
   const handleTopSubcategorySelect = (nextTopSub: TopsSubcategory) => {
     setTopSubcategory(nextTopSub);
     if (!isEditing) {
-      const meta = TOPS_SUBCATEGORIES.find((t) => t.id === nextTopSub);
-      if (meta && (!code.trim() || code.startsWith('TOP-'))) {
-        setCode(`${meta.defaultSkuPrefix}02`);
+      const map = TOPS_STYLE_MAP[nextTopSub] ?? { fabric: 'TP', style: 'BLS' };
+      setSkuPresetId('blouses-shirts');
+      setSkuFabric(map.fabric);
+      setSkuStyle(map.style);
+      if (
+        !code.trim() ||
+        !isValidStandardizedSku(code) ||
+        code.startsWith('LF-TP-') ||
+        code.startsWith('LF-SH-')
+      ) {
+        setCode(
+          buildStandardizedSku({
+            fabric: map.fabric,
+            style: map.style,
+            color: skuColor,
+            modelNumber: skuNum,
+            size: skuSize,
+          })
+        );
       }
     }
   };
@@ -294,9 +401,25 @@ export function AddModelModal({
   const handleCoatSubcategorySelect = (nextCoatSub: CoatSubcategory) => {
     setCoatSubcategory(nextCoatSub);
     if (!isEditing) {
-      const meta = COAT_SUBCATEGORIES.find((c) => c.id === nextCoatSub);
-      if (meta && (!code.trim() || code.startsWith('COT-'))) {
-        setCode(`${meta.defaultSkuPrefix}02`);
+      const map = COATS_STYLE_MAP[nextCoatSub] ?? { fabric: 'WL', style: 'OVC' };
+      setSkuPresetId('coats-jackets');
+      setSkuFabric(map.fabric);
+      setSkuStyle(map.style);
+      if (
+        !code.trim() ||
+        !isValidStandardizedSku(code) ||
+        code.startsWith('LF-WL-') ||
+        code.startsWith('LF-JK-')
+      ) {
+        setCode(
+          buildStandardizedSku({
+            fabric: map.fabric,
+            style: map.style,
+            color: skuColor,
+            modelNumber: skuNum,
+            size: skuSize,
+          })
+        );
       }
     }
   };
@@ -304,14 +427,36 @@ export function AddModelModal({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (isUploadingPhoto) return;
-    const cleanCode = code.trim().toUpperCase();
+    const rawCleanCode = code.trim().toUpperCase();
     const cleanAr = arabicName.trim();
     const cleanEn = name.trim() || cleanAr;
     const parsedPrice = Number(price);
 
-    if (!cleanCode) {
+    if (!rawCleanCode) {
       setErrorMsg(
         isAr ? 'يرجى إدخال كود الموديل (SKU).' : 'Please enter a Model SKU code.'
+      );
+      return;
+    }
+    if (hasArabicCharacters(rawCleanCode)) {
+      setErrorMsg(
+        isAr
+          ? 'يُمنع استخدام الأحرف العربية داخل كود SKU. يرجى اختيار الصيغة المعيارية LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE].'
+          : 'Arabic characters are not allowed in SKU codes. Use the standardized LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE] format.'
+      );
+      return;
+    }
+    const cleanCode = isValidStandardizedSku(rawCleanCode)
+      ? rawCleanCode
+      : standardizeLegacyOrCustomSku(rawCleanCode, {
+          id: editingPiece?.id,
+          categoryEn: category,
+        });
+    if (!isValidStandardizedSku(cleanCode)) {
+      setErrorMsg(
+        isAr
+          ? 'يجب أن يطابق الكود الصيغة المعيارية: LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE] (مثال: LF-WL-CRP-GR-01-M).'
+          : 'SKU must follow LF-[FABRIC]-[STYLE]-[COLOR]-[01..10]-[SIZE] (e.g., LF-WL-CRP-GR-01-M).'
       );
       return;
     }
@@ -538,7 +683,7 @@ export function AddModelModal({
                 onChange={(e) => setCatalogSearch(e.target.value)}
                 placeholder={
                   isAr
-                    ? 'ابحثي بالكود أو الاسم (مثال: LF-01 أو جينز)...'
+                    ? 'ابحثي بالكود أو الاسم (مثال: LF-WL-CRP-GR-01-M أو جينز)...'
                     : 'Search by SKU code or name...'
                 }
                 aria-label={isAr ? 'بحث في المنتجات الحالية' : 'Search existing models'}

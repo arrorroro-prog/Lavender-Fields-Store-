@@ -76,12 +76,19 @@ import {
   ErpModelStockItem,
   ErpMonthCycle,
   EXCHANGE_RATE_OLD_SYP,
+  isCorruptedInventoryQuantity,
   isNonProductInventoryRow,
   OverheadCategory,
   parseMonthKeyParts,
   SalesModelSlice,
   sanitizeModelsInventoryList,
+  sanitizeSalesBreakdownList,
 } from '../data/erpSystem';
+import {
+  hasArabicCharacters,
+  isValidStandardizedSku,
+  standardizeLegacyOrCustomSku,
+} from '../data/skuArchitecture';
 import {
   CommunityUserProfile,
   CustomerOrderLineItem,
@@ -475,14 +482,27 @@ export async function loadFirestoreCatalog(): Promise<CapsulePiece[] | null> {
       });
     });
 
-    const cleanPieces = pieces.filter(
-      (piece) =>
-        !isNonProductInventoryRow(
+    const dedupedById = new Map<string, CapsulePiece>();
+    const seenSkus = new Set<string>();
+    for (const piece of pieces) {
+      if (
+        hasArabicCharacters(piece.code) ||
+        isNonProductInventoryRow(
           piece.code,
           `${piece.arabicName ?? ''} ${piece.name ?? ''}`
         )
-    );
+      ) {
+        continue;
+      }
+      const normSku = normalizeSkuCode(piece.code);
+      if (dedupedById.has(piece.id) || (normSku && seenSkus.has(normSku))) {
+        continue;
+      }
+      dedupedById.set(piece.id, piece);
+      if (normSku) seenSkus.add(normSku);
+    }
 
+    const cleanPieces = Array.from(dedupedById.values());
     return cleanPieces.length > 0 ? cleanPieces : null;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
@@ -556,8 +576,13 @@ export async function publishCatalogToFirestore(
       ? piece.defaultColor.slice(0, 40)
       : availableColors[0];
 
+    const standardizedCode = standardizeLegacyOrCustomSku(piece.code, {
+      id: piece.id,
+      categoryEn: `${piece.category} ${piece.name}`,
+    });
+
     const basePayload: Record<string, unknown> = {
-      code: clampStr(piece.code, `LF-${idx + 1}`, 32),
+      code: clampStr(standardizedCode, `LF-WL-OVC-NY-01-M`, 32),
       name: clampStr(piece.name, docId, 160),
       arabicName: clampStr(piece.arabicName, piece.name || docId, 160),
       price: Number.isFinite(piece.price) && piece.price > 0 ? Math.min(piece.price, 100000) : 10,
@@ -686,18 +711,29 @@ export async function migrateAllCatalogProductsToFirestore(
 
   const productsPath = 'products';
   const existingIds = new Set<string>();
+  const staleOrDirtyDocIds = new Set<string>();
   try {
     const existingSnap = await getDocs(query(collection(db, productsPath), limit(300)));
-    existingSnap.forEach((docSnap) => existingIds.add(docSnap.id));
+    existingSnap.forEach((docSnap) => {
+      existingIds.add(docSnap.id);
+      const data = docSnap.data();
+      const rawCode = typeof data.code === 'string' ? data.code : '';
+      const rawName = `${typeof data.arabicName === 'string' ? data.arabicName : ''} ${typeof data.name === 'string' ? data.name : ''}`;
+      if (hasArabicCharacters(rawCode) || isNonProductInventoryRow(rawCode, rawName)) {
+        staleOrDirtyDocIds.add(docSnap.id);
+      }
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, productsPath);
   }
 
-  // Deduplicate by sanitized docId and exclude non-product rows
+  // Deduplicate by sanitized docId and standardized SKU, and exclude non-product or Arabic-SKU rows
   const dedupedPieces: { docId: string; piece: CapsulePiece }[] = [];
   const seenDocIds = new Set<string>();
+  const seenSkus = new Set<string>();
   pieces.forEach((rawPiece, idx) => {
     if (
+      hasArabicCharacters(rawPiece.code) ||
       isNonProductInventoryRow(
         rawPiece.code,
         `${rawPiece.arabicName ?? ''} ${rawPiece.name ?? ''}`
@@ -705,10 +741,21 @@ export async function migrateAllCatalogProductsToFirestore(
     ) {
       return;
     }
+    const standardizedCode = standardizeLegacyOrCustomSku(rawPiece.code, {
+      id: rawPiece.id,
+      categoryEn: `${rawPiece.category} ${rawPiece.name}`,
+    });
     const docId = sanitizeDocId(rawPiece.id, 'piece', idx);
-    if (seenDocIds.has(docId)) return;
+    if (seenDocIds.has(docId) || seenSkus.has(standardizedCode)) return;
     seenDocIds.add(docId);
-    dedupedPieces.push({ docId, piece: rawPiece });
+    seenSkus.add(standardizedCode);
+    dedupedPieces.push({
+      docId,
+      piece: {
+        ...rawPiece,
+        code: standardizedCode,
+      },
+    });
   });
 
   const cappedEntries = dedupedPieces.slice(0, 250);
@@ -733,6 +780,14 @@ export async function migrateAllCatalogProductsToFirestore(
     }
   };
 
+  for (const dirtyDocId of staleOrDirtyDocIds) {
+    if (!seenDocIds.has(dirtyDocId)) {
+      currentBatch.delete(doc(db, productsPath, dirtyDocId));
+      opsInBatch += 1;
+      await commitBatchIfNeeded(false);
+    }
+  }
+
   for (let idx = 0; idx < cappedEntries.length; idx += 1) {
     const { docId, piece } = cappedEntries[idx];
     const availableColors = Array.from(
@@ -751,7 +806,7 @@ export async function migrateAllCatalogProductsToFirestore(
       : availableColors[0];
 
     const basePayload: Record<string, unknown> = {
-      code: clampStr(piece.code, `LF-${idx + 1}`, 32),
+      code: clampStr(piece.code, `LF-WL-OVC-NY-01-M`, 32),
       name: clampStr(piece.name, docId, 160),
       arabicName: clampStr(piece.arabicName, piece.name || docId, 160),
       price: Number.isFinite(piece.price) && piece.price > 0 ? Math.min(piece.price, 100000) : 10,
@@ -879,8 +934,13 @@ export async function upsertSingleProductInFirestore(
     ? piece.defaultColor.slice(0, 40)
     : availableColors[0];
 
+  const standardizedCode = standardizeLegacyOrCustomSku(piece.code, {
+    id: piece.id,
+    categoryEn: `${piece.category} ${piece.name}`,
+  });
+
   const basePayload: Record<string, unknown> = {
-    code: clampStr(piece.code, `LF-${sortOrder + 1}`, 32),
+    code: clampStr(standardizedCode, `LF-WL-OVC-NY-01-M`, 32),
     name: clampStr(piece.name, docId, 160),
     arabicName: clampStr(piece.arabicName, piece.name || docId, 160),
     price: Number.isFinite(piece.price) && piece.price > 0 ? Math.min(piece.price, 100000) : 10,
@@ -1431,10 +1491,18 @@ function sanitizeErpModelItem(item: ErpModelStockItem): ErpModelStockItem {
   const lineId: ErpLineId = validLineIds.has(item.lineId)
     ? item.lineId
     : 'wool';
+  const rawSku = String(item.sku ?? '').trim();
+  const resolvedSku = hasArabicCharacters(rawSku)
+    ? rawSku
+    : standardizeLegacyOrCustomSku(rawSku, {
+        lineId,
+        categoryEn: `${item.categoryEn ?? ''} ${item.nameEn ?? ''}`,
+      });
+
   const cleaned: ErpModelStockItem = {
-    sku: clampStr(item.sku, 'LF-SKU', 32),
-    nameAr: clampStr(item.nameAr, item.sku, 160),
-    nameEn: clampStr(item.nameEn, item.sku, 160),
+    sku: clampStr(resolvedSku, 'LF-WL-OVC-NY-01-M', 32),
+    nameAr: clampStr(item.nameAr, resolvedSku, 160),
+    nameEn: clampStr(item.nameEn, resolvedSku, 160),
     lineId,
     categoryEn: clampStr(item.categoryEn, 'Atelier', 80),
     fabricEn: clampStr(item.fabricEn, 'Winter Blend', 120),
@@ -1500,10 +1568,16 @@ function sanitizeOverheadItem(item: OverheadCategory, idx: number): OverheadCate
 }
 
 function sanitizeSalesModelSlice(slice: SalesModelSlice): SalesModelSlice {
+  const rawSku = String(slice.sku ?? '').trim();
+  const resolvedSku = hasArabicCharacters(rawSku)
+    ? rawSku
+    : standardizeLegacyOrCustomSku(rawSku, {
+        categoryEn: `${slice.nameEn ?? ''} ${slice.nameAr ?? ''}`,
+      });
   return {
-    sku: clampStr(slice.sku, 'LF-SKU', 32),
-    nameAr: clampStr(slice.nameAr, slice.sku, 160),
-    nameEn: clampStr(slice.nameEn, slice.sku, 160),
+    sku: clampStr(resolvedSku, 'LF-WL-OVC-NY-01-M', 32),
+    nameAr: clampStr(slice.nameAr, resolvedSku, 160),
+    nameEn: clampStr(slice.nameEn, resolvedSku, 160),
     soldUnits: Math.max(0, Math.round(Number(slice.soldUnits) || 0)),
     totalSalesUsd: Math.max(0, Math.round((Number(slice.totalSalesUsd) || 0) * 100) / 100),
     netProfitUsd: Math.round((Number(slice.netProfitUsd) || 0) * 100) / 100,
@@ -1532,19 +1606,17 @@ function mapDocToProductionCycle(
   const sanitizedModels = sanitizeModelsInventoryList(
     modelsRaw.slice(0, 80).map((m) => sanitizeErpModelItem(m as ErpModelStockItem))
   );
-  const hadNonProductRows = modelsRaw.length !== sanitizedModels.length;
   const wasSheetPolluted =
     typeof d.syncedSourceLabel === 'string' &&
     d.syncedSourceLabel.toLowerCase().includes('google sheets');
 
-  if (monthKey === '2026-12' && (hadNonProductRows || wasSheetPolluted || sanitizedModels.length === 0)) {
+  if (monthKey === '2026-12' && (wasSheetPolluted || sanitizedModels.length === 0)) {
     return createDecember2026CleanCycle();
   }
 
-  const cleanedSlices = slicesRaw
-    .slice(0, 60)
-    .map((s) => sanitizeSalesModelSlice(s as SalesModelSlice))
-    .filter((s) => !isNonProductInventoryRow(s.sku, `${s.nameAr} ${s.nameEn}`));
+  const cleanedSlices = sanitizeSalesBreakdownList(
+    slicesRaw.slice(0, 60).map((s) => sanitizeSalesModelSlice(s as SalesModelSlice))
+  );
 
   const cycle: ErpMonthCycle = {
     ...zeroBase,
@@ -1859,6 +1931,153 @@ export async function saveSingleProductionCycleToFirestore(
 }
 
 export const saveErpCycleToFirestore = saveSingleProductionCycleToFirestore;
+
+export interface CloudSkuCleanupResult {
+  cleanedCycles: number;
+  removedDirtyRows: number;
+  deletedDuplicateProducts: number;
+  upgradedProducts: number;
+}
+
+/**
+ * Purges duplicate / Arabic-SKU records (and SYP-leaked qty >= 2000 rows) across
+ * Cloud Firestore `monthly_cycles`, `production_cycles`, and `products`, and
+ * standardizes all remaining SKUs to LF-{FABRIC}-{STYLE}-{COLOR}-{01..10}-{SIZE}.
+ */
+export async function cleanupAndStandardizeFirestoreCyclesAndProducts(
+  canonicalPieces: CapsulePiece[]
+): Promise<CloudSkuCleanupResult> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Admin Google account required to clean Firestore records.');
+  }
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) {
+    throw new Error('Only the store administrator account can clean Firestore records.');
+  }
+
+  let cleanedCycles = 0;
+  let removedDirtyRows = 0;
+  let deletedDuplicateProducts = 0;
+  let upgradedProducts = 0;
+
+  // 1) Clean & standardize monthly_cycles and legacy production_cycles
+  for (const colName of [MONTHLY_CYCLES_COLLECTION, LEGACY_PRODUCTION_CYCLES_COLLECTION]) {
+    try {
+      const snap = await getDocs(query(collection(db, colName), limit(50)));
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data() as Record<string, unknown>;
+        const rawModels = Array.isArray(d.modelsInventory)
+          ? (d.modelsInventory as ErpModelStockItem[])
+          : [];
+        const rawSlices = Array.isArray(d.salesByModelBreakdown)
+          ? (d.salesByModelBreakdown as SalesModelSlice[])
+          : [];
+
+        const cleanedModels = sanitizeModelsInventoryList(rawModels);
+        const cleanedSlices = sanitizeSalesBreakdownList(rawSlices);
+
+        const dirtyModelCount = Math.max(0, rawModels.length - cleanedModels.length);
+        const hadLegacyModelSku = rawModels.some(
+          (m) => m && (!isValidStandardizedSku(m.sku) || hasArabicCharacters(m.sku))
+        );
+        const dirtySliceCount = Math.max(0, rawSlices.length - cleanedSlices.length);
+        const hadLegacySliceSku = rawSlices.some(
+          (s) => s && (!isValidStandardizedSku(s.sku) || hasArabicCharacters(s.sku))
+        );
+
+        if (dirtyModelCount > 0 || hadLegacyModelSku || dirtySliceCount > 0 || hadLegacySliceSku) {
+          removedDirtyRows += dirtyModelCount + dirtySliceCount;
+          const mappedCycle = mapDocToProductionCycle(docSnap.id, d);
+          const payload = buildProductionCycleMutablePayload(
+            {
+              ...mappedCycle,
+              modelsInventory: cleanedModels,
+              salesByModelBreakdown: cleanedSlices,
+            },
+            user.uid
+          );
+          await updateDoc(doc(db, colName, docSnap.id), payload);
+          cleanedCycles += 1;
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, colName);
+    }
+  }
+
+  // 2) Clean duplicate / Arabic-SKU docs in `products` and upgrade legacy codes
+  try {
+    const productsSnap = await getDocs(query(collection(db, 'products'), limit(300)));
+    const canonicalCodeById = new Map<string, string>();
+    for (const p of canonicalPieces) {
+      canonicalCodeById.set(
+        p.id,
+        standardizeLegacyOrCustomSku(p.code, {
+          id: p.id,
+          categoryEn: `${p.category} ${p.name}`,
+        })
+      );
+    }
+
+    const seenSkus = new Set<string>();
+    const batch = writeBatch(db);
+    let batchOps = 0;
+
+    for (const docSnap of productsSnap.docs) {
+      const data = docSnap.data();
+      const rawCode = typeof data.code === 'string' ? data.code.trim() : '';
+      const rawName = `${typeof data.arabicName === 'string' ? data.arabicName : ''} ${typeof data.name === 'string' ? data.name : ''}`;
+
+      if (hasArabicCharacters(rawCode) || isNonProductInventoryRow(rawCode, rawName)) {
+        batch.delete(doc(db, 'products', docSnap.id));
+        deletedDuplicateProducts += 1;
+        batchOps += 1;
+        continue;
+      }
+
+      const categoryHint = typeof data.category === 'string' ? data.category : '';
+      const standardizedCode =
+        canonicalCodeById.get(docSnap.id) ??
+        standardizeLegacyOrCustomSku(rawCode, {
+          id: docSnap.id,
+          categoryEn: `${categoryHint} ${rawName}`,
+        });
+
+      if (seenSkus.has(standardizedCode)) {
+        batch.delete(doc(db, 'products', docSnap.id));
+        deletedDuplicateProducts += 1;
+        batchOps += 1;
+        continue;
+      }
+      seenSkus.add(standardizedCode);
+
+      if (rawCode !== standardizedCode || !isValidStandardizedSku(rawCode)) {
+        batch.update(doc(db, 'products', docSnap.id), {
+          code: standardizedCode,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        upgradedProducts += 1;
+        batchOps += 1;
+      }
+    }
+
+    if (batchOps > 0) {
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'products');
+  }
+
+  return {
+    cleanedCycles,
+    removedDirtyRows,
+    deletedDuplicateProducts,
+    upgradedProducts,
+  };
+}
 
 export async function loadErpConnectorConfig(): Promise<ErpConnectorConfig | null> {
   const user = auth.currentUser;

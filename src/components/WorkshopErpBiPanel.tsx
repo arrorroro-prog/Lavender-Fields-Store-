@@ -64,6 +64,12 @@ interface WorkshopErpBiPanelProps {
     messageEn: string;
   }>;
   isMigratingCatalogToCloud?: boolean;
+  onCleanupDuplicateSkus?: () => Promise<{
+    ok: boolean;
+    messageAr: string;
+    messageEn: string;
+  }>;
+  isCleaningDuplicates?: boolean;
 }
 
 const LINE_ORDER: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
@@ -270,6 +276,8 @@ export function WorkshopErpBiPanel({
   onLiveSheetUrlChange,
   onMigrateAllProductsToCloud,
   isMigratingCatalogToCloud = false,
+  onCleanupDuplicateSkus,
+  isCleaningDuplicates = false,
 }: WorkshopErpBiPanelProps) {
   const isAr = lang === 'ar';
   const initialParsed = parseMonthKeyParts(activeMonthKey);
@@ -560,7 +568,9 @@ export function WorkshopErpBiPanel({
     const cleanVal =
       field === 'shippingPackagingUsd'
         ? Math.min(1000, Math.max(0, Math.round(safeRaw * 100) / 100))
-        : Math.max(0, Math.round(safeRaw));
+        : field === 'uncollectedUsd'
+          ? Math.max(0, Math.round(safeRaw * 100) / 100)
+          : Math.min(1999, Math.max(0, Math.round(safeRaw)));
 
     const nextModels = activeCycle.modelsInventory.map((item) => {
       if (item.sku !== sku) return item;
@@ -756,7 +766,7 @@ export function WorkshopErpBiPanel({
       0,
       Math.round((Number(newSkuShippingUsd) || 0) * 100) / 100
     );
-    const producedQty = Math.max(0, Math.round(Number(newSkuProduced) || 0));
+    const producedQty = Math.min(1999, Math.max(0, Math.round(Number(newSkuProduced) || 0)));
     const unitCostSyp = Math.round(costUsd * exchangeRate);
     const retailPriceSyp = Math.round(sellUsd * exchangeRate);
     const wholesalePriceSyp = Math.round(unitCostSyp * 1.15);
@@ -1154,6 +1164,32 @@ export function WorkshopErpBiPanel({
                 : isAr
                   ? 'ترحيل جميع المنتجات للسحابة'
                   : 'Migrate All Products to Cloud'}
+            </button>
+          )}
+
+          {onCleanupDuplicateSkus && (
+            <button
+              type="button"
+              className="btn btn-gold-outline erp-btn-sm"
+              disabled={isBusy || isCleaningDuplicates}
+              onClick={async () => {
+                setLocalNotice(null);
+                const res = await onCleanupDuplicateSkus();
+                setLocalNotice(isAr ? res.messageAr : res.messageEn);
+              }}
+              title={
+                isAr
+                  ? 'حذف السجلات المكررة ذات الأسماء العربية والكميات التالفة وتوحيد جميع أكواد SKU وفق الصيغة المعيارية محلياً وفي السحابة'
+                  : 'Purge duplicate Arabic-SKU or corrupted-quantity rows and standardize all SKUs locally and in Firestore'
+              }
+            >
+              {isCleaningDuplicates
+                ? isAr
+                  ? 'جارٍ التنظيف والتوحيد...'
+                  : 'Cleaning & Standardizing...'
+                : isAr
+                  ? 'تنظيف السجلات المكررة وتوحيد SKU'
+                  : 'Clean Duplicates & Standardize SKUs'}
             </button>
           )}
 
@@ -2349,7 +2385,7 @@ export function WorkshopErpBiPanel({
                           <input
                             type="number"
                             min={0}
-                            max={9999}
+                            max={1999}
                             className="erp-inline-num-input tabular-nums"
                             value={item.producedUnits}
                             aria-label={`${item.sku} produced`}

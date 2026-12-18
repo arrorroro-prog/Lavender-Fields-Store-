@@ -28,6 +28,7 @@ import {
 import { DENIM_CATALOG_PIECES } from './denimCatalog';
 import { isNonProductInventoryRow } from './erpSystem';
 import { FABRIC_TROUSERS_CATALOG } from './fabricsCatalog';
+import { standardizeLegacyOrCustomSku } from './skuArchitecture';
 import { TOPS_BLOUSES_CATALOG } from './topsCatalog';
 import { COATS_JACKETS_CATALOG } from './coatsCatalog';
 
@@ -760,7 +761,7 @@ interface WinterModelPreset {
 const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   {
     id: 'lf-short-jacket-85',
-    code: 'LF-01',
+    code: 'LF-WL-CRP-GR-01-M',
     matchKeywords: ['جاكيت قصير', 'جاكيت جوخ قصير'],
     enName: 'Cropped Wool Jacket (85 cm)',
     enTagline:
@@ -783,7 +784,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-long-coat-125',
-    code: 'LF-COAT-125',
+    code: 'LF-WL-OVC-NY-02-M',
     matchKeywords: ['كبوت طويل', 'كبوت جوخ طويل'],
     enName: 'Full-Length Wool Overcoat (125 cm)',
     enTagline:
@@ -806,7 +807,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-navy-velvet-set',
-    code: 'LF-VELVET-SET',
+    code: 'LF-SET-VEL-NY-01-M',
     matchKeywords: ['طقم قطعتين', 'طقم مخمل'],
     enName: 'Midnight Velvet Suit Set',
     enTagline:
@@ -827,7 +828,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-pleated-wide-skirt',
-    code: 'LF-SKIRT-PL',
+    code: 'LF-SKT-PLT-LV-02-M',
     matchKeywords: ['تنورة مكسرة'],
     enName: 'Wide Pleated Winter Skirt',
     enTagline:
@@ -849,7 +850,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-leopard-blouse',
-    code: 'LF-BLOUSE-LP',
+    code: 'LF-TP-SAT-BG-01-M',
     matchKeywords: ['بلوزة نسائية', 'جلد النمر'],
     enName: 'Leopard Silk-Touch Blouse',
     enTagline:
@@ -871,7 +872,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-wide-trousers',
-    code: 'LF-TROUSER-WD',
+    code: 'LF-FB-WD-BR-03-M',
     matchKeywords: ['بنطلون واسع'],
     enName: 'Wide-Leg Winter Trousers',
     enTagline:
@@ -893,7 +894,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-winter-suede-dress',
-    code: 'LF-DRESS-SD',
+    code: 'LF-DRS-SWD-LV-01-M',
     matchKeywords: ['فستان شتوي'],
     enName: 'Scuba Suede Winter Dress',
     enTagline:
@@ -915,7 +916,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-winter-sport-pajama',
-    code: 'LF-PAJAMA-SP',
+    code: 'LF-PJ-SPR-CR-01-M',
     matchKeywords: ['بيجاما شتوية', 'ميلتون/فليس'],
     enName: 'Winter Sport Lounge Set (Milton Fleece)',
     enTagline:
@@ -1420,13 +1421,15 @@ export function mapTableRowsToCapsulePieces(
       (rawCode && category !== 'Denim'
         ? rawCode.toLowerCase()
         : slugifyId(`${category}-${name}`, pieces.length));
+    const sanitizedRawCode =
+      rawCode && !/[\u0600-\u06FF]/.test(rawCode) ? rawCode.trim() : undefined;
     const code =
       winterPreset?.code ??
-      (rawCode && category === 'Denim' && /^LF-\d{2}$/i.test(rawCode)
-        ? `LF-DN-${rawCode.replace(/^LF-/i, '')}`
-        : rawCode) ??
       fallbackPiece?.code ??
-      `LF-IMP-${String(pieces.length + 1).padStart(2, '0')}`;
+      standardizeLegacyOrCustomSku(sanitizedRawCode, {
+        id: rawId,
+        categoryEn: `${category} ${name}`,
+      });
 
     let denimSubcategory: DenimSubcategory | undefined;
     let denimCut: DenimCutId | undefined;
