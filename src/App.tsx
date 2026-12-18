@@ -50,6 +50,13 @@ import { FABRIC_TROUSERS_CATALOG } from './data/fabricsCatalog';
 import { TOPS_BLOUSES_CATALOG } from './data/topsCatalog';
 import { COATS_JACKETS_CATALOG } from './data/coatsCatalog';
 import {
+  ALL_CANONICAL_CATALOG_PIECES,
+  isImageValidForPiece,
+  isLivePriceConsistentWithPiece,
+  reconcileCanonicalPiece,
+  sanitizeCustomPhotoMap,
+} from './data/catalogSanitizer';
+import {
   ACTIVE_SHEET_URL_STORAGE_KEY,
   extractSpreadsheetId,
   isValidGoogleSheetsInput,
@@ -154,6 +161,7 @@ import {
 } from './data/communitySupplyChain';
 import {
   ADMIN_EMAIL,
+  auth,
   isBootstrapAdminEmail,
   signInAdminWithGoogle,
   subscribeFirebaseAuth,
@@ -183,6 +191,7 @@ import {
   markAllNotificationsReadInFirestore,
   markNotificationReadInFirestore,
   markStorefrontProductDeleted,
+  migrateAllCatalogProductsToFirestore,
   replyClientCareFromAdminInFirestore,
   saveErpConnectorConfig,
   saveErpCycleToFirestore,
@@ -344,7 +353,7 @@ function sanitizeStoredCapsulePiece(raw: unknown): CapsulePiece | null {
     care: 'Specialist care',
   };
 
-  return {
+  return reconcileCanonicalPiece({
     ...(item as CapsulePiece),
     id: item.id,
     code: typeof item.code === 'string' && item.code ? item.code : item.id.toUpperCase(),
@@ -376,7 +385,7 @@ function sanitizeStoredCapsulePiece(raw: unknown): CapsulePiece | null {
       item.arabicSpecs && typeof item.arabicSpecs === 'object'
         ? { ...defaultSpecs, ...item.arabicSpecs }
         : defaultSpecs,
-  };
+  });
 }
 
 export default function App() {
@@ -398,7 +407,9 @@ export default function App() {
   });
   const isAr = lang === 'ar';
   const isDark = theme === 'dark';
-  const [catalogPieces, setCatalogPieces] = useState<CapsulePiece[]>(CAPSULE_PIECES);
+  const [catalogPieces, setCatalogPieces] = useState<CapsulePiece[]>(() =>
+    CAPSULE_PIECES.map(reconcileCanonicalPiece)
+  );
   const [activeFilter, setActiveFilter] = useState<CategoryFilter>('All');
   const [seasonFilter, setSeasonFilter] = useState<'all' | SeasonId>('all');
   const [occasionFilter, setOccasionFilter] = useState<'all' | OccasionId>('all');
@@ -821,7 +832,7 @@ export default function App() {
         if (!saved) return {};
         const parsed = JSON.parse(saved);
         return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-          ? (parsed as Record<string, string>)
+          ? sanitizeCustomPhotoMap(parsed as Record<string, string>)
           : {};
       } catch {
         return {};
@@ -1285,18 +1296,21 @@ export default function App() {
     }
 
     const mergeWithFirestoreProducts = (incomingPieces: CapsulePiece[]): CapsulePiece[] => {
-      const cleanIncoming = incomingPieces.filter(
-        (piece) =>
-          !isNonProductInventoryRow(
-            piece.code,
-            `${piece.arabicName ?? ''} ${piece.name ?? ''}`
-          )
-      );
+      const cleanIncoming = incomingPieces
+        .filter(
+          (piece) =>
+            !isNonProductInventoryRow(
+              piece.code,
+              `${piece.arabicName ?? ''} ${piece.name ?? ''}`
+            )
+        )
+        .map(reconcileCanonicalPiece);
       const firestoreMap = firestoreProductsRef.current;
       if (firestoreMap.size === 0) return cleanIncoming;
       const seen = new Set<string>();
       const merged: CapsulePiece[] = [];
-      for (const piece of firestoreMap.values()) {
+      for (const rawFsPiece of firestoreMap.values()) {
+        const piece = reconcileCanonicalPiece(rawFsPiece);
         if (
           !seen.has(piece.id) &&
           !isNonProductInventoryRow(
@@ -1319,13 +1333,15 @@ export default function App() {
 
     loadFirestoreCatalog()
       .then((cachedPieces) => {
-        const cleanPieces = (cachedPieces ?? []).filter(
-          (piece) =>
-            !isNonProductInventoryRow(
-              piece.code,
-              `${piece.arabicName ?? ''} ${piece.name ?? ''}`
-            )
-        );
+        const cleanPieces = (cachedPieces ?? [])
+          .filter(
+            (piece) =>
+              !isNonProductInventoryRow(
+                piece.code,
+                `${piece.arabicName ?? ''} ${piece.name ?? ''}`
+              )
+          )
+          .map(reconcileCanonicalPiece);
         if (!disposed && cleanPieces.length > 0) {
           const map = new Map<string, CapsulePiece>();
           cleanPieces.forEach((p) => map.set(p.id, p));
@@ -1354,9 +1370,10 @@ export default function App() {
           setRemoteDeletedIds(overrides.deletedIds);
         }
         if (Object.keys(overrides.lookPhotos).length > 0) {
+          const safeRemotePhotos = sanitizeCustomPhotoMap(overrides.lookPhotos);
           setCustomPhotos((prev) => {
             const next = { ...prev };
-            for (const [k, url] of Object.entries(overrides.lookPhotos)) {
+            for (const [k, url] of Object.entries(safeRemotePhotos)) {
               if (!next[k] || next[k].startsWith('data:') || next[k].startsWith('blob:')) {
                 next[k] = url;
               }
@@ -1459,10 +1476,11 @@ export default function App() {
   }, []);
 
   const applyCatalogPieces = (pieces: CapsulePiece[]) => {
-    setCatalogPieces(pieces);
+    const clean = pieces.map(reconcileCanonicalPiece);
+    setCatalogPieces(clean);
     setSelections((prev) => {
       const next = { ...prev };
-      for (const piece of pieces) {
+      for (const piece of clean) {
         const existing = next[piece.id];
         if (!existing) {
           next[piece.id] = { colorId: piece.defaultColor, size: 'M' };
@@ -1475,7 +1493,7 @@ export default function App() {
   };
 
   const resetCatalogPieces = () => {
-    setCatalogPieces(CAPSULE_PIECES);
+    setCatalogPieces(CAPSULE_PIECES.map(reconcileCanonicalPiece));
   };
 
   useEffect(() => {
@@ -1557,8 +1575,13 @@ export default function App() {
         for (const [id, piece] of Object.entries(prev)) {
           const codeKey = normalizeSkuCode(piece.code);
           const liveEntry = codeKey ? result.livePricesByCode[codeKey] : undefined;
-          if (liveEntry && liveEntry.price > 0 && liveEntry.price !== piece.price) {
-            next[id] = { ...piece, price: liveEntry.price };
+          if (
+            liveEntry &&
+            liveEntry.price > 0 &&
+            liveEntry.price !== piece.price &&
+            isLivePriceConsistentWithPiece(piece, liveEntry)
+          ) {
+            next[id] = reconcileCanonicalPiece({ ...piece, price: liveEntry.price });
             changed = true;
           }
         }
@@ -1759,6 +1782,106 @@ export default function App() {
       };
     } finally {
       setIsSyncingSheet(false);
+    }
+  };
+
+  const [isMigratingCatalogToCloud, setIsMigratingCatalogToCloud] =
+    useState<boolean>(false);
+
+  const handleMigrateAllProductsToCloud = async (): Promise<{
+    ok: boolean;
+    count: number;
+    messageAr: string;
+    messageEn: string;
+  }> => {
+    setIsMigratingCatalogToCloud(true);
+    try {
+      let activeUser = auth.currentUser;
+      if (!activeUser) {
+        try {
+          activeUser = await signInAdminWithGoogle();
+        } catch {
+          return {
+            ok: false,
+            count: 0,
+            messageAr:
+              'يرجى تسجيل الدخول بحساب الإدارة عبر Google لإتمام ترحيل المنتجات إلى قاعدة بيانات Firestore.',
+            messageEn:
+              'Please sign in with the verified Admin Google account to migrate products to Firestore.',
+          };
+        }
+      }
+
+      const isBootstrap =
+        activeUser.emailVerified && isBootstrapAdminEmail(activeUser.email);
+      const allowed = isBootstrap || (await isStoreAdmin(activeUser));
+      if (!allowed) {
+        return {
+          ok: false,
+          count: 0,
+          messageAr: `الترحيل للسحابة متاح فقط لحساب الإدارة (${ADMIN_EMAIL}).`,
+          messageEn: `Cloud migration is restricted to the administrator account (${ADMIN_EMAIL}).`,
+        };
+      }
+
+      await ensureSuperAdminRecords(activeUser).catch(() => false);
+      setFirebaseUser(activeUser);
+      setIsAdminUser(true);
+
+      const combinedMap = new Map<string, CapsulePiece>();
+      for (const candidate of [...allPiecesForLookup, ...ALL_CANONICAL_CATALOG_PIECES]) {
+        const clean = reconcileCanonicalPiece(candidate);
+        if (
+          !deletedIdSet.has(clean.id) &&
+          !isNonProductInventoryRow(clean.code, `${clean.arabicName} ${clean.name}`) &&
+          !combinedMap.has(clean.id)
+        ) {
+          combinedMap.set(clean.id, clean);
+        }
+      }
+
+      const payloadList = Array.from(combinedMap.values());
+      if (payloadList.length === 0) {
+        return {
+          ok: false,
+          count: 0,
+          messageAr: 'لا توجد منتجات صالحة للترحيل حالياً.',
+          messageEn: 'No valid catalog products available to migrate.',
+        };
+      }
+
+      const res = await migrateAllCatalogProductsToFirestore(payloadList);
+      const fsMap = new Map<string, CapsulePiece>();
+      payloadList.forEach((p) => fsMap.set(p.id, p));
+      firestoreProductsRef.current = fsMap;
+
+      const msgAr = `تم ترحيل ${res.count} منتجاً إلى قاعدة بيانات Firebase Firestore دفعة واحدة بنجاح (${res.createdCount} جديد · ${res.updatedCount} محدّث).`;
+      const msgEn = `Migrated ${res.count} products to Firebase Firestore in one batch (${res.createdCount} created · ${res.updatedCount} updated).`;
+
+      setAdminStatusNote(isAr ? msgAr : msgEn);
+      setShareToastMsg(isAr ? msgAr : msgEn);
+
+      return {
+        ok: true,
+        count: res.count,
+        messageAr: msgAr,
+        messageEn: msgEn,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const isQuota = msg.toLowerCase().includes('quota');
+      return {
+        ok: false,
+        count: 0,
+        messageAr: isQuota
+          ? 'تم تجاوز الحصة اليومية لقاعدة بيانات Firebase Firestore. يرجى المحاولة لاحقاً.'
+          : 'تعذر ترحيل المنتجات للسحابة. يرجى التحقق من اتصال الإنترنت وصلاحيات حساب الإدارة.',
+        messageEn: isQuota
+          ? 'Firebase Firestore daily quota exceeded. Please try again later.'
+          : 'Unable to migrate products to Firestore. Please check connectivity and admin permissions.',
+      };
+    } finally {
+      setIsMigratingCatalogToCloud(false);
     }
   };
 
@@ -3384,17 +3507,28 @@ export default function App() {
 
   const resolveEffectivePiece = (raw: CapsulePiece): CapsulePiece => {
     const edited = editedModels[raw.id];
-    const base = edited ?? raw;
+    const base = reconcileCanonicalPiece(edited ?? raw);
     const codeKey = normalizeSkuCode(base.code);
     const livePriceEntry = codeKey ? livePricesByCode[codeKey] : undefined;
-    if (livePriceEntry && livePriceEntry.price > 0) {
+    if (
+      livePriceEntry &&
+      livePriceEntry.price > 0 &&
+      isLivePriceConsistentWithPiece(base, livePriceEntry)
+    ) {
       return livePriceEntry.price !== base.price
-        ? { ...base, price: livePriceEntry.price }
+        ? reconcileCanonicalPiece({ ...base, price: livePriceEntry.price })
         : base;
     }
     const liveMatch = codeKey ? liveSheetByCode.get(codeKey) : undefined;
-    if (!edited && liveMatch && liveMatch.price > 0 && liveMatch.price !== base.price) {
-      return { ...base, price: liveMatch.price };
+    if (
+      !edited &&
+      liveMatch &&
+      liveMatch.id === base.id &&
+      liveMatch.category === base.category &&
+      liveMatch.price > 0 &&
+      liveMatch.price !== base.price
+    ) {
+      return reconcileCanonicalPiece({ ...base, price: liveMatch.price });
     }
     return base;
   };
@@ -5284,10 +5418,11 @@ export default function App() {
               const selectedHeroSize = lookSizes[activeHeroLook.id] ?? 'M';
               const heroLookPieces = activeHeroLook.items
                 .map((item) => {
-                  const piece =
+                  const rawPiece =
                     catalogPieces.find((p) => p.id === item.pieceId) ??
                     CAPSULE_PIECES.find((p) => p.id === item.pieceId);
-                  if (!piece) return null;
+                  if (!rawPiece) return null;
+                  const piece = resolveEffectivePiece(rawPiece);
                   return {
                     piece,
                     color:
@@ -5779,10 +5914,11 @@ export default function App() {
                 const selectedLookSize = lookSizes[look.id] ?? 'M';
                 const lookPieces = look.items
                   .map((item) => {
-                    const piece =
+                    const rawPiece =
                       catalogPieces.find((p) => p.id === item.pieceId) ??
                       CAPSULE_PIECES.find((p) => p.id === item.pieceId);
-                    if (!piece) return null;
+                    if (!rawPiece) return null;
+                    const piece = resolveEffectivePiece(rawPiece);
                     return {
                       piece,
                       color:
@@ -7875,6 +8011,23 @@ export default function App() {
                 ? 'Sheets و Firebase'
                 : 'Sheets & Firebase'}
             </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={isMigratingCatalogToCloud}
+              onClick={async () => {
+                const res = await handleMigrateAllProductsToCloud();
+                setAdminStatusNote(isAr ? res.messageAr : res.messageEn);
+              }}
+            >
+              {isMigratingCatalogToCloud
+                ? isAr
+                  ? 'جارٍ الترحيل للسحابة...'
+                  : 'Migrating to Cloud...'
+                : isAr
+                  ? 'ترحيل جميع المنتجات للسحابة'
+                  : 'Migrate All Products to Cloud'}
+            </button>
             {deletedModelIds.length > 0 && (
               <button
                 type="button"
@@ -7940,117 +8093,131 @@ export default function App() {
             </button>
 
             <div className="qv-visual-col">
-              <div
-                className={`qv-media-wrap${qvZoomed ? ' is-zoomed' : ''}`}
-                onClick={() => {
-                  if (
-                    (customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
-                    !brokenImages[quickViewPiece.id] &&
-                    !qvShowAtelierPlate
-                  ) {
-                    setQvZoomed((prev) => !prev);
-                  }
-                }}
-              >
-                {(customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
-                !brokenImages[quickViewPiece.id] &&
-                !qvShowAtelierPlate ? (
-                  <img
-                    src={
-                      customPhotos[quickViewPiece.id] ?? quickViewPiece.image
-                    }
-                    alt={
-                      isAr
-                        ? quickViewPiece.arabicImageAlt
-                        : quickViewPiece.imageAlt
-                    }
-                    className={`qv-media-img${qvZoomed ? ' is-zoomed' : ''}`}
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <AtelierGarmentPlate
-                    variant={quickViewPiece.atelierPlate ?? 'belgravia'}
-                    colorId={getPieceSelection(quickViewPiece).colorId}
-                    code={quickViewPiece.code}
-                    title={
-                      isAr ? quickViewPiece.arabicName : quickViewPiece.name
-                    }
-                    weightLabel={(isAr
-                      ? quickViewPiece.arabicSpecs.weight
-                      : quickViewPiece.specs.weight
-                    )
-                      .split('·')[0]
-                      .trim()}
-                    lang={lang}
-                  />
-                )}
+              {(() => {
+                const qvCustomUrl = customPhotos[quickViewPiece.id];
+                const qvValidCustom =
+                  qvCustomUrl && isImageValidForPiece(quickViewPiece, qvCustomUrl)
+                    ? qvCustomUrl
+                    : undefined;
+                const qvValidImage =
+                  quickViewPiece.image &&
+                  isImageValidForPiece(quickViewPiece, quickViewPiece.image)
+                    ? quickViewPiece.image
+                    : undefined;
+                const qvResolvedImg = qvValidCustom ?? qvValidImage;
+                const qvHasImage =
+                  Boolean(qvResolvedImg) && !brokenImages[quickViewPiece.id];
+                const isBottomCategory =
+                  quickViewPiece.category === 'Denim' ||
+                  quickViewPiece.category === 'Fabric Trousers' ||
+                  quickViewPiece.category === 'Skirts';
 
-                <div
-                  className="qv-visual-toolbar"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {(customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
-                    !brokenImages[quickViewPiece.id] && (
-                      <button
-                        type="button"
-                        className={`qv-visual-btn${qvShowAtelierPlate ? ' is-active' : ''}`}
-                        onClick={() => {
-                          setQvShowAtelierPlate((prev) => !prev);
-                          setQvZoomed(false);
-                        }}
-                      >
-                        {qvShowAtelierPlate
-                          ? isAr
-                            ? 'عرض صورة الأتيليه'
-                            : 'Boutique Photo'
-                          : isAr
-                            ? 'لوحة التصميم الفنية'
-                            : 'Atelier Plate'}
-                      </button>
+                return (
+                  <div
+                    className={`qv-media-wrap${qvZoomed ? ' is-zoomed' : ''}`}
+                    onClick={() => {
+                      if (qvHasImage && !qvShowAtelierPlate) {
+                        setQvZoomed((prev) => !prev);
+                      }
+                    }}
+                  >
+                    {qvHasImage && qvResolvedImg && !qvShowAtelierPlate ? (
+                      <img
+                        src={qvResolvedImg}
+                        alt={
+                          isAr
+                            ? quickViewPiece.arabicImageAlt
+                            : quickViewPiece.imageAlt
+                        }
+                        className={`qv-media-img${qvZoomed ? ' is-zoomed' : ''}`}
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <AtelierGarmentPlate
+                        variant={
+                          quickViewPiece.atelierPlate ??
+                          (isBottomCategory ? 'belgravia' : 'solace')
+                        }
+                        colorId={getPieceSelection(quickViewPiece).colorId}
+                        code={quickViewPiece.code}
+                        title={
+                          isAr ? quickViewPiece.arabicName : quickViewPiece.name
+                        }
+                        weightLabel={(isAr
+                          ? quickViewPiece.arabicSpecs.weight
+                          : quickViewPiece.specs.weight
+                        )
+                          .split('·')[0]
+                          .trim()}
+                        lang={lang}
+                      />
                     )}
 
-                  {(customPhotos[quickViewPiece.id] || quickViewPiece.image) &&
-                    !brokenImages[quickViewPiece.id] &&
-                    !qvShowAtelierPlate && (
-                      <button
-                        type="button"
-                        className={`qv-visual-btn${qvZoomed ? ' is-active' : ''}`}
-                        onClick={() => setQvZoomed((prev) => !prev)}
-                      >
-                        <svg
-                          width="14"
-                          height="14"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          aria-hidden="true"
+                    <div
+                      className="qv-visual-toolbar"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {qvHasImage && (
+                        <button
+                          type="button"
+                          className={`qv-visual-btn${qvShowAtelierPlate ? ' is-active' : ''}`}
+                          onClick={() => {
+                            setQvShowAtelierPlate((prev) => !prev);
+                            setQvZoomed(false);
+                          }}
                         >
-                          <circle
-                            cx="11"
-                            cy="11"
-                            r="7"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                          />
-                          <path
-                            d="M16.5 16.5L21 21M11 8v6M8 11h6"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                        <span>
-                          {qvZoomed
+                          {qvShowAtelierPlate
                             ? isAr
-                              ? 'إلغاء التكبير'
-                              : 'Reset Zoom'
+                              ? 'عرض صورة الأتيليه'
+                              : 'Boutique Photo'
                             : isAr
-                              ? 'تكبير التفاصيل'
-                              : 'Zoom In'}
-                        </span>
-                      </button>
-                    )}
-                </div>
-              </div>
+                              ? 'لوحة التصميم الفنية'
+                              : 'Atelier Plate'}
+                        </button>
+                      )}
+
+                      {qvHasImage && !qvShowAtelierPlate && (
+                        <button
+                          type="button"
+                          className={`qv-visual-btn${qvZoomed ? ' is-active' : ''}`}
+                          onClick={() => setQvZoomed((prev) => !prev)}
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <circle
+                              cx="11"
+                              cy="11"
+                              r="7"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                            />
+                            <path
+                              d="M16.5 16.5L21 21M11 8v6M8 11h6"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                          <span>
+                            {qvZoomed
+                              ? isAr
+                                ? 'إلغاء التكبير'
+                                : 'Reset Zoom'
+                              : isAr
+                                ? 'تكبير التفاصيل'
+                                : 'Zoom In'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="qv-fabric-swatch-preview">
                 {(() => {
@@ -8506,6 +8673,8 @@ export default function App() {
         onSeedShippingRatesToFirestore={handleSeedShippingRatesToFirestore}
         onSyncNow={handleSyncNowFromSheets}
         onOpenAddModel={() => openAddModelModal()}
+        onMigrateAllProductsToCloud={handleMigrateAllProductsToCloud}
+        isMigratingCatalogToCloud={isMigratingCatalogToCloud}
       />
 
       {/* STANDALONE COMPACT CLIENT CARE MODAL */}
@@ -8879,23 +9048,34 @@ export default function App() {
                     className="bag-item"
                   >
                     <div className="bag-item-thumb">
-                      {(customPhotos[piece.id] || piece.image) &&
-                      !brokenImages[piece.id] ? (
-                        <img
-                          src={customPhotos[piece.id] ?? piece.image}
-                          alt={pieceTitle}
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <span
-                          className="bag-item-dot"
-                          style={{
-                            width: 28,
-                            height: 28,
-                            backgroundColor: color.hex,
-                          }}
-                        />
-                      )}
+                      {(() => {
+                        const bagCustom = customPhotos[piece.id];
+                        const bagValidCustom =
+                          bagCustom && isImageValidForPiece(piece, bagCustom)
+                            ? bagCustom
+                            : undefined;
+                        const bagValidCanon =
+                          piece.image && isImageValidForPiece(piece, piece.image)
+                            ? piece.image
+                            : undefined;
+                        const bagThumb = bagValidCustom ?? bagValidCanon;
+                        return bagThumb && !brokenImages[piece.id] ? (
+                          <img
+                            src={bagThumb}
+                            alt={pieceTitle}
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <span
+                            className="bag-item-dot"
+                            style={{
+                              width: 28,
+                              height: 28,
+                              backgroundColor: color.hex,
+                            }}
+                          />
+                        );
+                      })()}
                     </div>
 
                     <div className="bag-item-info">

@@ -57,6 +57,10 @@ import {
   TopsSubcategory,
 } from '../data/capsule';
 import {
+  findCanonicalCatalogPiece,
+  reconcileCanonicalPiece,
+} from '../data/catalogSanitizer';
+import {
   DEFAULT_DESIGNERS,
   DesignerProfile,
   normalizeSkuCode,
@@ -342,7 +346,7 @@ export async function loadFirestoreCatalog(): Promise<CapsulePiece[] | null> {
     const q = query(
       collection(db, path),
       where('isActive', '==', true),
-      limit(50)
+      limit(200)
     );
     const snap = await getDocs(q);
     if (snap.empty) return null;
@@ -358,7 +362,17 @@ export async function loadFirestoreCatalog(): Promise<CapsulePiece[] | null> {
       });
 
     const pieces: CapsulePiece[] = docs.map(({ id, data }) => {
-      const fallback = CAPSULE_PIECES.find((p) => p.id === id);
+      const resolvedCategory = resolveCategory(
+        String(data.category ?? ''),
+        `${String(data.name ?? '')} ${String(data.arabicName ?? '')}`
+      );
+      const fallback = findCanonicalCatalogPiece({
+        id: typeof data.id === 'string' ? data.id : id,
+        code: typeof data.code === 'string' ? data.code : undefined,
+        name: typeof data.name === 'string' ? data.name : undefined,
+        arabicName: typeof data.arabicName === 'string' ? data.arabicName : undefined,
+        category: resolvedCategory,
+      });
       const rawColors = Array.isArray(data.availableColors)
         ? data.availableColors
             .filter((c): c is string => typeof c === 'string')
@@ -374,20 +388,25 @@ export async function loadFirestoreCatalog(): Promise<CapsulePiece[] | null> {
           : availableColors[0]
       );
 
-      return {
+      return reconcileCanonicalPiece({
         id: typeof data.id === 'string' ? data.id : id,
-        code: typeof data.code === 'string' ? data.code : 'LF-01',
-        name: typeof data.name === 'string' ? data.name : id,
+        code:
+          typeof data.code === 'string' && data.code.trim()
+            ? data.code
+            : (fallback?.code ?? id.toUpperCase()),
+        name:
+          typeof data.name === 'string' && data.name.trim()
+            ? data.name
+            : (fallback?.name ?? id),
         arabicName:
-          typeof data.arabicName === 'string' ? data.arabicName : id,
+          typeof data.arabicName === 'string' && data.arabicName.trim()
+            ? data.arabicName
+            : (fallback?.arabicName ?? id),
         price:
           typeof data.price === 'number' && data.price > 0
             ? data.price
             : (fallback?.price ?? 95),
-        category: resolveCategory(
-          String(data.category ?? ''),
-          `${String(data.name ?? '')} ${String(data.arabicName ?? '')}`
-        ),
+        category: resolvedCategory,
         fabricType: resolveFabric(String(data.fabricType ?? '')),
         ...(data.denimSubcategory === 'jeans' || data.denimSubcategory === 'denim-skirts'
           ? { denimSubcategory: data.denimSubcategory }
@@ -413,19 +432,23 @@ export async function loadFirestoreCatalog(): Promise<CapsulePiece[] | null> {
         ...(typeof data.occasion === 'string' && VALID_OCCASION_SET.has(data.occasion)
           ? { occasion: data.occasion as OccasionId }
           : {}),
-        tagline: typeof data.tagline === 'string' ? data.tagline : '',
+        tagline: typeof data.tagline === 'string' ? data.tagline : (fallback?.tagline ?? ''),
         arabicTagline:
-          typeof data.arabicTagline === 'string' ? data.arabicTagline : '',
+          typeof data.arabicTagline === 'string'
+            ? data.arabicTagline
+            : (fallback?.arabicTagline ?? ''),
         image:
           typeof data.image === 'string' && data.image.trim() !== ''
             ? data.image
             : fallback?.image,
         imageAlt:
-          typeof data.imageAlt === 'string' ? data.imageAlt : String(data.name ?? id),
+          typeof data.imageAlt === 'string'
+            ? data.imageAlt
+            : String(data.name ?? fallback?.name ?? id),
         arabicImageAlt:
           typeof data.arabicImageAlt === 'string'
             ? data.arabicImageAlt
-            : String(data.arabicName ?? id),
+            : String(data.arabicName ?? fallback?.arabicName ?? id),
         atelierPlate:
           data.atelierPlate === 'belgravia' || data.atelierPlate === 'solace'
             ? data.atelierPlate
@@ -449,7 +472,7 @@ export async function loadFirestoreCatalog(): Promise<CapsulePiece[] | null> {
             construction: '',
             care: '',
           }),
-      };
+      });
     });
 
     const cleanPieces = pieces.filter(
@@ -638,6 +661,197 @@ export async function publishCatalogToFirestore(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, productsPath);
   }
+}
+
+export interface BatchCatalogMigrationResult {
+  count: number;
+  createdCount: number;
+  updatedCount: number;
+}
+
+export async function migrateAllCatalogProductsToFirestore(
+  pieces: CapsulePiece[]
+): Promise<BatchCatalogMigrationResult> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Google account required to migrate products to Firebase Firestore.');
+  }
+
+  const admin = await isStoreAdmin(user);
+  if (!admin) {
+    throw new Error('Only the verified store administrator account can migrate products to Firebase.');
+  }
+
+  await ensureSuperAdminRecords(user).catch(() => false);
+
+  const productsPath = 'products';
+  const existingIds = new Set<string>();
+  try {
+    const existingSnap = await getDocs(query(collection(db, productsPath), limit(300)));
+    existingSnap.forEach((docSnap) => existingIds.add(docSnap.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, productsPath);
+  }
+
+  // Deduplicate by sanitized docId and exclude non-product rows
+  const dedupedPieces: { docId: string; piece: CapsulePiece }[] = [];
+  const seenDocIds = new Set<string>();
+  pieces.forEach((rawPiece, idx) => {
+    if (
+      isNonProductInventoryRow(
+        rawPiece.code,
+        `${rawPiece.arabicName ?? ''} ${rawPiece.name ?? ''}`
+      )
+    ) {
+      return;
+    }
+    const docId = sanitizeDocId(rawPiece.id, 'piece', idx);
+    if (seenDocIds.has(docId)) return;
+    seenDocIds.add(docId);
+    dedupedPieces.push({ docId, piece: rawPiece });
+  });
+
+  const cappedEntries = dedupedPieces.slice(0, 250);
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  // Chunk writes into batches of 400 operations (strictly under Firestore's 500-op batch ceiling)
+  const CHUNK_SIZE = 400;
+  let currentBatch = writeBatch(db);
+  let opsInBatch = 0;
+
+  const commitBatchIfNeeded = async (force = false) => {
+    if (opsInBatch === 0) return;
+    if (force || opsInBatch >= CHUNK_SIZE) {
+      try {
+        await currentBatch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, productsPath);
+      }
+      currentBatch = writeBatch(db);
+      opsInBatch = 0;
+    }
+  };
+
+  for (let idx = 0; idx < cappedEntries.length; idx += 1) {
+    const { docId, piece } = cappedEntries[idx];
+    const availableColors = Array.from(
+      new Set(
+        piece.availableColors
+          .filter((c) => VALID_COLOR_RE.test(c))
+          .map((c) => c.slice(0, 40))
+      )
+    ).slice(0, 16);
+    if (availableColors.length === 0) {
+      availableColors.push('pastel-lavender');
+    }
+
+    const defaultColor = VALID_COLOR_RE.test(piece.defaultColor)
+      ? piece.defaultColor.slice(0, 40)
+      : availableColors[0];
+
+    const basePayload: Record<string, unknown> = {
+      code: clampStr(piece.code, `LF-${idx + 1}`, 32),
+      name: clampStr(piece.name, docId, 160),
+      arabicName: clampStr(piece.arabicName, piece.name || docId, 160),
+      price: Number.isFinite(piece.price) && piece.price > 0 ? Math.min(piece.price, 100000) : 10,
+      category: resolveCategory(piece.category, `${piece.name} ${piece.arabicName}`),
+      fabricType: resolveFabric(piece.fabricType),
+      tagline: clampStr(piece.tagline, piece.name || docId, 400),
+      arabicTagline: clampStr(piece.arabicTagline, piece.arabicName || docId, 400),
+      imageAlt: clampStr(piece.imageAlt, piece.name || docId, 300),
+      arabicImageAlt: clampStr(piece.arabicImageAlt, piece.arabicName || docId, 300),
+      defaultColor,
+      availableColors,
+      specs: sanitizeSpecs(piece.specs),
+      arabicSpecs: sanitizeSpecs(piece.arabicSpecs),
+      source: 'capsule',
+      isActive: true,
+      sortOrder: Math.min(idx, 1000),
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    };
+
+    const trimmedImg = piece.image?.trim() ?? '';
+    if (
+      trimmedImg.length > 0 &&
+      !trimmedImg.startsWith('data:') &&
+      !trimmedImg.startsWith('blob:') &&
+      trimmedImg.length <= 1000
+    ) {
+      basePayload.image = trimmedImg;
+    }
+    if (piece.denimSubcategory === 'jeans' || piece.denimSubcategory === 'denim-skirts') {
+      basePayload.denimSubcategory = piece.denimSubcategory;
+    }
+    if (piece.denimCut && VALID_DENIM_CUT_SET.has(piece.denimCut)) {
+      basePayload.denimCut = piece.denimCut;
+    }
+    if (
+      piece.fabricTrouserType &&
+      VALID_FABRIC_TROUSER_SET.has(piece.fabricTrouserType)
+    ) {
+      basePayload.fabricTrouserType = piece.fabricTrouserType;
+    }
+    if (
+      piece.topSubcategory &&
+      VALID_TOPS_SUBCATEGORY_SET.has(piece.topSubcategory)
+    ) {
+      basePayload.topSubcategory = piece.topSubcategory;
+    }
+    if (
+      piece.coatSubcategory &&
+      VALID_COAT_SUBCATEGORY_SET.has(piece.coatSubcategory)
+    ) {
+      basePayload.coatSubcategory = piece.coatSubcategory;
+    }
+    if (piece.season && VALID_SEASON_SET.has(piece.season)) {
+      basePayload.season = piece.season;
+    }
+    if (piece.occasion && VALID_OCCASION_SET.has(piece.occasion)) {
+      basePayload.occasion = piece.occasion;
+    }
+    if (piece.atelierPlate === 'belgravia' || piece.atelierPlate === 'solace') {
+      basePayload.atelierPlate = piece.atelierPlate;
+    }
+
+    const productRef = doc(db, productsPath, docId);
+    if (existingIds.has(docId)) {
+      currentBatch.update(productRef, basePayload);
+      updatedCount += 1;
+    } else {
+      currentBatch.set(productRef, {
+        id: docId,
+        ...basePayload,
+        createdAt: serverTimestamp(),
+      });
+      createdCount += 1;
+    }
+    opsInBatch += 1;
+    await commitBatchIfNeeded(false);
+  }
+
+  const metaRef = doc(db, 'storeMeta', 'catalogSync');
+  currentBatch.set(
+    metaRef,
+    {
+      sheetUrl: 'firestore://products',
+      sheetTitle: 'Lavender Fields Cloud Catalog',
+      productCount: cappedEntries.length,
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  opsInBatch += 1;
+
+  await commitBatchIfNeeded(true);
+
+  return {
+    count: cappedEntries.length,
+    createdCount,
+    updatedCount,
+  };
 }
 
 export async function upsertSingleProductInFirestore(

@@ -65,6 +65,7 @@ export const DEFAULT_DESIGNERS: DesignerProfile[] = [
     monogram: 'R·A',
     image: designerRubaImg,
     linkedCodes: [
+      'LF-LUX-01',
       'LF-01',
       'LF-02',
       'LF-04',
@@ -113,7 +114,7 @@ export const DEFAULT_DESIGNERS: DesignerProfile[] = [
 export const EXCLUSIVE_SKETCHES: ExclusiveSketchItem[] = [
   {
     id: 'sketch-lf01-kensington',
-    code: 'LF-01',
+    code: 'LF-LUX-01',
     designerId: 'designer-ruba-ashi',
     titleEn: 'The Kensington Wool Coat',
     titleAr: 'معطف كينسينغتون الصوفي',

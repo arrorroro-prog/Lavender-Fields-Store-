@@ -57,6 +57,13 @@ interface WorkshopErpBiPanelProps {
   onResetDefaults: () => void;
   onSyncNow?: (overrideUrl?: string, targetMonthKey?: string) => Promise<void>;
   onLiveSheetUrlChange?: (nextUrl: string) => void;
+  onMigrateAllProductsToCloud?: () => Promise<{
+    ok: boolean;
+    count: number;
+    messageAr: string;
+    messageEn: string;
+  }>;
+  isMigratingCatalogToCloud?: boolean;
 }
 
 const LINE_ORDER: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
@@ -261,6 +268,8 @@ export function WorkshopErpBiPanel({
   onResetDefaults,
   onSyncNow,
   onLiveSheetUrlChange,
+  onMigrateAllProductsToCloud,
+  isMigratingCatalogToCloud = false,
 }: WorkshopErpBiPanelProps) {
   const isAr = lang === 'ar';
   const initialParsed = parseMonthKeyParts(activeMonthKey);
@@ -1121,6 +1130,32 @@ export function WorkshopErpBiPanel({
               ? 'حفظ ومزامنة الدورات في Firebase'
               : 'Sync Cycles to Firebase'}
           </button>
+
+          {onMigrateAllProductsToCloud && (
+            <button
+              type="button"
+              className="btn btn-primary erp-btn-sm"
+              disabled={isBusy || isMigratingCatalogToCloud}
+              onClick={async () => {
+                setLocalNotice(null);
+                const res = await onMigrateAllProductsToCloud();
+                setLocalNotice(isAr ? res.messageAr : res.messageEn);
+              }}
+              title={
+                isAr
+                  ? 'رفع كافة المنتجات الافتراضية والحالية إلى مجموعة products في Firebase Firestore دفعة واحدة'
+                  : 'Batch-upload all default and active catalog products to Firebase Firestore (products)'
+              }
+            >
+              {isMigratingCatalogToCloud
+                ? isAr
+                  ? 'جارٍ ترحيل المنتجات للسحابة...'
+                  : 'Migrating Products...'
+                : isAr
+                  ? 'ترحيل جميع المنتجات للسحابة'
+                  : 'Migrate All Products to Cloud'}
+            </button>
+          )}
 
           <button
             type="button"

@@ -4,6 +4,7 @@ import topKnitCardiganImg from '../assets/images/top_knit_cardigan_1796641927432
 import topSatinEveningBlouseImg from '../assets/images/top_satin_evening_blouse_1796641926962.jpg';
 import topPoplinShirtImg from '../assets/images/top_poplin_shirt_1796641927233.jpg';
 import topOversizedPulloverImg from '../assets/images/top_oversized_pullover_1796641927751.jpg';
+import topLeopardBlouseImg from '../assets/images/top_leopard_blouse_1797581175222.jpg';
 import { CapsulePiece, ColorId, FabricSpecs } from './capsule';
 
 const KNITWEAR_SHADES: ColorId[] = [
@@ -53,6 +54,40 @@ function buildTopSpecs(
 }
 
 export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
+  {
+    id: 'lf-leopard-blouse',
+    code: 'LF-BLOUSE-LP',
+    name: 'Leopard Silk-Touch Blouse',
+    arabicName: 'بلوزة نسائية قماش جلد النمر',
+    price: 25,
+    category: 'Shirts & Blouses',
+    fabricType: 'silk',
+    topSubcategory: 'satin-silk-blouses',
+    availableSizes: ['S', 'M', 'L'],
+    tagline:
+      'Statement women’s blouse in supple leopard-print satin-touch silk blend crafted for effortless day-to-evening elegance.',
+    arabicTagline:
+      'بلوزة نسائية أنيقة بقماش جلد النمر الحريري الناعم وتفصيل متقن يجمع بين الجرأة الهادئة والفخامة.',
+    image: topLeopardBlouseImg,
+    imageAlt: 'Leopard Silk-Touch Blouse folded on ivory travertine stone plinth',
+    arabicImageAlt: 'بلوزة نسائية قماش جلد النمر من الحرير الساتان الناعم بأزرار لؤلؤية',
+    defaultColor: 'warm-beige',
+    availableColors: [
+      'warm-beige',
+      'chocolate-brown',
+      'warm-cream',
+      'obsidian-black',
+      'pastel-lavender',
+    ],
+    ...buildTopSpecs(
+      '95% Satin-Touch Mulberry Silk Blend, 5% Comfort Elastane',
+      '95% ساتان حريري مطبوع بنقشة جلد النمر، 5% إيلاستان مريح',
+      '180 gsm · Fluid silk-touch drape',
+      '180 جم/م² · انسيابية ناعمة وملمس حريري فاخر',
+      'Tailored pointed collar with natural mother-of-pearl buttons and French cuffs',
+      'ياقة كلاسيكية متقنة مع أزرار من عرق اللؤلؤ الطبيعي وأساور فرنسية'
+    ),
+  },
   {
     id: 'top-cable-knit-kn01',
     code: 'TOP-KN01',

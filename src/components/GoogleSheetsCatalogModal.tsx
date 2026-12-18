@@ -100,6 +100,13 @@ interface GoogleSheetsCatalogModalProps {
     targetMonthKey?: string
   ) => Promise<{ ok: boolean; messageAr: string; messageEn: string }>;
   onOpenAddModel?: () => void;
+  onMigrateAllProductsToCloud?: () => Promise<{
+    ok: boolean;
+    count: number;
+    messageAr: string;
+    messageEn: string;
+  }>;
+  isMigratingCatalogToCloud?: boolean;
 }
 
 type PendingMutation =
@@ -150,6 +157,8 @@ export function GoogleSheetsCatalogModal({
   onSeedShippingRatesToFirestore,
   onSyncNow,
   onOpenAddModel,
+  onMigrateAllProductsToCloud,
+  isMigratingCatalogToCloud = false,
 }: GoogleSheetsCatalogModalProps) {
   const isAr = lang === 'ar';
   const [localActiveMonthKey, setLocalActiveMonthKey] = useState<string>(activeErpMonthKey);
@@ -1379,6 +1388,8 @@ export function GoogleSheetsCatalogModal({
               onResetDefaults={onResetErpCycles}
               onSyncNow={handleTriggerSyncNow}
               onLiveSheetUrlChange={(next) => setPublicCsvUrl(next)}
+              onMigrateAllProductsToCloud={onMigrateAllProductsToCloud}
+              isMigratingCatalogToCloud={isMigratingCatalogToCloud}
             />
           ) : activeTab === 'data-science' ? (
             <DataScienceBiPanel
@@ -2045,11 +2056,35 @@ export function GoogleSheetsCatalogModal({
                 : 'Persist the active Google Sheets catalog to Firebase Firestore so storefront products stay synced for all customers alongside saved wishlists and orders.'}
             </p>
             <div className="sheets-actions-wrap">
+              {onMigrateAllProductsToCloud && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={isBusy || isMigratingCatalogToCloud}
+                  onClick={async () => {
+                    setNotice(null);
+                    const res = await onMigrateAllProductsToCloud();
+                    setNotice({
+                      text: isAr ? res.messageAr : res.messageEn,
+                      isError: !res.ok,
+                    });
+                  }}
+                >
+                  {isMigratingCatalogToCloud
+                    ? isAr
+                      ? 'جارٍ ترحيل جميع المنتجات للسحابة...'
+                      : 'Migrating All Products...'
+                    : isAr
+                      ? `ترحيل جميع المنتجات للسحابة (${currentPieces.length})`
+                      : `Migrate All Products to Cloud (${currentPieces.length})`}
+                </button>
+              )}
+
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-secondary"
                 onClick={handlePublishToFirebase}
-                disabled={isBusy || currentPieces.length === 0}
+                disabled={isBusy || isMigratingCatalogToCloud || currentPieces.length === 0}
               >
                 {isAr
                   ? `حفظ الكتالوج في Firebase (${currentPieces.length})`
@@ -2060,7 +2095,7 @@ export function GoogleSheetsCatalogModal({
                 type="button"
                 className="btn btn-gold-outline"
                 onClick={handleLoadFromFirebase}
-                disabled={isBusy}
+                disabled={isBusy || isMigratingCatalogToCloud}
               >
                 {isAr
                   ? 'استرجاع الكتالوج من Firebase'

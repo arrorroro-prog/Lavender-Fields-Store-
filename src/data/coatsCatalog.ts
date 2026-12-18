@@ -4,6 +4,7 @@ import coatWinterBlazerImg from '../assets/images/coat_winter_blazer_17966427705
 import coatHighPufferImg from '../assets/images/coat_high_puffer_1796642770742.jpg';
 import coatLeatherMotoImg from '../assets/images/coat_leather_moto_1796642771044.jpg';
 import coatTeddyPlushImg from '../assets/images/coat_teddy_plush_1796642771441.jpg';
+import coatCroppedWool85Img from '../assets/images/coat_cropped_wool_85_1797581201807.jpg';
 import { CapsulePiece, ColorId, FabricSpecs } from './capsule';
 
 const COAT_NEUTRAL_SHADES: ColorId[] = [
@@ -44,6 +45,41 @@ function buildCoatSpecs(
 }
 
 export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
+  {
+    id: 'lf-short-jacket-85',
+    code: 'LF-01',
+    name: 'Cropped Wool Jacket (85 cm)',
+    arabicName: 'جاكيت جوخ قصير 85 سم',
+    price: 30.5,
+    category: 'Coats & Jackets',
+    fabricType: 'virgin-wool',
+    coatSubcategory: 'tailored-blazers',
+    availableSizes: ['S', 'M', 'L', 'XL'],
+    tagline:
+      'Tailored 85 cm cropped silhouette in first-grade winter broadcloth wool with full interior satin lining.',
+    arabicTagline:
+      'جاكيت جوخ قصير بطول 85 سم من الجوخ الشتوي الفاخر مع بطانة داخلية متكاملة وتشطيب راقٍ.',
+    image: coatCroppedWool85Img,
+    imageAlt: 'Cropped Wool Jacket 85 cm in dove gray winter broadcloth wool',
+    arabicImageAlt: 'جاكيت جوخ قصير 85 سم بلون رمادي حجري من الجوخ الشتوي الفاخر',
+    defaultColor: 'dove-gray',
+    availableColors: [
+      'dove-gray',
+      'pastel-lavender',
+      'midnight-navy',
+      'warm-cream',
+      'chocolate-brown',
+      'obsidian-black',
+    ],
+    ...buildCoatSpecs(
+      '85% First-Grade Winter Broadcloth Wool, 15% Silk-Finish Twill',
+      '85% جوخ صوفي شتوي درجة أولى، 15% بطانة ساتان متكاملة',
+      '440 gsm · Tailored 85 cm cropped silhouette',
+      '440 جم/م² · قصة قصيرة بطول 85 سم دافئة ومتماسكة',
+      'Notched tailored lapels, tortoiseshell buttons, full satin interior lining',
+      'ياقة كلاسيكية متقنة وأزرار عصرية مع بطانة داخلية متكاملة'
+    ),
+  },
   {
     id: 'coat-wool-belted-wl01',
     code: 'COT-WL01',
@@ -254,7 +290,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
       'Heavy rigid cotton denim lined inside the collar and torso with cozy ivory shearling fleece for casual winter warmth.',
     arabicTagline:
       'جاكيت جينز شتوي متين مبطن من الداخل والياقة بصوف الشيربا الناعم لإطلالة كاجوال دافئة.',
-    atelierPlate: 'belgravia',
+    atelierPlate: 'solace',
     imageAlt: 'Sherpa-Lined Winter Denim Jacket atelier illustration',
     arabicImageAlt: 'جاكيت دنيم شتوي مبطن بالشيربا الدافئ من أتيليه لافندر فيلدز',
     defaultColor: 'deep-indigo',
@@ -282,7 +318,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
       'Lightweight diamond-quilted matte shell trimmed with corduroy collar piping for polished everyday winter errands.',
     arabicTagline:
       'جاكيت كويلت خفيف الوزن بخياطة ماسية أنيقة وياقة مخملية مضلعة للتنسيق العملي اليومي.',
-    atelierPlate: 'belgravia',
+    atelierPlate: 'solace',
     imageAlt: 'Diamond-Quilted Countryside Jacket atelier plate',
     arabicImageAlt: 'جاكيت كويلت مبطن بنقشة ماسية أنيقة من أتيليه لافندر فيلدز',
     defaultColor: 'olive',
@@ -344,7 +380,7 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
       'Clean-lined winter bomber tailored in brushed wool-twill with ribbed knit cuffs and brushed gold zipper hardware.',
     arabicTagline:
       'جاكيت بومبر عصري من قماش الصوف الناعم بأساور مضلعة وسحّاب ذهبي هادئ يناسب الجينز والتنانير.',
-    atelierPlate: 'belgravia',
+    atelierPlate: 'solace',
     imageAlt: 'Cropped Brushed-Wool Bomber Jacket atelier plate',
     arabicImageAlt: 'جاكيت بومبر شتوي بقصة عصرية أنيقة من أتيليه لافندر فيلدز',
     defaultColor: 'olive',

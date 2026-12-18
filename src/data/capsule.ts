@@ -1000,12 +1000,13 @@ const PIECE_PALETTE_8: ColorId[] = [
 export const CAPSULE_PIECES: CapsulePiece[] = [
   {
     id: 'kensington-wool-coat',
-    code: 'LF-01',
+    code: 'LF-LUX-01',
     name: 'The Kensington Wool Coat',
     arabicName: 'معطف كينسينغتون الصوفي',
     price: 185,
     category: 'Coats & Jackets',
     fabricType: 'merino',
+    coatSubcategory: 'wool-overcoats',
     tagline:
       'Architectural double-faced overcoat with hand-finished notched lapels.',
     arabicTagline:
@@ -1042,6 +1043,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
     price: 135,
     category: 'Coats & Jackets',
     fabricType: 'virgin-wool',
+    coatSubcategory: 'tailored-blazers',
     tagline: 'Single-breasted waisted silhouette with softly roped shoulders.',
     arabicTagline: 'قصة محددة الخصر بصف أزرار واحد وأكتاف ناعمة الانسياب.',
     image: provenceTailoredBlazerImg,

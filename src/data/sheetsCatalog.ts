@@ -4,6 +4,8 @@ import mayfairWideTrousersImg from '../assets/images/mayfair_wide_trousers_17959
 import elanPleatedSkirtImg from '../assets/images/elan_pleated_skirt_1795958849670.jpg';
 import lumiereSilkBlouseImg from '../assets/images/lumiere_silk_blouse_1795958849778.jpg';
 import look03SkyblueBlazerImg from '../assets/images/look_03_skyblue_blazer_1795959638968.jpg';
+import coatCroppedWool85Img from '../assets/images/coat_cropped_wool_85_1797581201807.jpg';
+import topLeopardBlouseImg from '../assets/images/top_leopard_blouse_1797581175222.jpg';
 import lavenderEditorialBoutiqueImg from '../assets/images/lavender_editorial_boutique_1796032099161.jpg';
 import winterSportLoungeSetImg from '../assets/images/winter_sport_lounge_set_1796571988666.jpg';
 import {
@@ -18,19 +20,18 @@ import {
   FabricType,
   HOUSE_COLORS,
 } from './capsule';
+import {
+  ALL_CANONICAL_CATALOG_PIECES,
+  isImageValidForPiece,
+  reconcileCanonicalPiece,
+} from './catalogSanitizer';
 import { DENIM_CATALOG_PIECES } from './denimCatalog';
 import { isNonProductInventoryRow } from './erpSystem';
 import { FABRIC_TROUSERS_CATALOG } from './fabricsCatalog';
 import { TOPS_BLOUSES_CATALOG } from './topsCatalog';
 import { COATS_JACKETS_CATALOG } from './coatsCatalog';
 
-const ALL_FALLBACK_PIECES: CapsulePiece[] = [
-  ...CAPSULE_PIECES,
-  ...DENIM_CATALOG_PIECES,
-  ...FABRIC_TROUSERS_CATALOG,
-  ...TOPS_BLOUSES_CATALOG,
-  ...COATS_JACKETS_CATALOG,
-];
+const ALL_FALLBACK_PIECES: CapsulePiece[] = ALL_CANONICAL_CATALOG_PIECES;
 
 export const ACTIVE_SHEET_URL_STORAGE_KEY = 'lf_active_sheet_url_v1';
 
@@ -741,11 +742,15 @@ export interface SheetPricingMeta {
 
 interface WinterModelPreset {
   id: string;
+  code: string;
   matchKeywords: string[];
   enName: string;
   enTagline: string;
   arTagline: string;
   category: Exclude<CategoryFilter, 'All'>;
+  coatSubcategory?: CapsulePiece['coatSubcategory'];
+  topSubcategory?: CapsulePiece['topSubcategory'];
+  fabricTrouserType?: CapsulePiece['fabricTrouserType'];
   fabricType: Exclude<FabricType, 'all'>;
   image: string;
   defaultColor: ColorId;
@@ -755,6 +760,7 @@ interface WinterModelPreset {
 const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   {
     id: 'lf-short-jacket-85',
+    code: 'LF-01',
     matchKeywords: ['جاكيت قصير', 'جاكيت جوخ قصير'],
     enName: 'Cropped Wool Jacket (85 cm)',
     enTagline:
@@ -762,8 +768,9 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
     arTagline:
       'جاكيت جوخ قصير بطول 85 سم من الجوخ الشتوي الفاخر مع بطانة داخلية متكاملة وتشطيب راقٍ.',
     category: 'Coats & Jackets',
+    coatSubcategory: 'tailored-blazers',
     fabricType: 'virgin-wool',
-    image: provenceTailoredBlazerImg,
+    image: coatCroppedWool85Img,
     defaultColor: 'dove-gray',
     availableColors: [
       'dove-gray',
@@ -776,6 +783,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-long-coat-125',
+    code: 'LF-COAT-125',
     matchKeywords: ['كبوت طويل', 'كبوت جوخ طويل'],
     enName: 'Full-Length Wool Overcoat (125 cm)',
     enTagline:
@@ -783,6 +791,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
     arTagline:
       'كبوت جوخ طويل بطول 125 سم بتفصيل معماري من الجوخ الشتوي الفاخر مع بطانة كاملة فاخرة.',
     category: 'Coats & Jackets',
+    coatSubcategory: 'wool-overcoats',
     fabricType: 'virgin-wool',
     image: kensingtonWoolCoatImg,
     defaultColor: 'midnight-navy',
@@ -797,6 +806,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-navy-velvet-set',
+    code: 'LF-VELVET-SET',
     matchKeywords: ['طقم قطعتين', 'طقم مخمل'],
     enName: 'Midnight Velvet Suit Set',
     enTagline:
@@ -817,6 +827,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-pleated-wide-skirt',
+    code: 'LF-SKIRT-PL',
     matchKeywords: ['تنورة مكسرة'],
     enName: 'Wide Pleated Winter Skirt',
     enTagline:
@@ -838,15 +849,17 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-leopard-blouse',
-    matchKeywords: ['بلوزة نسائية'],
+    code: 'LF-BLOUSE-LP',
+    matchKeywords: ['بلوزة نسائية', 'جلد النمر'],
     enName: 'Leopard Silk-Touch Blouse',
     enTagline:
       'Statement women’s blouse in supple patterned satin-touch fabric for effortless day-to-evening layering.',
     arTagline:
       'بلوزة نسائية أنيقة بقماش جلد النمر الناعم وتفصيل متقن يجمع بين الجرأة الهادئة والفخامة.',
     category: 'Shirts & Blouses',
+    topSubcategory: 'satin-silk-blouses',
     fabricType: 'silk',
-    image: lumiereSilkBlouseImg,
+    image: topLeopardBlouseImg,
     defaultColor: 'warm-beige',
     availableColors: [
       'warm-beige',
@@ -858,6 +871,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-wide-trousers',
+    code: 'LF-TROUSER-WD',
     matchKeywords: ['بنطلون واسع'],
     enName: 'Wide-Leg Winter Trousers',
     enTagline:
@@ -865,6 +879,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
     arTagline:
       'بنطلون واسع الساق بخصر أنيق من القماش الشتوي المتماسك لإطلالة عصرية مريحة.',
     category: 'Fabric Trousers',
+    fabricTrouserType: 'heavy-gabardine',
     fabricType: 'virgin-wool',
     image: mayfairWideTrousersImg,
     defaultColor: 'chocolate-brown',
@@ -878,6 +893,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-winter-suede-dress',
+    code: 'LF-DRESS-SD',
     matchKeywords: ['فستان شتوي'],
     enName: 'Scuba Suede Winter Dress',
     enTagline:
@@ -899,6 +915,7 @@ const WINTER_ERP_MODEL_PRESETS: WinterModelPreset[] = [
   },
   {
     id: 'lf-winter-sport-pajama',
+    code: 'LF-PAJAMA-SP',
     matchKeywords: ['بيجاما شتوية', 'ميلتون/فليس'],
     enName: 'Winter Sport Lounge Set (Milton Fleece)',
     enTagline:
@@ -1157,13 +1174,24 @@ export function mapTableRowsToCapsulePieces(
       continue;
     }
 
-    const fallbackPiece = ALL_FALLBACK_PIECES.find(
-      (p) =>
-        (rawId && p.id.toLowerCase() === rawId.toLowerCase()) ||
-        (rawCode && p.code.toLowerCase() === rawCode.toLowerCase()) ||
-        (rawNameEn && p.name.toLowerCase() === rawNameEn.toLowerCase()) ||
-        (rawNameAr && p.arabicName === rawNameAr)
+    const tentativeCategory = resolveCategory(
+      getField(record, ['category', 'الفئة', 'التصنيف']),
+      `${rawNameEn ?? ''} ${rawNameAr ?? ''} ${rawModelTitle ?? ''}`,
+      winterPreset?.category
     );
+
+    const fallbackPiece = ALL_FALLBACK_PIECES.find((p) => {
+      if (rawId && p.id.toLowerCase() === rawId.toLowerCase()) {
+        return p.category === tentativeCategory || !getField(record, ['category', 'الفئة', 'التصنيف']);
+      }
+      if (rawNameEn && p.name.toLowerCase() === rawNameEn.toLowerCase()) return true;
+      if (rawNameAr && p.arabicName === rawNameAr) return true;
+      // Only match by SKU code when categories match, preventing a Denim row #1 (LF-01) from matching Kensington/Outerwear
+      if (rawCode && p.code.toLowerCase() === rawCode.toLowerCase()) {
+        return p.category === tentativeCategory;
+      }
+      return false;
+    });
 
     const name = rawNameEn ?? fallbackPiece?.name ?? rawNameAr;
     const arabicName = rawNameAr ?? fallbackPiece?.arabicName ?? rawNameEn;
@@ -1302,27 +1330,31 @@ export function mapTableRowsToCapsulePieces(
       fallbackPiece?.arabicTagline ??
       defaultArDesc;
 
-    const image =
-      sanitizeImageUrl(
-        getField(record, [
-          'image',
-          'image_url',
-          'photo',
-          'photo_url',
-          'img',
-          'img_url',
-          'الصورة',
-          'رابط_الصورة',
-        ])
-      ) ??
-      winterPreset?.image ??
-      fallbackPiece?.image;
-
     const category = resolveCategory(
       getField(record, ['category', 'الفئة', 'التصنيف']),
       `${name} ${arabicName}`,
       winterPreset?.category ?? fallbackPiece?.category
     );
+
+    const rawCandidateImage = sanitizeImageUrl(
+      getField(record, [
+        'image',
+        'image_url',
+        'photo',
+        'photo_url',
+        'img',
+        'img_url',
+        'الصورة',
+        'رابط_الصورة',
+      ])
+    );
+
+    const image =
+      (rawCandidateImage && isImageValidForPiece({ category }, rawCandidateImage)
+        ? rawCandidateImage
+        : undefined) ??
+      winterPreset?.image ??
+      fallbackPiece?.image;
 
     const fabricType = resolveFabricType(
       fabricNotes,
@@ -1385,11 +1417,16 @@ export function mapTableRowsToCapsulePieces(
       rawId ??
       winterPreset?.id ??
       fallbackPiece?.id ??
-      (rawCode ? rawCode.toLowerCase() : slugifyId(name, pieces.length));
+      (rawCode && category !== 'Denim'
+        ? rawCode.toLowerCase()
+        : slugifyId(`${category}-${name}`, pieces.length));
     const code =
-      rawCode ??
+      winterPreset?.code ??
+      (rawCode && category === 'Denim' && /^LF-\d{2}$/i.test(rawCode)
+        ? `LF-DN-${rawCode.replace(/^LF-/i, '')}`
+        : rawCode) ??
       fallbackPiece?.code ??
-      `LF-${String(pieces.length + 1).padStart(2, '0')}`;
+      `LF-IMP-${String(pieces.length + 1).padStart(2, '0')}`;
 
     let denimSubcategory: DenimSubcategory | undefined;
     let denimCut: DenimCutId | undefined;
@@ -1423,28 +1460,45 @@ export function mapTableRowsToCapsulePieces(
       }
     }
 
-    pieces.push({
-      id,
-      code,
-      name,
-      arabicName,
-      price,
-      category,
-      fabricType,
-      ...(denimSubcategory ? { denimSubcategory } : {}),
-      ...(denimCut ? { denimCut } : {}),
-      tagline,
-      arabicTagline,
-      image,
-      imageAlt: fallbackPiece?.imageAlt ?? name,
-      arabicImageAlt: fallbackPiece?.arabicImageAlt ?? arabicName,
-      atelierPlate:
-        fallbackPiece?.atelierPlate ?? (image ? undefined : 'belgravia'),
-      defaultColor,
-      availableColors,
-      specs,
-      arabicSpecs,
-    });
+    const isBottomCategory =
+      category === 'Denim' ||
+      category === 'Fabric Trousers' ||
+      category === 'Skirts';
+
+    pieces.push(
+      reconcileCanonicalPiece({
+        id,
+        code,
+        name,
+        arabicName,
+        price,
+        category,
+        fabricType,
+        ...(winterPreset?.coatSubcategory
+          ? { coatSubcategory: winterPreset.coatSubcategory }
+          : {}),
+        ...(winterPreset?.topSubcategory
+          ? { topSubcategory: winterPreset.topSubcategory }
+          : {}),
+        ...(winterPreset?.fabricTrouserType
+          ? { fabricTrouserType: winterPreset.fabricTrouserType }
+          : {}),
+        ...(denimSubcategory ? { denimSubcategory } : {}),
+        ...(denimCut ? { denimCut } : {}),
+        tagline,
+        arabicTagline,
+        image,
+        imageAlt: fallbackPiece?.imageAlt ?? name,
+        arabicImageAlt: fallbackPiece?.arabicImageAlt ?? arabicName,
+        atelierPlate:
+          fallbackPiece?.atelierPlate ??
+          (image ? undefined : isBottomCategory ? 'belgravia' : 'solace'),
+        defaultColor,
+        availableColors,
+        specs,
+        arabicSpecs,
+      })
+    );
   }
 
   return pieces;

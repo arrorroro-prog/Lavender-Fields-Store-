@@ -1,4 +1,4 @@
-import React, { ChangeEvent, useEffect, useRef, useState } from 'react';
+import React, { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CapsulePiece,
   COLOR_MAP,
@@ -7,6 +7,7 @@ import {
   SIZES,
   SizeLabel,
 } from '../data/capsule';
+import { isImageValidForPiece } from '../data/catalogSanitizer';
 import { AtelierGarmentPlate } from './AtelierGarmentPlate';
 
 export interface StackedProductDeckProps {
@@ -76,7 +77,21 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
   const [dragX, setDragX] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [failedImageUrls, setFailedImageUrls] = useState<Record<string, boolean>>({});
   const addedTimerRef = useRef<number | null>(null);
+
+  // Deduplicate pieces by unique ID so shifting/filtered decks never collide
+  const uniquePieces = useMemo(() => {
+    const seen = new Set<string>();
+    const list: CapsulePiece[] = [];
+    for (const item of pieces) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        list.push(item);
+      }
+    }
+    return list;
+  }, [pieces]);
 
   useEffect(() => {
     return () => {
@@ -95,14 +110,14 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
   const suppressNextClickRef = useRef<boolean>(false);
 
   // Reset to first card when the filtered list changes
-  const piecesSignature = pieces.map((p) => p.id).join('|');
+  const piecesSignature = uniquePieces.map((p) => p.id).join('|');
   useEffect(() => {
     setActiveIndex(0);
     setDragX(0);
     setIsDragging(false);
   }, [piecesSignature]);
 
-  if (pieces.length === 0) {
+  if (uniquePieces.length === 0) {
     return (
       <div className="deck-empty-shell">
         {emptyContent ?? (
@@ -118,7 +133,7 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
     );
   }
 
-  const total = pieces.length;
+  const total = uniquePieces.length;
   const safeIndex = activeIndex % total;
 
   const goNext = () => {
@@ -252,7 +267,7 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
         <div className="deck-cards-stage">
           {stackOffsets.map((offset) => {
             const cardIdx = (safeIndex + offset) % total;
-            const piece = pieces[cardIdx];
+            const piece = uniquePieces[cardIdx];
             const isFront = offset === 0;
             const defaultColorObj =
               COLOR_MAP[piece.defaultColor] ?? COLOR_MAP['pastel-lavender'];
@@ -424,27 +439,68 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
 
                 {/* Unobstructed Frameless Garment Imagery */}
                 <div className="deck-card-visual">
+                  {(() => {
+                    const customUrl = customPhotos[piece.id];
+                    const validCustomUrl =
+                      customUrl &&
+                      isImageValidForPiece(piece, customUrl) &&
+                      !failedImageUrls[`${piece.id}::${customUrl}`]
+                        ? customUrl
+                        : undefined;
+                    const validCanonicalUrl =
+                      piece.image &&
+                      isImageValidForPiece(piece, piece.image) &&
+                      !failedImageUrls[`${piece.id}::${piece.image}`]
+                        ? piece.image
+                        : undefined;
+                    const resolvedImageUrl = validCustomUrl ?? validCanonicalUrl;
+                    const isCanonicalFallback =
+                      !validCustomUrl && Boolean(validCanonicalUrl);
+                    const showImage =
+                      Boolean(resolvedImageUrl) &&
+                      (!brokenImages[piece.id] || isCanonicalFallback);
 
-                  {(customPhotos[piece.id] || piece.image) &&
-                  !brokenImages[piece.id] ? (
-                    <img
-                      src={customPhotos[piece.id] ?? piece.image}
-                      alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
-                      className="deck-card-img"
-                      draggable={false}
-                      referrerPolicy="no-referrer"
-                      onError={() => onImageError(piece.id)}
-                    />
-                  ) : (
-                    <AtelierGarmentPlate
-                      variant={piece.atelierPlate ?? 'belgravia'}
-                      colorId={currentSelection.colorId}
-                      code={piece.code}
-                      title={pieceTitle}
-                      weightLabel={pieceSpecs.weight.split('·')[0].trim()}
-                      lang={lang}
-                    />
-                  )}
+                    if (showImage && resolvedImageUrl) {
+                      return (
+                        <img
+                          key={`${piece.id}::${resolvedImageUrl}`}
+                          src={resolvedImageUrl}
+                          alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
+                          className="deck-card-img"
+                          draggable={false}
+                          referrerPolicy="no-referrer"
+                          onError={() => {
+                            setFailedImageUrls((prev) => ({
+                              ...prev,
+                              [`${piece.id}::${resolvedImageUrl}`]: true,
+                            }));
+                            if (!validCustomUrl || !validCanonicalUrl) {
+                              onImageError(piece.id);
+                            }
+                          }}
+                        />
+                      );
+                    }
+
+                    const isBottomCategory =
+                      piece.category === 'Denim' ||
+                      piece.category === 'Fabric Trousers' ||
+                      piece.category === 'Skirts';
+
+                    return (
+                      <AtelierGarmentPlate
+                        variant={
+                          piece.atelierPlate ??
+                          (isBottomCategory ? 'belgravia' : 'solace')
+                        }
+                        colorId={currentSelection.colorId}
+                        code={piece.code}
+                        title={pieceTitle}
+                        weightLabel={pieceSpecs.weight.split('·')[0].trim()}
+                        lang={lang}
+                      />
+                    );
+                  })()}
 
                   {isFront && adminMode && (
                     <label
