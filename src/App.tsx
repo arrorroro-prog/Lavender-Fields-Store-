@@ -8595,6 +8595,16 @@ export default function App() {
             <button
               type="button"
               className="btn btn-gold-outline"
+              onClick={() => {
+                setAdminModalTab('calculators');
+                setSheetsModalOpen(true);
+              }}
+            >
+              {isAr ? 'الحاسبات المالية والتسعير' : 'Financial Calculators'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gold-outline"
               onClick={() =>
                 openAddModelModal(
                   'Coats & Jackets',

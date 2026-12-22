@@ -31,6 +31,7 @@ import {
 } from '../data/erpSystem';
 import { WorkshopErpBiPanel } from './WorkshopErpBiPanel';
 import { DataScienceBiPanel } from './DataScienceBiPanel';
+import { FinancialCalculatorsPanel } from './FinancialCalculatorsPanel';
 import {
   createCatalogSpreadsheet,
   DriveSpreadsheetFile,
@@ -51,7 +52,14 @@ import {
   GovernorateShippingRate,
 } from '../data/communitySupplyChain';
 
-export type AdminModalTab = 'orders' | 'erp-bi' | 'data-science' | 'designers' | 'sheets' | 'settings';
+export type AdminModalTab =
+  | 'orders'
+  | 'erp-bi'
+  | 'data-science'
+  | 'calculators'
+  | 'designers'
+  | 'sheets'
+  | 'settings';
 
 interface GoogleSheetsCatalogModalProps {
   open: boolean;
@@ -897,7 +905,10 @@ export function GoogleSheetsCatalogModal({
       .filter(Boolean)
   );
 
-  const isWideTab = activeTab === 'erp-bi' || activeTab === 'data-science';
+  const isWideTab =
+    activeTab === 'erp-bi' ||
+    activeTab === 'data-science' ||
+    activeTab === 'calculators';
 
   return (
     <div
@@ -932,7 +943,11 @@ export function GoogleSheetsCatalogModal({
                     ? isAr
                       ? 'منظومة الربط السحابي (GitHub و Looker Studio) وتصدير بيانات Tidy النظيفة لـ Python/Colab و Tableau.'
                       : 'Cloud BI connectors (GitHub, Looker Studio investor iframe) and clean Tidy Data exports for Google Colab & Tableau.'
-                    : activeTab === 'sheets'
+                    : activeTab === 'calculators'
+                      ? isAr
+                        ? 'حاسبات تسعير سرية (PLCC، باقات العروض المجمعة، ومحاكاة نقطة التعادل) بالليرة السورية الجديدة والدولار.'
+                        : 'Confidential PLCC exact-divisor pricing, Bundle Pricing comparison, and Batch Break-Even Simulator in New SYP & USD.'
+                      : activeTab === 'sheets'
                       ? isAr
                         ? 'اقرئي المنتجات والأسعار والأوصاف والصور من Google Sheets واحفظيها في Firebase Firestore.'
                         : 'Read products, prices, bilingual descriptions, and images from Google Sheets and persist them to Firebase Firestore.'
@@ -1042,6 +1057,20 @@ export function GoogleSheetsCatalogModal({
             }}
           >
             {isAr ? 'لوحة مؤشرات الأداء العالمية' : 'Retail KPIs Dashboard'}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'calculators'}
+            className={`admin-tab-btn${
+              activeTab === 'calculators' ? ' is-active' : ''
+            }`}
+            onClick={() => {
+              setActiveTab('calculators');
+              setNotice(null);
+            }}
+          >
+            {isAr ? 'الحاسبات المالية والتسعير' : 'Financial Calculators'}
           </button>
           <button
             type="button"
@@ -1509,6 +1538,22 @@ export function GoogleSheetsCatalogModal({
               onSyncNow={handleTriggerSyncNow}
               onNavigateToOrders={() => setActiveTab('orders')}
             />
+          ) : activeTab === 'calculators' ? (
+            isAdminUser || quickAdminActive ? (
+              <FinancialCalculatorsPanel
+                lang={lang}
+                cycles={erpCycles}
+                activeMonthKey={effectiveActiveMonthKey}
+              />
+            ) : (
+              <section className="sheets-section-card">
+                <p className="sheets-section-desc" style={{ textAlign: 'center', padding: '1.5rem 0' }}>
+                  {isAr
+                    ? 'هذا القسم سري ومخصص للإدارة فقط. يرجى إدخال رمز الإدارة أو تسجيل الدخول بحساب الإدارة الموثّق.'
+                    : 'This section is confidential and restricted to administrators. Please unlock Admin Mode or sign in with a verified admin account.'}
+                </p>
+              </section>
+            )
           ) : activeTab === 'designers' ? (
             <>
               <section className="sheets-section-card">
