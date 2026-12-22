@@ -87,7 +87,9 @@ import {
   ErpLineId,
   ErpMonthCycle,
   isNonProductInventoryRow,
+  normalizeToFourLinesSummary,
   resetErpCyclesToOfficialNovember,
+  resolvePrimaryErpLineId,
   resolveSingleMonthCycle,
   sanitizeModelsInventoryList,
   sanitizeSalesBreakdownList,
@@ -190,6 +192,7 @@ import {
   loadMyCommunityProfile,
   loadSingleProductionCycleFromFirestore,
   loadShippingRatesFromFirestore,
+  loadCapsulePieceIdsFromFirestore,
   loadStoreContactPhoneFromFirestore,
   loadStorefrontMediaOverrides,
   loadUserWishlist,
@@ -206,6 +209,7 @@ import {
   saveLiveMeetingToFirestore,
   saveOrderToFirestore,
   saveShippingRateToFirestore,
+  saveCapsulePieceIdsToFirestore,
   saveStoreContactPhoneToFirestore,
   saveStorefrontLookPhoto,
   saveUserWishlist,
@@ -568,6 +572,24 @@ export default function App() {
     () => normalizeStorePhone(storeContactPhone),
     [storeContactPhone]
   );
+
+  // Admin-only Capsule Suite piece IDs (persisted in localStorage + Firestore storeSettings/public)
+  const CAPSULE_PIECE_IDS_STORAGE_KEY = 'lavender-fields-capsule-piece-ids-v1';
+  const [capsulePieceIds, setCapsulePieceIds] = useState<string[] | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(CAPSULE_PIECE_IDS_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  const [capsuleAddPieceId, setCapsuleAddPieceId] = useState<string>('');
+  const [isSavingCapsule, setIsSavingCapsule] = useState<boolean>(false);
+  const [capsuleSaveNotice, setCapsuleSaveNotice] = useState<string | null>(null);
 
   // Public "Request Contact / Send Inquiry" form state (used when storePhoneInfo.hasPhone is false)
   const [inquiryName, setInquiryName] = useState<string>('');
@@ -1413,6 +1435,18 @@ export default function App() {
       })
       .catch(() => {});
 
+    loadCapsulePieceIdsFromFirestore()
+      .then((remoteIds) => {
+        if (disposed || remoteIds === null) return;
+        setCapsulePieceIds(remoteIds);
+        try {
+          window.localStorage.setItem(CAPSULE_PIECE_IDS_STORAGE_KEY, JSON.stringify(remoteIds));
+        } catch {
+          // Ignore storage restrictions
+        }
+      })
+      .catch(() => {});
+
     loadFirestoreDesigners()
       .then((cloudDesigners) => {
         if (!disposed && cloudDesigners && cloudDesigners.length > 0) {
@@ -2001,6 +2035,7 @@ export default function App() {
       );
 
       const canonicalPayloadMap = new Map<string, CapsulePiece>();
+      const canonicalSeenSkus = new Set<string>();
       for (const candidate of [...allPiecesForLookup, ...ALL_CANONICAL_CATALOG_PIECES]) {
         if (
           hasArabicCharacters(candidate.code) ||
@@ -2009,11 +2044,51 @@ export default function App() {
           continue;
         }
         const clean = reconcileCanonicalPiece(candidate);
-        if (!deletedIdSet.has(clean.id) && !canonicalPayloadMap.has(clean.id)) {
-          canonicalPayloadMap.set(clean.id, clean);
+        const skuKey = standardizeLegacyOrCustomSku(clean.code, {
+          id: clean.id,
+          categoryEn: `${clean.category} ${clean.name}`,
+        });
+        if (
+          !deletedIdSet.has(clean.id) &&
+          !canonicalPayloadMap.has(clean.id) &&
+          !canonicalSeenSkus.has(skuKey)
+        ) {
+          canonicalPayloadMap.set(clean.id, { ...clean, code: skuKey });
+          canonicalSeenSkus.add(skuKey);
         }
       }
       const canonicalPayload = Array.from(canonicalPayloadMap.values());
+
+      setCatalogPieces((prev) => {
+        const nextSeenIds = new Set<string>();
+        const nextSeenSkus = new Set<string>();
+        const nextList: CapsulePiece[] = [];
+        for (const p of prev) {
+          if (
+            hasArabicCharacters(p.code) ||
+            isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)
+          ) {
+            continue;
+          }
+          const clean = reconcileCanonicalPiece(p);
+          const skuKey = normalizeSkuCode(clean.code);
+          if (!nextSeenIds.has(clean.id) && !nextSeenSkus.has(skuKey)) {
+            nextSeenIds.add(clean.id);
+            nextSeenSkus.add(skuKey);
+            nextList.push(clean);
+          }
+        }
+        return nextList;
+      });
+
+      const refreshedFsMap = new Map<string, CapsulePiece>();
+      for (const p of firestoreProductsRef.current.values()) {
+        if (!hasArabicCharacters(p.code) && !isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)) {
+          const clean = reconcileCanonicalPiece(p);
+          refreshedFsMap.set(clean.id, clean);
+        }
+      }
+      firestoreProductsRef.current = refreshedFsMap;
 
       let cloudNoteAr = '';
       let cloudNoteEn = '';
@@ -2354,8 +2429,9 @@ export default function App() {
         (sum, it) => sum + (it.lineTotal || it.unitPrice * it.qty),
         0
       );
-      const prevDelta = lineSoldDelta.get(model.lineId) ?? { qty: 0, salesUsd: 0 };
-      lineSoldDelta.set(model.lineId, {
+      const targetLineId = resolvePrimaryErpLineId(model.lineId);
+      const prevDelta = lineSoldDelta.get(targetLineId) ?? { qty: 0, salesUsd: 0 };
+      lineSoldDelta.set(targetLineId, {
         qty: prevDelta.qty + addedQty,
         salesUsd: prevDelta.salesUsd + addedSalesUsd,
       });
@@ -2378,7 +2454,7 @@ export default function App() {
     });
 
     const totalOrderQty = order.items.reduce((s, it) => s + Math.max(1, it.qty), 0);
-    const nextLinesSummary = baseCycle.linesSummary.map((line) => {
+    const nextLinesSummary = normalizeToFourLinesSummary(baseCycle.linesSummary).map((line) => {
       const delta = lineSoldDelta.get(line.lineId);
       if (!delta) return line;
       return {
@@ -2424,6 +2500,133 @@ export default function App() {
         deductedMonthKey: targetMonthKey,
         status: nextStatus,
       }).catch(() => false);
+    }
+
+    return { ok: true, matchedSkus, syncedToFirestore };
+  };
+
+  const handleAdminRecordOrderReturn = async (
+    order: CustomerOrderRecord,
+    returnType: 'returned' | 'exchanged',
+    targetMonthKey: string
+  ): Promise<{ ok: boolean; matchedSkus: number; syncedToFirestore: boolean }> => {
+    if (order.status === 'returned' || order.status === 'exchanged') {
+      return { ok: true, matchedSkus: 0, syncedToFirestore: false };
+    }
+
+    const baseCycle =
+      erpCycles.find((c) => c.monthKey === targetMonthKey) ??
+      resolveSingleMonthCycle(targetMonthKey);
+
+    let matchedSkus = 0;
+    const lineReverseDelta = new Map<ErpLineId, { qty: number; salesUsd: number }>();
+
+    const nextModelsInventory = baseCycle.modelsInventory.map((model) => {
+      const normModelSku = normalizeSkuCode(model.sku);
+      const stdModelSku = standardizeLegacyOrCustomSku(normModelSku, model);
+      const matchingItems = order.items.filter((item) => {
+        const itemSku = normalizeSkuCode(item.code);
+        const stdItemSku = standardizeLegacyOrCustomSku(itemSku);
+        return (
+          itemSku === normModelSku ||
+          stdItemSku === stdModelSku ||
+          item.pieceId === model.sku ||
+          item.pieceId === normModelSku ||
+          item.pieceId === stdModelSku
+        );
+      });
+      if (matchingItems.length === 0) return model;
+
+      matchedSkus += 1;
+      const qtyReturned = matchingItems.reduce((sum, it) => sum + Math.max(1, it.qty), 0);
+      const salesReversedUsd = matchingItems.reduce(
+        (sum, it) => sum + (it.lineTotal || it.unitPrice * it.qty),
+        0
+      );
+
+      if (order.inventoryDeducted && returnType === 'returned') {
+        const targetLineId = resolvePrimaryErpLineId(model.lineId);
+        const prevDelta = lineReverseDelta.get(targetLineId) ?? { qty: 0, salesUsd: 0 };
+        lineReverseDelta.set(targetLineId, {
+          qty: prevDelta.qty + qtyReturned,
+          salesUsd: prevDelta.salesUsd + salesReversedUsd,
+        });
+      }
+
+      const nextSoldUnits =
+        order.inventoryDeducted && returnType === 'returned'
+          ? Math.max(0, (model.soldUnits || 0) - qtyReturned)
+          : model.soldUnits || 0;
+      const nextReturnedUnits = (model.returnedUnits || 0) + qtyReturned;
+      const nextSoldAmountUsd =
+        order.inventoryDeducted && returnType === 'returned'
+          ? Math.max(0, Math.round(((model.soldAmountUsd ?? 0) - salesReversedUsd) * 100) / 100)
+          : model.soldAmountUsd;
+      const costUsd =
+        model.unitCostUsd ??
+        (model.unitCostSyp > 0 ? model.unitCostSyp / Math.max(1, baseCycle.exchangeRateSyp) : 0);
+      const nextProfitUsd =
+        order.inventoryDeducted && returnType === 'returned' && costUsd > 0 && nextSoldAmountUsd !== undefined
+          ? Math.round((nextSoldAmountUsd - nextSoldUnits * costUsd) * 100) / 100
+          : model.netProfitUsd;
+
+      return {
+        ...model,
+        soldUnits: nextSoldUnits,
+        returnedUnits: nextReturnedUnits,
+        soldAmountUsd: nextSoldAmountUsd,
+        netProfitUsd: nextProfitUsd,
+      };
+    });
+
+    const totalOrderQty = order.items.reduce((s, it) => s + Math.max(1, it.qty), 0);
+    const shouldDeductSales = returnType === 'returned';
+    const nextLinesSummary = normalizeToFourLinesSummary(baseCycle.linesSummary).map((line) => {
+      const delta = lineReverseDelta.get(line.lineId);
+      if (!delta) return line;
+      return {
+        ...line,
+        soldUnits: Math.max(0, (line.soldUnits || 0) - delta.qty),
+        realizedSalesUsd: Math.max(
+          0,
+          Math.round(((line.realizedSalesUsd || 0) - delta.salesUsd) * 100) / 100
+        ),
+      };
+    });
+
+    const nextCycle: ErpMonthCycle = {
+      ...baseCycle,
+      modelsInventory: nextModelsInventory,
+      linesSummary: nextLinesSummary,
+      monthlySyncedSoldUnits:
+        shouldDeductSales && order.inventoryDeducted
+          ? Math.max(0, (baseCycle.monthlySyncedSoldUnits || 0) - totalOrderQty)
+          : baseCycle.monthlySyncedSoldUnits,
+      monthlySummarySalesUsd: shouldDeductSales
+        ? Math.max(
+            0,
+            Math.round(
+              ((baseCycle.monthlySummarySalesUsd || 0) - (order.subtotalUsd || order.totalUsd)) *
+                100
+            ) / 100
+          )
+        : baseCycle.monthlySummarySalesUsd,
+    };
+
+    handleUpdateErpCycle(nextCycle);
+
+    setCustomerOrders((prev) =>
+      prev.map((o) =>
+        o.id === order.id ? { ...o, status: returnType, updatedAtMs: Date.now() } : o
+      )
+    );
+
+    let syncedToFirestore = false;
+    if (firebaseUser?.emailVerified && !order.id.startsWith('local-')) {
+      syncedToFirestore = await updateCustomerOrderInFirestore(order.id, {
+        status: returnType,
+      }).catch(() => false);
+      await saveErpCycleToFirestore(nextCycle).catch(() => false);
     }
 
     return { ok: true, matchedSkus, syncedToFirestore };
@@ -3716,12 +3919,21 @@ export default function App() {
   };
 
   const storeCollectionPieces = useMemo(() => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenSkus = new Set<string>();
     const combined: CapsulePiece[] = [];
     for (const raw of [...customModels, ...catalogPieces]) {
       const p = resolveEffectivePiece(raw);
-      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
-        seen.add(p.id);
+      const skuKey = normalizeSkuCode(p.code);
+      if (
+        !deletedIdSet.has(p.id) &&
+        !seenIds.has(p.id) &&
+        !seenSkus.has(skuKey) &&
+        !hasArabicCharacters(p.code) &&
+        !isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)
+      ) {
+        seenIds.add(p.id);
+        if (skuKey) seenSkus.add(skuKey);
         combined.push(p);
       }
     }
@@ -3729,7 +3941,8 @@ export default function App() {
   }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const denimCatalogCombined = useMemo(() => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenSkus = new Set<string>();
     const combined: CapsulePiece[] = [];
     for (const raw of [
       ...customModels.filter((item) => item.category === 'Denim'),
@@ -3737,8 +3950,16 @@ export default function App() {
       ...DENIM_CATALOG_PIECES,
     ]) {
       const p = resolveEffectivePiece(raw);
-      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
-        seen.add(p.id);
+      const skuKey = normalizeSkuCode(p.code);
+      if (
+        !deletedIdSet.has(p.id) &&
+        !seenIds.has(p.id) &&
+        !seenSkus.has(skuKey) &&
+        !hasArabicCharacters(p.code) &&
+        !isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)
+      ) {
+        seenIds.add(p.id);
+        if (skuKey) seenSkus.add(skuKey);
         combined.push(p);
       }
     }
@@ -3746,7 +3967,8 @@ export default function App() {
   }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const fabricsCatalogCombined = useMemo(() => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenSkus = new Set<string>();
     const combined: CapsulePiece[] = [];
     for (const raw of [
       ...customModels.filter(
@@ -3758,8 +3980,16 @@ export default function App() {
       ...FABRIC_TROUSERS_CATALOG,
     ]) {
       const p = resolveEffectivePiece(raw);
-      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
-        seen.add(p.id);
+      const skuKey = normalizeSkuCode(p.code);
+      if (
+        !deletedIdSet.has(p.id) &&
+        !seenIds.has(p.id) &&
+        !seenSkus.has(skuKey) &&
+        !hasArabicCharacters(p.code) &&
+        !isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)
+      ) {
+        seenIds.add(p.id);
+        if (skuKey) seenSkus.add(skuKey);
         combined.push(p);
       }
     }
@@ -3767,7 +3997,8 @@ export default function App() {
   }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const topsCatalogCombined = useMemo(() => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenSkus = new Set<string>();
     const combined: CapsulePiece[] = [];
     for (const raw of [
       ...customModels.filter(
@@ -3779,8 +4010,16 @@ export default function App() {
       ...TOPS_BLOUSES_CATALOG,
     ]) {
       const p = resolveEffectivePiece(raw);
-      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
-        seen.add(p.id);
+      const skuKey = normalizeSkuCode(p.code);
+      if (
+        !deletedIdSet.has(p.id) &&
+        !seenIds.has(p.id) &&
+        !seenSkus.has(skuKey) &&
+        !hasArabicCharacters(p.code) &&
+        !isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)
+      ) {
+        seenIds.add(p.id);
+        if (skuKey) seenSkus.add(skuKey);
         combined.push(p);
       }
     }
@@ -3788,7 +4027,8 @@ export default function App() {
   }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const coatsCatalogCombined = useMemo(() => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenSkus = new Set<string>();
     const combined: CapsulePiece[] = [];
     for (const raw of [
       ...customModels.filter(
@@ -3800,8 +4040,16 @@ export default function App() {
       ...COATS_JACKETS_CATALOG,
     ]) {
       const p = resolveEffectivePiece(raw);
-      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
-        seen.add(p.id);
+      const skuKey = normalizeSkuCode(p.code);
+      if (
+        !deletedIdSet.has(p.id) &&
+        !seenIds.has(p.id) &&
+        !seenSkus.has(skuKey) &&
+        !hasArabicCharacters(p.code) &&
+        !isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)
+      ) {
+        seenIds.add(p.id);
+        if (skuKey) seenSkus.add(skuKey);
         combined.push(p);
       }
     }
@@ -3809,7 +4057,8 @@ export default function App() {
   }, [catalogPieces, customModels, deletedIdSet, editedModels, livePricesByCode, liveSheetByCode]);
 
   const allPiecesForLookup = useMemo(() => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenSkus = new Set<string>();
     const combined: CapsulePiece[] = [];
     for (const raw of [
       ...customModels,
@@ -3821,8 +4070,16 @@ export default function App() {
       ...CAPSULE_PIECES,
     ]) {
       const p = resolveEffectivePiece(raw);
-      if (!deletedIdSet.has(p.id) && !seen.has(p.id)) {
-        seen.add(p.id);
+      const skuKey = normalizeSkuCode(p.code);
+      if (
+        !deletedIdSet.has(p.id) &&
+        !seenIds.has(p.id) &&
+        !seenSkus.has(skuKey) &&
+        !hasArabicCharacters(p.code) &&
+        !isNonProductInventoryRow(p.code, `${p.arabicName} ${p.name}`)
+      ) {
+        seenIds.add(p.id);
+        if (skuKey) seenSkus.add(skuKey);
         combined.push(p);
       }
     }
@@ -3987,7 +4244,7 @@ export default function App() {
 
   const handleAddCompleteCapsule = () => {
     addItemsToBag(
-      catalogPieces.map((piece) => {
+      capsuleBundlePieces.map((piece) => {
         const cfg = getPieceSelection(piece);
         return {
           pieceId: piece.id,
@@ -3997,6 +4254,38 @@ export default function App() {
       }),
       true
     );
+  };
+
+  const handleSaveCapsuleToFirestore = async () => {
+    setIsSavingCapsule(true);
+    setCapsuleSaveNotice(null);
+    const idsToSave = capsuleBundlePieces.map((p) => p.id);
+    setCapsulePieceIds(idsToSave);
+    try {
+      window.localStorage.setItem(CAPSULE_PIECE_IDS_STORAGE_KEY, JSON.stringify(idsToSave));
+    } catch {
+      // Ignore storage limits
+    }
+    try {
+      const ok = await saveCapsulePieceIdsToFirestore(idsToSave);
+      setCapsuleSaveNotice(
+        ok
+          ? isAr
+            ? `تم حفظ مجموعة الكبسولة (${idsToSave.length} قطع) في قاعدة بيانات Firestore.`
+            : `Saved capsule bundle (${idsToSave.length} pieces) to Firestore.`
+          : isAr
+            ? 'تم حفظ الكبسولة محلياً. سجّلي الدخول بحساب الإدارة الموثّق للمزامنة مع Firestore.'
+            : 'Saved locally. Sign in with verified admin account to sync to Firestore.'
+      );
+    } catch {
+      setCapsuleSaveNotice(
+        isAr
+          ? 'تم حفظ الكبسولة محلياً وتعذّر رفعها لـ Firestore حالياً.'
+          : 'Saved locally; could not sync to Firestore right now.'
+      );
+    } finally {
+      setIsSavingCapsule(false);
+    }
   };
 
   const updateBagQty = (idx: number, delta: number) => {
@@ -4583,7 +4872,15 @@ export default function App() {
     };
   }, [allPiecesForLookup.length, challengeSubmissions, communityPins, isAr, workshopRatings]);
 
-  const fullCapsuleBaseTotal = catalogPieces.reduce(
+  const capsuleBundlePieces = useMemo(() => {
+    if (capsulePieceIds === null) return catalogPieces;
+    const byId = new Map(catalogPieces.map((p) => [p.id, p]));
+    return capsulePieceIds
+      .map((id) => byId.get(id))
+      .filter((p): p is CapsulePiece => Boolean(p));
+  }, [capsulePieceIds, catalogPieces]);
+
+  const fullCapsuleBaseTotal = capsuleBundlePieces.reduce(
     (sum, p) => sum + p.price,
     0
   );
@@ -6796,25 +7093,25 @@ export default function App() {
               }
             />
 
-            {/* Complete Capsule Suite Companion Card */}
-            {!hasActiveFilters && (
+            {/* Complete Capsule Suite Companion Card — Strictly Locked to Admin Mode Only */}
+            {adminMode && !hasActiveFilters && (
               <div className="capsule-suite-deck-wrap">
                 <aside className="capsule-suite-card">
                   <div>
                     <p className="editorial-kicker">
                       {isAr
-                        ? 'خزانة متكاملة · توفير 20% على الباقة'
-                        : 'Complete Wardrobe · 20% Bundle Savings'}
+                        ? 'وضع الإدارة فقط · محمي من العرض العام'
+                        : 'Admin Mode Only · Hidden from Public'}
                     </p>
                     <h3 className="suite-title">
                       {isAr
-                        ? `اقتني مجموعة الكبسولة الكاملة (${catalogPieces.length} ${pieceWord(catalogPieces.length)})`
-                        : `Acquire the Full ${catalogPieces.length}-Piece Capsule`}
+                        ? `اقتني مجموعة الكبسولة الكاملة (${capsuleBundlePieces.length} ${pieceWord(capsuleBundlePieces.length)})`
+                        : `Acquire the Full ${capsuleBundlePieces.length}-Piece Capsule`}
                     </h3>
                     <p className="suite-desc">
                       {isAr
-                        ? 'اجمعي جميع القصّات بألوانكِ ومقاساتكِ المختارة. يُطبّق تلقائياً الحد الأقصى للخصم (20% لأربع قطع فأكثر) مع شحن مجاني فاخر.'
-                        : 'Combine all capsule silhouettes in your chosen shades and sizes. The maximum 20% four-plus-piece discount and complimentary shipping apply automatically.'}
+                        ? 'هذا القسم مخفي تماماً عن الزوار والجمهور ويظهر لكِ في وضع الإدارة فقط لإضافة أو إزالة القطع وحفظها في قاعدة بيانات Firestore.'
+                        : 'This section is completely hidden from public visitors and visible only in Admin Mode to manage bundle pieces and save them to Firestore.'}
                     </p>
                   </div>
 
@@ -6824,9 +7121,7 @@ export default function App() {
                         {formatMoney(fullCapsuleBaseTotal)}
                       </span>
                       <span className="suite-metric-label">
-                        {isAr
-                          ? 'القيمة الإفرادية للقطع'
-                          : 'Individual retail value'}
+                        {isAr ? 'القيمة الإفرادية للقطع' : 'Individual retail value'}
                       </span>
                     </div>
                     <div>
@@ -6834,9 +7129,7 @@ export default function App() {
                         {formatMoney(fullCapsuleDiscountedTotal)}
                       </span>
                       <span className="suite-metric-label">
-                        {isAr
-                          ? 'مع خصم الكبسولة 20%'
-                          : 'With 20% capsule discount'}
+                        {isAr ? 'مع خصم الكبسولة 20%' : 'With 20% capsule discount'}
                       </span>
                     </div>
                     <div>
@@ -6847,15 +7140,50 @@ export default function App() {
                         )}
                       </span>
                       <span className="suite-metric-label">
-                        {isAr
-                          ? 'إجمالي التوفير + شحن مجاني'
-                          : 'Total savings + free shipping'}
+                        {isAr ? 'إجمالي التوفير' : 'Total savings'}
                       </span>
                     </div>
                   </div>
 
+                  {/* Admin Controls: Add piece from catalog */}
+                  <div className="capsule-admin-add-row">
+                    <select
+                      className="sheets-select"
+                      value={capsuleAddPieceId}
+                      onChange={(e) => setCapsuleAddPieceId(e.target.value)}
+                      aria-label={isAr ? 'اختر قطعة لإضافتها إلى الكبسولة' : 'Select piece to add'}
+                    >
+                      <option value="">
+                        {isAr ? '— اختاري قطعة لإضافتها إلى الكبسولة —' : '— Select piece to add —'}
+                      </option>
+                      {catalogPieces
+                        .filter((cp) => !capsuleBundlePieces.some((bp) => bp.id === cp.id))
+                        .map((cp) => (
+                          <option key={cp.id} value={cp.id}>
+                            {isAr ? `${cp.arabicName} (${cp.code})` : `${cp.name} (${cp.code})`}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-gold-outline erp-btn-sm"
+                      disabled={!capsuleAddPieceId}
+                      onClick={() => {
+                        if (!capsuleAddPieceId) return;
+                        const currentIds = capsuleBundlePieces.map((p) => p.id);
+                        if (!currentIds.includes(capsuleAddPieceId)) {
+                          setCapsulePieceIds([...currentIds, capsuleAddPieceId]);
+                          setCapsuleAddPieceId('');
+                          setCapsuleSaveNotice(null);
+                        }
+                      }}
+                    >
+                      {isAr ? '+ إضافة قطعة' : '+ Add Piece'}
+                    </button>
+                  </div>
+
                   <div className="suite-piece-list tabular-nums">
-                    {catalogPieces.map((p) => {
+                    {capsuleBundlePieces.map((p) => {
                       const sel = getPieceSelection(p);
                       const selColor =
                         COLOR_MAP[sel.colorId] ??
@@ -6868,30 +7196,57 @@ export default function App() {
                               ? `${p.arabicName} (${selColor.arabicName}، ${sel.size})`
                               : `${p.name} (${selColor.name}, ${sel.size})`}
                           </span>
-                          <span>{formatMoney(p.price)}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            <span>{formatMoney(p.price)}</span>
+                            <button
+                              type="button"
+                              className="capsule-remove-piece-btn"
+                              aria-label={isAr ? `إزالة ${p.arabicName}` : `Remove ${p.name}`}
+                              onClick={() => {
+                                const nextIds = capsuleBundlePieces
+                                  .filter((item) => item.id !== p.id)
+                                  .map((item) => item.id);
+                                setCapsulePieceIds(nextIds);
+                                setCapsuleSaveNotice(null);
+                              }}
+                            >
+                              {isAr ? 'إزالة' : 'Remove'}
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
                   </div>
 
+                  {capsuleSaveNotice && (
+                    <div className="sheets-notice" role="status" style={{ marginTop: '10px' }}>
+                      {capsuleSaveNotice}
+                    </div>
+                  )}
+
                   <div className="suite-actions">
                     <button
                       type="button"
                       className="btn btn-primary tabular-nums"
-                      onClick={handleAddCompleteCapsule}
+                      disabled={isSavingCapsule}
+                      onClick={handleSaveCapsuleToFirestore}
                     >
-                      {isAr
-                        ? `إضافة الكبسولة الكاملة (${catalogPieces.length} ${pieceWord(catalogPieces.length)}) — ${formatMoney(fullCapsuleDiscountedTotal)}`
-                        : `Add Complete ${catalogPieces.length}-Piece Capsule — ${formatMoney(fullCapsuleDiscountedTotal)}`}
+                      {isSavingCapsule
+                        ? isAr
+                          ? 'جارٍ الحفظ في Firestore...'
+                          : 'Saving to Firestore...'
+                        : isAr
+                          ? `حفظ الكبسولة في Firestore (${capsuleBundlePieces.length} قطع)`
+                          : `Save Capsule to Firestore (${capsuleBundlePieces.length})`}
                     </button>
                     <button
                       type="button"
-                      className="btn btn-gold-outline"
-                      onClick={() => setDrawerOpen(true)}
+                      className="btn btn-gold-outline tabular-nums"
+                      onClick={handleAddCompleteCapsule}
                     >
                       {isAr
-                        ? `فتح حقيبة واتساب (${bagSummary.totalQty})`
-                        : `Open WhatsApp Bag (${bagSummary.totalQty})`}
+                        ? `اختبار إضافة للسلة — ${formatMoney(fullCapsuleDiscountedTotal)}`
+                        : `Test Add to Bag — ${formatMoney(fullCapsuleDiscountedTotal)}`}
                     </button>
                   </div>
                 </aside>
@@ -8850,6 +9205,7 @@ export default function App() {
         onSaveStoreContactPhone={handleSaveStoreContactPhone}
         onUpdateCustomerOrderStatus={handleAdminUpdateCustomerOrderStatus}
         onDeductOrderInventory={handleAdminDeductOrderInventory}
+        onRecordOrderReturn={handleAdminRecordOrderReturn}
         onSaveShippingRate={handleUpdateShippingRate}
         onSaveAllShippingRates={handleSaveAllShippingRates}
         onSeedShippingRatesToFirestore={handleSeedShippingRatesToFirestore}

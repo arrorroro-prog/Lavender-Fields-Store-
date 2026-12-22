@@ -425,7 +425,9 @@ export type CustomerOrderStatus =
   | 'processing'
   | 'shipped'
   | 'delivered'
-  | 'cancelled';
+  | 'cancelled'
+  | 'returned'
+  | 'exchanged';
 
 export interface CustomerOrderLineItem {
   pieceId: string;
@@ -465,13 +467,15 @@ export interface CustomerOrderRecord {
 
 export const CUSTOMER_ORDER_STATUS_META: Record<
   CustomerOrderStatus,
-  { ar: string; en: string; tone: 'pending' | 'processing' | 'shipped' | 'delivered' | 'cancelled' }
+  { ar: string; en: string; tone: 'pending' | 'processing' | 'shipped' | 'delivered' | 'cancelled' | 'returned' | 'exchanged' }
 > = {
   pending: { ar: 'قيد الانتظار', en: 'Pending', tone: 'pending' },
   processing: { ar: 'قيد التجهيز', en: 'Processing', tone: 'processing' },
   shipped: { ar: 'تم الشحن', en: 'Shipped', tone: 'shipped' },
   delivered: { ar: 'تم التسليم', en: 'Delivered', tone: 'delivered' },
   cancelled: { ar: 'ملغى', en: 'Cancelled', tone: 'cancelled' },
+  returned: { ar: 'مرتجع', en: 'Returned', tone: 'returned' },
+  exchanged: { ar: 'استبدال', en: 'Exchanged', tone: 'exchanged' },
 };
 
 export const SHIPMENT_STATUS_LABELS: Record<

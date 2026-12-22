@@ -45,45 +45,45 @@
   --logo-gold-light: #E6CE9E;
   --logo-bronze-deep: #563419;
 
-  /* Quiet Luxury Editorial Palette: Warm Ivory (#F3EEE5), Champagne Beige (#D8C6B6), Soft Lavender (#B7A3BD), Soft Taupe (#6C5B52) */
-  --bg: #F3EEE5;
-  --surface: #EBE4D8;
-  --surface-elevated: #E3DACB;
-  --card-bg: #FAF8F4;
-  --card-solid: #FAF8F4;
-  --text-primary: #3D322D;
-  --text-secondary: #6C5B52;
-  --text-muted: #6C5B52;
-  --gold: #B7A3BD;
-  --gold-light: #D8C6B6;
-  --gold-deep: #6C5B52;
-  --gold-soft-bg: rgba(183, 163, 189, 0.16);
-  --bronze: #6C5B52;
-  --bronze-deep: #3D322D;
-  --bronze-soft: rgba(216, 198, 182, 0.28);
-  --bronze-glow: rgba(183, 163, 189, 0.30);
-  --lavender-accent: #B7A3BD;
-  --lavender-soft: rgba(183, 163, 189, 0.16);
-  --border: #D8C6B6;
-  --border-strong: #C5B09D;
-  --border-gold: #D8C6B6;
-  --glass-bg: rgba(250, 248, 244, 0.94);
-  --glass-panel-bg: #FAF8F4;
-  --surface-soft-grad: #F3EEE5;
-  --surface-warm-grad: #EBE4D8;
-  --section-alt-grad: #F3EEE5;
-  --section-rev-grad: #FAF8F4;
-  --section-ivory-grad: #F3EEE5;
-  --hero-bg-grad: #F3EEE5;
-  --cta-dark-grad: #3D322D;
-  --cta-dark-hover-grad: #52443D;
-  --cta-dark-text: #FAF8F4;
+  /* Quiet Luxury Editorial Palette: Soft Cream (#FAF6F0), Bronze (#8C6239), Gold (#C5A059) */
+  --bg: #FAF6F0;
+  --surface: #F3ECE0;
+  --surface-elevated: #EAE0D0;
+  --card-bg: #FFFDF9;
+  --card-solid: #FFFDF9;
+  --text-primary: #3A2A1E;
+  --text-secondary: #6B5038;
+  --text-muted: #765B43;
+  --gold: #C5A059;
+  --gold-light: #E2C992;
+  --gold-deep: #8C6239;
+  --gold-soft-bg: rgba(197, 160, 89, 0.16);
+  --bronze: #8C6239;
+  --bronze-deep: #644323;
+  --bronze-soft: rgba(140, 98, 57, 0.14);
+  --bronze-glow: rgba(197, 160, 89, 0.28);
+  --lavender-accent: #C5A059;
+  --lavender-soft: rgba(197, 160, 89, 0.14);
+  --border: #E2D5C1;
+  --border-strong: #CBB696;
+  --border-gold: #C5A059;
+  --glass-bg: rgba(255, 253, 249, 0.96);
+  --glass-panel-bg: #FFFDF9;
+  --surface-soft-grad: #FAF6F0;
+  --surface-warm-grad: #F3ECE0;
+  --section-alt-grad: #FAF6F0;
+  --section-rev-grad: #FFFDF9;
+  --section-ivory-grad: #FAF6F0;
+  --hero-bg-grad: #FAF6F0;
+  --cta-dark-grad: #8C6239;
+  --cta-dark-hover-grad: #704D2B;
+  --cta-dark-text: #FAF6F0;
   --danger-soft-bg: #FFF1F2;
   --danger-text: #8A2B36;
   --teal-text: #0F766E;
   --teal-soft-bg: rgba(15, 118, 110, 0.10);
   --shadow-soft: none;
-  --shadow-hover: 0 12px 28px rgba(108, 91, 82, 0.08);
+  --shadow-hover: 0 12px 28px rgba(140, 98, 57, 0.12);
   --radius-card: 0px;
   --radius-control: 0px;
 }
@@ -207,9 +207,9 @@ a:focus-visible {
    TOP ANNOUNCEMENT BAR + MINIMALIST 64PX STICKY HEADER
    ========================================================================== */
 .top-announcement-bar {
-  background: #3D322D;
-  color: #F3EEE5;
-  border-bottom: 1px solid #52443D;
+  background: #8C6239;
+  color: #FAF6F0;
+  border-bottom: 1px solid #C5A059;
   min-height: 34px;
   display: flex;
   align-items: center;
@@ -242,18 +242,18 @@ html.dark .top-announcement-bar {
   flex-wrap: wrap;
   gap: 6px 12px;
   flex: 1;
-  color: rgba(243, 238, 229, 0.92);
+  color: rgba(250, 246, 240, 0.95);
 }
 
 .announcement-sep {
-  color: #B7A3BD;
+  color: #E2C992;
 }
 
 .announcement-bag-link {
   background: transparent;
   border: none;
-  border-bottom: 1px solid #B7A3BD;
-  color: #F3EEE5;
+  border-bottom: 1px solid #E2C992;
+  color: #FAF6F0;
   font-size: 11.5px;
   font-weight: 600;
   padding-bottom: 1px;
@@ -5762,12 +5762,16 @@ html[dir="rtl"] .sheets-modal-title {
   }
 
   .lookbook-grid,
-  .gallery-grid,
   .story-pillars,
   .contact-meta-grid,
   .occasions-grid,
   .stories-grid {
     grid-template-columns: 1fr;
+  }
+
+  .gallery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
   }
 
   .philosophy-milestones {
@@ -6748,6 +6752,24 @@ html.dark .erp-kpi-val.is-profit {
   color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 600;
+}
+
+.erp-lines-formula-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.erp-lines-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.erp-direct-cost-preview {
+  color: var(--bronze-deep);
+  font-weight: 700;
 }
 
 .is-low-stock-row {
@@ -11623,4 +11645,256 @@ html.dark .sku-validation-pill.is-legacy {
     grid-column: span 2;
   }
 }
+
+/* ==========================================================================
+   RESPONSIVE PRODUCT GRID (2 cols mobile, 3 cols desktop)
+   ========================================================================== */
+.deck-products-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  align-items: stretch;
+}
+
+@media (min-width: 1024px) {
+  .deck-products-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px;
+  }
+}
+
+.deck-glass-card.is-grid-item {
+  position: relative !important;
+  inset: auto !important;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  transform: none !important;
+  display: flex;
+  flex-direction: column;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.deck-glass-card.is-grid-item:hover {
+  border-color: var(--gold);
+  box-shadow: var(--shadow-hover);
+}
+
+.deck-glass-card.is-grid-item .deck-card-visual {
+  flex: none;
+  aspect-ratio: 3 / 4;
+  min-height: 0 !important;
+  height: auto !important;
+  overflow: hidden;
+  position: relative;
+}
+
+.deck-glass-card.is-grid-item .deck-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  display: block;
+}
+
+.deck-glass-card.is-grid-item .deck-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  flex: 1;
+  background: var(--card-bg);
+}
+
+@media (max-width: 640px) {
+  .deck-glass-card.is-grid-item .deck-card-top-meta {
+    padding: 6px 8px;
+  }
+  .deck-glass-card.is-grid-item .deck-card-body {
+    padding: 9px 8px 10px;
+    gap: 6px;
+  }
+  .deck-glass-card.is-grid-item .deck-sku-price-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .deck-glass-card.is-grid-item .deck-title-colors-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  .deck-glass-card.is-grid-item .deck-title-trigger {
+    font-size: 13.5px;
+    line-height: 1.28;
+    text-align: start;
+  }
+  .deck-glass-card.is-grid-item .deck-section-label {
+    display: none;
+  }
+  .deck-glass-card.is-grid-item .deck-actions-row {
+    flex-direction: column;
+    gap: 5px;
+  }
+  .deck-glass-card.is-grid-item .deck-add-bag-btn,
+  .deck-glass-card.is-grid-item .deck-whatsapp-btn {
+    width: 100%;
+    padding: 8px 6px;
+    font-size: 11px;
+    justify-content: center;
+  }
+  .deck-glass-card.is-grid-item .deck-size-chip {
+    font-size: 10px;
+    padding: 3px 4px;
+  }
+  .deck-glass-card.is-grid-item .deck-color-badge span:last-child {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   BRONZE & GOLD BRAND HEADING / BUTTON ACCENTS
+   ========================================================================== */
+h1, h2, h3,
+.section-title,
+.suite-title,
+.editorial-title,
+.sheets-section-title {
+  color: var(--bronze);
+}
+
+html.dark h1,
+html.dark h2,
+html.dark h3,
+html.dark .section-title,
+html.dark .suite-title,
+html.dark .editorial-title,
+html.dark .sheets-section-title {
+  color: #F3EEE5;
+}
+
+.editorial-kicker {
+  color: var(--gold-deep);
+}
+
+.btn-primary,
+.deck-add-bag-btn {
+  background: var(--bronze);
+  border-color: var(--bronze);
+  color: #FAF6F0;
+}
+
+.btn-primary:hover,
+.deck-add-bag-btn:hover {
+  background: var(--bronze-deep);
+  border-color: var(--bronze-deep);
+}
+
+.btn-gold-outline {
+  border-color: var(--gold);
+  color: var(--bronze);
+}
+
+.btn-gold-outline:hover {
+  background: var(--gold-soft-bg);
+  border-color: var(--bronze);
+}
+
+/* ==========================================================================
+   RETAIL KPIs 4-PILLAR DASHBOARD
+   ========================================================================== */
+.retail-kpi-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.retail-kpi-metric-grid.is-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+  .retail-kpi-metric-grid,
+  .retail-kpi-metric-grid.is-four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .retail-kpi-metric-grid,
+  .retail-kpi-metric-grid.is-four {
+    grid-template-columns: 1fr;
+  }
+}
+
+.retail-breakeven-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.retail-breakeven-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+}
+
+.retail-return-warn {
+  color: #9A5B13;
+}
+
+/* Admin-only Capsule Controls */
+.capsule-admin-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-block: 14px;
+  align-items: center;
+}
+
+.capsule-admin-add-row .sheets-select {
+  flex: 1;
+  min-width: 220px;
+}
+
+.capsule-remove-piece-btn {
+  border: 1px solid rgba(138, 43, 54, 0.35);
+  background: var(--danger-soft-bg);
+  color: var(--danger-text);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.capsule-remove-piece-btn:hover {
+  background: #FFE4E6;
+}
+
+/* Order Return & Exchange Status Tags */
+.admin-order-status-tag.is-returned {
+  background: #FFF1F2;
+  color: #9F1239;
+  border: 1px solid #FECDD3;
+}
+
+.admin-order-status-tag.is-exchanged {
+  background: #FEF3C7;
+  color: #92400E;
+  border: 1px solid #FDE68A;
+}
+
 

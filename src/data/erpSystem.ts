@@ -9,10 +9,18 @@ export type ErpCurrency = 'USD' | 'SYP_NEW' | 'SYP_OLD';
 
 export type ErpLineId = 'jeans' | 'wool' | 'velvet' | 'tops' | 'coats';
 
+export const FOUR_PRIMARY_LINE_IDS: ErpLineId[] = [
+  'coats',
+  'velvet',
+  'jeans',
+  'tops',
+];
+
 export interface ErpLineSummary {
   lineId: ErpLineId;
   rolls: number;
   meters: number;
+  pricePerMeterUsd?: number;
   producedUnits: number;
   directCostUsd: number;
   fixedOverheadUsd: number;
@@ -45,6 +53,7 @@ export interface ErpModelStockItem {
   sizeSummary: string;
   producedUnits: number;
   soldUnits: number;
+  returnedUnits?: number;
   unitCostSyp: number;
   wholesalePriceSyp: number;
   retailPriceSyp: number;
@@ -169,11 +178,11 @@ export const ERP_LINE_META: Record<
   ErpLineId,
   { ar: string; en: string; color: string }
 > = {
-  jeans: { ar: 'خط الجينز', en: 'Denim Line', color: '#3E5573' },
-  wool: { ar: 'خط الجوخ والأقمشة', en: 'Wool & Fabrics', color: '#7D6A56' },
-  velvet: { ar: 'خط المخمل والسهرات', en: 'Velvet & Evening', color: '#6E4C66' },
-  tops: { ar: 'خط البلوز والبيجامات', en: 'Blouses & Lounge', color: '#8F7AA3' },
-  coats: { ar: 'خط المعاطف والجاكيتات', en: 'Coats & Jackets', color: '#2F2C2A' },
+  coats: { ar: 'المعاطف والجاكيتات', en: 'Coats & Jackets', color: '#2F2C2A' },
+  velvet: { ar: 'السهرات والمخمل', en: 'Evening & Velvet', color: '#6E4C66' },
+  jeans: { ar: 'الجينز والعملي', en: 'Denim & Everyday', color: '#3E5573' },
+  tops: { ar: 'الكنزات والملابس المريحة', en: 'Sweaters & Loungewear', color: '#8F7AA3' },
+  wool: { ar: 'الجينز والعملي', en: 'Denim & Everyday', color: '#3E5573' },
 };
 
 export const ERP_SUPPORTED_YEARS = [2026, 2027] as const;
@@ -418,40 +427,28 @@ const NOVEMBER_2026_MODELS: ErpModelStockItem[] = [
 
 const NOVEMBER_2026_LINES: ErpLineSummary[] = [
   {
-    lineId: 'jeans',
-    rolls: 6,
-    meters: 360,
-    producedUnits: 255,
-    directCostUsd: 1821.36,
-    fixedOverheadUsd: 290.0,
-    soldUnits: 32,
-    realizedSalesUsd: 380.0,
-    uncollectedUsd: 65.0,
-    remainingStockValueUsd: 1610.25,
-    targetWholesaleProfitUsd: 273.2,
-    targetRetailProfitUsd: 546.4,
-  },
-  {
-    lineId: 'wool',
+    lineId: 'coats',
     rolls: 4,
-    meters: 215,
-    producedUnits: 62,
-    directCostUsd: 1148.55,
-    fixedOverheadUsd: 310.0,
-    soldUnits: 25,
-    realizedSalesUsd: 755.3,
-    uncollectedUsd: 150.0,
-    remainingStockValueUsd: 685.2,
-    targetWholesaleProfitUsd: 218.7,
-    targetRetailProfitUsd: 437.5,
+    meters: 225,
+    pricePerMeterUsd: 4.1,
+    producedUnits: 48,
+    directCostUsd: 922.26,
+    fixedOverheadUsd: 350.0,
+    soldUnits: 23,
+    realizedSalesUsd: 749.9,
+    uncollectedUsd: 215.0,
+    remainingStockValueUsd: 480.4,
+    targetWholesaleProfitUsd: 180.3,
+    targetRetailProfitUsd: 360.7,
   },
   {
     lineId: 'velvet',
     rolls: 4,
     meters: 240,
+    pricePerMeterUsd: 5.89,
     producedUnits: 60,
     directCostUsd: 1412.6,
-    fixedOverheadUsd: 320.0,
+    fixedOverheadUsd: 390.0,
     soldUnits: 25,
     realizedSalesUsd: 931.5,
     uncollectedUsd: 205.0,
@@ -460,12 +457,28 @@ const NOVEMBER_2026_LINES: ErpLineSummary[] = [
     targetRetailProfitUsd: 517.0,
   },
   {
+    lineId: 'jeans',
+    rolls: 10,
+    meters: 575,
+    pricePerMeterUsd: 5.17,
+    producedUnits: 317,
+    directCostUsd: 2969.91,
+    fixedOverheadUsd: 440.0,
+    soldUnits: 57,
+    realizedSalesUsd: 1135.3,
+    uncollectedUsd: 215.0,
+    remainingStockValueUsd: 2295.45,
+    targetWholesaleProfitUsd: 491.9,
+    targetRetailProfitUsd: 983.9,
+  },
+  {
     lineId: 'tops',
     rolls: 3,
     meters: 175,
+    pricePerMeterUsd: 4.71,
     producedUnits: 60,
     directCostUsd: 824.8,
-    fixedOverheadUsd: 266.36,
+    fixedOverheadUsd: 286.36,
     soldUnits: 32,
     realizedSalesUsd: 702.0,
     uncollectedUsd: 140.0,
@@ -473,29 +486,21 @@ const NOVEMBER_2026_LINES: ErpLineSummary[] = [
     targetWholesaleProfitUsd: 158.3,
     targetRetailProfitUsd: 316.6,
   },
-  {
-    lineId: 'coats',
-    rolls: 4,
-    meters: 225,
-    producedUnits: 48,
-    directCostUsd: 922.26,
-    fixedOverheadUsd: 280.0,
-    soldUnits: 23,
-    realizedSalesUsd: 749.9,
-    uncollectedUsd: 215.0,
-    remainingStockValueUsd: 480.4,
-    targetWholesaleProfitUsd: 180.3,
-    targetRetailProfitUsd: 360.7,
-  },
 ];
 
-const ALL_ERP_LINE_IDS: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
+export function resolvePrimaryErpLineId(lineId: string | undefined): ErpLineId {
+  if (lineId === 'coats' || lineId === 'velvet' || lineId === 'jeans' || lineId === 'tops') {
+    return lineId;
+  }
+  return 'jeans';
+}
 
 export function createZeroLineSummaries(): ErpLineSummary[] {
-  return ALL_ERP_LINE_IDS.map((lineId) => ({
+  return FOUR_PRIMARY_LINE_IDS.map((lineId) => ({
     lineId,
     rolls: 0,
     meters: 0,
+    pricePerMeterUsd: 0,
     producedUnits: 0,
     directCostUsd: 0,
     fixedOverheadUsd: 0,
@@ -506,6 +511,96 @@ export function createZeroLineSummaries(): ErpLineSummary[] {
     targetWholesaleProfitUsd: 0,
     targetRetailProfitUsd: 0,
   }));
+}
+
+export function normalizeToFourLinesSummary(
+  lines: ErpLineSummary[] | undefined
+): ErpLineSummary[] {
+  const map = new Map<ErpLineId, ErpLineSummary>();
+  const explicitPrices = new Map<ErpLineId, number[]>();
+
+  for (const id of FOUR_PRIMARY_LINE_IDS) {
+    map.set(id, {
+      lineId: id,
+      rolls: 0,
+      meters: 0,
+      pricePerMeterUsd: 0,
+      producedUnits: 0,
+      directCostUsd: 0,
+      fixedOverheadUsd: 0,
+      soldUnits: 0,
+      realizedSalesUsd: 0,
+      uncollectedUsd: 0,
+      remainingStockValueUsd: 0,
+      targetWholesaleProfitUsd: 0,
+      targetRetailProfitUsd: 0,
+    });
+    explicitPrices.set(id, []);
+  }
+
+  for (const raw of lines ?? []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const primaryId = resolvePrimaryErpLineId(raw.lineId);
+    const target = map.get(primaryId)!;
+    const rolls = Math.max(0, Math.round(Number(raw.rolls) || 0));
+    const meters = Math.max(0, Math.round(Number(raw.meters) || 0));
+    const directCostUsd = Math.max(0, Number(raw.directCostUsd) || 0);
+
+    target.rolls += rolls;
+    target.meters += meters;
+    target.producedUnits += Math.max(0, Math.round(Number(raw.producedUnits) || 0));
+    target.directCostUsd = Math.round((target.directCostUsd + directCostUsd) * 100) / 100;
+    target.fixedOverheadUsd =
+      Math.round((target.fixedOverheadUsd + Math.max(0, Number(raw.fixedOverheadUsd) || 0)) * 100) /
+      100;
+    target.soldUnits += Math.max(0, Math.round(Number(raw.soldUnits) || 0));
+    target.realizedSalesUsd =
+      Math.round((target.realizedSalesUsd + Math.max(0, Number(raw.realizedSalesUsd) || 0)) * 100) /
+      100;
+    target.uncollectedUsd =
+      Math.round((target.uncollectedUsd + Math.max(0, Number(raw.uncollectedUsd) || 0)) * 100) / 100;
+    target.remainingStockValueUsd =
+      Math.round(
+        (target.remainingStockValueUsd + Math.max(0, Number(raw.remainingStockValueUsd) || 0)) *
+          100
+      ) / 100;
+    target.targetWholesaleProfitUsd =
+      Math.round(
+        (target.targetWholesaleProfitUsd +
+          Math.max(0, Number(raw.targetWholesaleProfitUsd) || 0)) *
+          100
+      ) / 100;
+    target.targetRetailProfitUsd =
+      Math.round(
+        (target.targetRetailProfitUsd + Math.max(0, Number(raw.targetRetailProfitUsd) || 0)) * 100
+      ) / 100;
+
+    if (
+      typeof raw.pricePerMeterUsd === 'number' &&
+      Number.isFinite(raw.pricePerMeterUsd) &&
+      raw.pricePerMeterUsd >= 0
+    ) {
+      explicitPrices.get(primaryId)!.push(
+        Math.min(100000, Math.round(raw.pricePerMeterUsd * 100) / 100)
+      );
+    }
+  }
+
+  return FOUR_PRIMARY_LINE_IDS.map((id) => {
+    const entry = map.get(id)!;
+    const prices = explicitPrices.get(id) ?? [];
+    if (entry.meters > 0 && entry.directCostUsd > 0) {
+      entry.pricePerMeterUsd =
+        prices.length === 1 && prices[0] > 0 && Math.abs(entry.meters * prices[0] - entry.directCostUsd) < 1
+          ? prices[0]
+          : Math.round((entry.directCostUsd / entry.meters) * 100) / 100;
+    } else if (prices.length > 0) {
+      entry.pricePerMeterUsd = prices[0];
+    } else {
+      entry.pricePerMeterUsd = 0;
+    }
+    return entry;
+  });
 }
 
 export function parseMonthKeyParts(monthKey: string): {
@@ -652,13 +747,21 @@ export function sanitizeModelsInventoryList(
   if (!Array.isArray(items)) return [];
 
   const dedupedBySku = new Map<string, ErpModelStockItem>();
-  const seenNames = new Set<string>();
+  const seenNamesAr = new Set<string>();
+  const seenNamesEn = new Set<string>();
 
   for (const rawItem of items) {
     if (!rawItem || typeof rawItem !== 'object') continue;
 
     const rawSku = String(rawItem.sku ?? '').trim();
     const combinedLabel = `${rawItem.nameAr ?? ''} ${rawItem.nameEn ?? ''} ${rawItem.categoryEn ?? ''}`;
+    const normAr = normalizeInventoryText(rawItem.nameAr ?? '');
+    const normEn = normalizeInventoryText(rawItem.nameEn ?? '');
+
+    // Purge experimental duplicate wide-leg jeans row explicitly
+    if (normAr === 'جينز وايد ليغ واسع' || normAr.includes('جينز وايد ليغ واسع')) {
+      continue;
+    }
 
     // Drop non-product overhead/currency rows
     if (isNonProductInventoryRow(rawSku, combinedLabel)) {
@@ -688,18 +791,14 @@ export function sanitizeModelsInventoryList(
       sku: standardizedSku,
       producedUnits: Math.max(0, Math.round(Number(rawItem.producedUnits) || 0)),
       soldUnits: Math.max(0, Math.round(Number(rawItem.soldUnits) || 0)),
+      returnedUnits: Math.max(0, Math.round(Number(rawItem.returnedUnits) || 0)),
     };
-
-    const normNameKey = normalizeInventoryText(
-      rawItem.nameAr || rawItem.nameEn || standardizedSku
-    );
 
     const existing = dedupedBySku.get(standardizedSku);
     if (existing) {
       const existingWasLegacy = !isValidStandardizedSku(rawSku);
       const currentIsStandard = isValidStandardizedSku(rawSku);
       if (currentIsStandard && !existingWasLegacy) {
-        // Keep entry with higher meaningful retail pricing / activity or first valid
         if (cleanItem.producedUnits > existing.producedUnits || cleanItem.soldUnits > existing.soldUnits) {
           dedupedBySku.set(standardizedSku, cleanItem);
         }
@@ -709,14 +808,13 @@ export function sanitizeModelsInventoryList(
       continue;
     }
 
-    if (normNameKey && seenNames.has(normNameKey)) {
+    if ((normAr && seenNamesAr.has(normAr)) || (normEn && seenNamesEn.has(normEn))) {
       continue;
     }
 
     dedupedBySku.set(standardizedSku, cleanItem);
-    if (normNameKey) {
-      seenNames.add(normNameKey);
-    }
+    if (normAr) seenNamesAr.add(normAr);
+    if (normEn) seenNamesEn.add(normEn);
   }
 
   return Array.from(dedupedBySku.values());
@@ -851,11 +949,11 @@ export function loadSingleMonthCycleFromLocalStorage(
           Array.isArray(parsed.linesSummary) && parsed.linesSummary.length > 0
             ? hadNonProductOrDuplicateRows || hadLegacySkus
               ? recomputeLinesFromModels(
-                  parsed.linesSummary,
+                  normalizeToFourLinesSummary(parsed.linesSummary),
                   cleanedModels,
                   parsed.exchangeRateSyp || EXCHANGE_RATE_OLD_SYP
                 )
-              : parsed.linesSummary
+              : normalizeToFourLinesSummary(parsed.linesSummary)
             : base.linesSummary;
 
         const normalizedLoaded: ErpMonthCycle = {
@@ -924,6 +1022,7 @@ export function saveSingleMonthCycleToLocalStorage(cycle: ErpMonthCycle): void {
     monthKey,
     year,
     monthIndex,
+    linesSummary: normalizeToFourLinesSummary(cycle.linesSummary),
     modelsInventory: sanitizeModelsInventoryList(cycle.modelsInventory),
     salesByModelBreakdown: sanitizeSalesBreakdownList(cycle.salesByModelBreakdown),
   };
@@ -1497,11 +1596,10 @@ function parseCurrencyUsd(rawCell: string | undefined, exRate: number): number |
 
 function detectLineIdFromHint(hint: string): ErpLineId {
   const v = hint.toLowerCase();
-  if (v.includes('جينز') || v.includes('denim') || v.includes('dnm')) return 'jeans';
-  if (v.includes('مخمل') || v.includes('velvet') || v.includes('فستان') || v.includes('dress')) return 'velvet';
-  if (v.includes('بلوز') || v.includes('قميص') || v.includes('بيجاما') || v.includes('blouse') || v.includes('top')) return 'tops';
-  if (v.includes('معطف') || v.includes('جاكيت') || v.includes('كبوت') || v.includes('coat') || v.includes('cot')) return 'coats';
-  return 'wool';
+  if (v.includes('معطف') || v.includes('جاكيت') || v.includes('كبوت') || v.includes('coat') || v.includes('cot') || v.includes('جوخ')) return 'coats';
+  if (v.includes('مخمل') || v.includes('سهر') || v.includes('velvet') || v.includes('فستان') || v.includes('dress') || v.includes('evening')) return 'velvet';
+  if (v.includes('بلوز') || v.includes('كنز') || v.includes('قميص') || v.includes('بيجاما') || v.includes('مريح') || v.includes('blouse') || v.includes('top') || v.includes('sweater') || v.includes('lounge') || v.includes('pajama')) return 'tops';
+  return 'jeans';
 }
 
 function recomputeLinesFromModels(
@@ -1509,16 +1607,26 @@ function recomputeLinesFromModels(
   models: ErpModelStockItem[],
   exchangeRate: number
 ): ErpLineSummary[] {
-  return baseLines.map((line) => {
-    const lineModels = models.filter((m) => m.lineId === line.lineId);
+  const normalizedBase = normalizeToFourLinesSummary(baseLines);
+  return normalizedBase.map((line) => {
+    const lineModels = models.filter(
+      (m) => resolvePrimaryErpLineId(m.lineId) === line.lineId
+    );
     if (lineModels.length === 0) return line;
     const producedUnits = lineModels.reduce((s, m) => s + m.producedUnits, 0);
     const soldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
     const uncollectedUsd = lineModels.reduce((s, m) => s + m.uncollectedUsd, 0);
-    const directCostUsd = lineModels.reduce(
+    const modelDirectCostUsd = lineModels.reduce(
       (s, m) => s + sypToUsd(m.unitCostSyp, exchangeRate) * m.producedUnits,
       0
     );
+    const hasManualFabricDirectCost =
+      line.meters > 0 && (line.pricePerMeterUsd ?? 0) > 0;
+    const directCostUsd = hasManualFabricDirectCost
+      ? Math.round(line.meters * (line.pricePerMeterUsd ?? 0) * 100) / 100
+      : line.directCostUsd > 0 && line.rolls > 0
+        ? line.directCostUsd
+        : Math.round(modelDirectCostUsd * 100) / 100;
     const realizedSalesUsd = lineModels.reduce(
       (s, m) =>
         s +
@@ -1557,7 +1665,7 @@ function recomputeLinesFromModels(
       ...line,
       producedUnits,
       soldUnits,
-      directCostUsd: Math.round(directCostUsd * 100) / 100,
+      directCostUsd,
       realizedSalesUsd: Math.round(realizedSalesUsd * 100) / 100,
       uncollectedUsd: Math.round(uncollectedUsd * 100) / 100,
       remainingStockValueUsd: Math.round(remainingStockValueUsd * 100) / 100,

@@ -1383,6 +1383,10 @@
           "type": "string",
           "maxLength": 40
         },
+        "capsulePieceIds": {
+          "type": "array",
+          "description": "Admin-curated ordered list of up to 40 product IDs included in the capsule suite bundle."
+        },
         "updatedBy": {
           "type": "string",
           "minLength": 1,
@@ -1465,7 +1469,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "processing", "shipped", "delivered", "cancelled"]
+          "enum": ["pending", "processing", "shipped", "delivered", "cancelled", "returned", "exchanged"]
         },
         "inventoryDeducted": {
           "type": "boolean"

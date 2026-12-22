@@ -89,6 +89,11 @@ interface GoogleSheetsCatalogModalProps {
     order: CustomerOrderRecord,
     targetMonthKey: string
   ) => Promise<{ ok: boolean; matchedSkus: number; syncedToFirestore: boolean }>;
+  onRecordOrderReturn?: (
+    order: CustomerOrderRecord,
+    returnType: 'returned' | 'exchanged',
+    targetMonthKey: string
+  ) => Promise<{ ok: boolean; matchedSkus: number; syncedToFirestore: boolean }>;
   onSaveShippingRate?: (
     rate: GovernorateShippingRate
   ) => Promise<{ ok: boolean; syncedToFirestore: boolean }>;
@@ -162,6 +167,7 @@ export function GoogleSheetsCatalogModal({
   onSaveStoreContactPhone,
   onUpdateCustomerOrderStatus,
   onDeductOrderInventory,
+  onRecordOrderReturn,
   onSaveShippingRate,
   onSaveAllShippingRates,
   onSeedShippingRatesToFirestore,
@@ -1026,7 +1032,7 @@ export function GoogleSheetsCatalogModal({
               setNotice(null);
             }}
           >
-            {isAr ? 'منظومة البيانات و Colab' : 'Data Science & BI'}
+            {isAr ? 'لوحة مؤشرات الأداء العالمية' : 'Retail KPIs Dashboard'}
           </button>
           <button
             type="button"
@@ -1327,7 +1333,7 @@ export function GoogleSheetsCatalogModal({
                                   }
                                 }}
                               >
-                                {(['pending', 'processing', 'shipped', 'delivered', 'cancelled'] as CustomerOrderStatus[]).map(
+                                {(['pending', 'processing', 'shipped', 'delivered', 'cancelled', 'returned', 'exchanged'] as CustomerOrderStatus[]).map(
                                   (st) => (
                                     <option key={st} value={st}>
                                       {isAr
@@ -1339,43 +1345,113 @@ export function GoogleSheetsCatalogModal({
                               </select>
                             )}
 
-                            {!order.inventoryDeducted && onDeductOrderInventory && (
-                              <button
-                                type="button"
-                                className="btn btn-primary erp-btn-sm"
-                                disabled={isProcessingThis}
-                                onClick={async () => {
-                                  setOrderActionId(order.id);
-                                  setNotice(null);
-                                  try {
-                                    const res = await onDeductOrderInventory(
-                                      order,
-                                      effectiveActiveMonthKey
-                                    );
-                                    setNotice({
-                                      text: res.ok
-                                        ? isAr
-                                          ? `تم تأكيد الطلب #${order.orderNumber} وخصم الكميات في مخزون شهر (${effectiveActiveMonthKey}) (${res.matchedSkus} موديلات مطابقة).`
-                                          : `Confirmed #${order.orderNumber} and deducted ${res.matchedSkus} SKU(s) in cycle ${effectiveActiveMonthKey}.`
-                                        : isAr
-                                          ? 'تعذر خصم المخزون لهذا الطلب.'
-                                          : 'Could not deduct inventory for this order.',
-                                      isError: !res.ok,
-                                    });
-                                  } finally {
-                                    setOrderActionId(null);
-                                  }
-                                }}
-                              >
-                                {isProcessingThis
-                                  ? isAr
-                                    ? 'جارٍ الخصم...'
-                                    : 'Deducting...'
-                                  : isAr
-                                    ? `تأكيد وخصم المخزون (${effectiveActiveMonthKey})`
-                                    : `Deduct Inventory (${effectiveActiveMonthKey})`}
-                              </button>
-                            )}
+                            {!order.inventoryDeducted &&
+                              order.status !== 'returned' &&
+                              order.status !== 'exchanged' &&
+                              onDeductOrderInventory && (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary erp-btn-sm"
+                                  disabled={isProcessingThis}
+                                  onClick={async () => {
+                                    setOrderActionId(order.id);
+                                    setNotice(null);
+                                    try {
+                                      const res = await onDeductOrderInventory(
+                                        order,
+                                        effectiveActiveMonthKey
+                                      );
+                                      setNotice({
+                                        text: res.ok
+                                          ? isAr
+                                            ? `تم تأكيد الطلب #${order.orderNumber} وخصم الكميات في مخزون شهر (${effectiveActiveMonthKey}) (${res.matchedSkus} موديلات مطابقة).`
+                                            : `Confirmed #${order.orderNumber} and deducted ${res.matchedSkus} SKU(s) in cycle ${effectiveActiveMonthKey}.`
+                                          : isAr
+                                            ? 'تعذر خصم المخزون لهذا الطلب.'
+                                            : 'Could not deduct inventory for this order.',
+                                        isError: !res.ok,
+                                      });
+                                    } finally {
+                                      setOrderActionId(null);
+                                    }
+                                  }}
+                                >
+                                  {isProcessingThis
+                                    ? isAr
+                                      ? 'جارٍ الخصم...'
+                                      : 'Deducting...'
+                                    : isAr
+                                      ? `تأكيد وخصم المخزون (${effectiveActiveMonthKey})`
+                                      : `Deduct Inventory (${effectiveActiveMonthKey})`}
+                                </button>
+                              )}
+
+                            {onRecordOrderReturn &&
+                              order.status !== 'returned' &&
+                              order.status !== 'exchanged' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-gold-outline erp-btn-sm"
+                                    disabled={isProcessingThis}
+                                    onClick={async () => {
+                                      setOrderActionId(order.id);
+                                      setNotice(null);
+                                      try {
+                                        const res = await onRecordOrderReturn(
+                                          order,
+                                          'returned',
+                                          order.deductedMonthKey || effectiveActiveMonthKey
+                                        );
+                                        setNotice({
+                                          text: res.ok
+                                            ? isAr
+                                              ? `تم تسجيل الطلب #${order.orderNumber} كمرتجع وخصمه من المبيعات وتحديث نسبة المرتجعات.`
+                                              : `Marked #${order.orderNumber} as returned, deducted from sales, and updated return rate.`
+                                            : isAr
+                                              ? 'تعذر تسجيل المرتجع.'
+                                              : 'Could not record return.',
+                                          isError: !res.ok,
+                                        });
+                                      } finally {
+                                        setOrderActionId(null);
+                                      }
+                                    }}
+                                  >
+                                    {isAr ? 'تسجيل مرتجع' : 'Mark Returned'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-gold-outline erp-btn-sm"
+                                    disabled={isProcessingThis}
+                                    onClick={async () => {
+                                      setOrderActionId(order.id);
+                                      setNotice(null);
+                                      try {
+                                        const res = await onRecordOrderReturn(
+                                          order,
+                                          'exchanged',
+                                          order.deductedMonthKey || effectiveActiveMonthKey
+                                        );
+                                        setNotice({
+                                          text: res.ok
+                                            ? isAr
+                                              ? `تم تسجيل الطلب #${order.orderNumber} كاستبدال وتحديث نسبة المرتجعات.`
+                                              : `Marked #${order.orderNumber} as exchanged and updated return rate.`
+                                            : isAr
+                                              ? 'تعذر تسجيل الاستبدال.'
+                                              : 'Could not record exchange.',
+                                          isError: !res.ok,
+                                        });
+                                      } finally {
+                                        setOrderActionId(null);
+                                      }
+                                    }}
+                                  >
+                                    {isAr ? 'تسجيل استبدال' : 'Mark Exchanged'}
+                                  </button>
+                                </>
+                              )}
                           </div>
                         </article>
                       );
@@ -1413,12 +1489,14 @@ export function GoogleSheetsCatalogModal({
               cycles={erpCycles}
               activeMonthKey={effectiveActiveMonthKey}
               connectorConfig={connectorConfig}
+              customerOrders={customerOrders}
               isBusy={isBusy}
               isSyncingSheet={isSyncingSheet}
               lastSheetSyncAt={lastSheetSyncAt}
               livePricesCount={livePricesCount}
               onSaveConnectorConfig={onSaveConnectorConfig}
               onSyncNow={handleTriggerSyncNow}
+              onNavigateToOrders={() => setActiveTab('orders')}
             />
           ) : activeTab === 'designers' ? (
             <>

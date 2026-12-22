@@ -15,12 +15,15 @@ import {
   ErpModelStockItem,
   ErpMonthCycle,
   formatCurrencyAmount,
+  FOUR_PRIMARY_LINE_IDS,
   getModelUnitShippingUsd,
   getYearMonthLabels,
   isNonProductInventoryRow,
   LOW_STOCK_THRESHOLD,
+  normalizeToFourLinesSummary,
   parseCsvToMonthUpdates,
   parseMonthKeyParts,
+  resolvePrimaryErpLineId,
   SalesModelSlice,
   sanitizeModelsInventoryList,
   sanitizeOverheadBreakdown,
@@ -72,7 +75,7 @@ interface WorkshopErpBiPanelProps {
   isCleaningDuplicates?: boolean;
 }
 
-const LINE_ORDER: ErpLineId[] = ['jeans', 'wool', 'velvet', 'tops', 'coats'];
+const LINE_ORDER: ErpLineId[] = FOUR_PRIMARY_LINE_IDS;
 
 function aggregateAnnualCycle(cycles: ErpMonthCycle[], targetYear: number): ErpMonthCycle {
   const yearCycles = cycles
@@ -94,6 +97,7 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[], targetYear: number): ErpM
       lineId,
       rolls: 0,
       meters: 0,
+      pricePerMeterUsd: 0,
       producedUnits: 0,
       directCostUsd: 0,
       fixedOverheadUsd: 0,
@@ -108,20 +112,32 @@ function aggregateAnnualCycle(cycles: ErpMonthCycle[], targetYear: number): ErpM
 
   for (const cycle of yearCycles) {
     for (const line of cycle.linesSummary) {
-      const target = linesMap.get(line.lineId);
+      const target = linesMap.get(resolvePrimaryErpLineId(line.lineId));
       if (!target) continue;
       target.rolls += line.rolls;
       target.meters += line.meters;
       target.producedUnits += line.producedUnits;
-      target.directCostUsd += line.directCostUsd;
-      target.fixedOverheadUsd += line.fixedOverheadUsd;
+      target.directCostUsd = Math.round((target.directCostUsd + line.directCostUsd) * 100) / 100;
+      target.fixedOverheadUsd =
+        Math.round((target.fixedOverheadUsd + line.fixedOverheadUsd) * 100) / 100;
       target.soldUnits += line.soldUnits;
-      target.realizedSalesUsd += line.realizedSalesUsd;
-      target.uncollectedUsd += line.uncollectedUsd;
-      target.remainingStockValueUsd += line.remainingStockValueUsd;
-      target.targetWholesaleProfitUsd += line.targetWholesaleProfitUsd;
-      target.targetRetailProfitUsd += line.targetRetailProfitUsd;
+      target.realizedSalesUsd =
+        Math.round((target.realizedSalesUsd + line.realizedSalesUsd) * 100) / 100;
+      target.uncollectedUsd =
+        Math.round((target.uncollectedUsd + line.uncollectedUsd) * 100) / 100;
+      target.remainingStockValueUsd =
+        Math.round((target.remainingStockValueUsd + line.remainingStockValueUsd) * 100) / 100;
+      target.targetWholesaleProfitUsd =
+        Math.round((target.targetWholesaleProfitUsd + line.targetWholesaleProfitUsd) * 100) / 100;
+      target.targetRetailProfitUsd =
+        Math.round((target.targetRetailProfitUsd + line.targetRetailProfitUsd) * 100) / 100;
     }
+  }
+  for (const line of linesMap.values()) {
+    line.pricePerMeterUsd =
+      line.meters > 0 && line.directCostUsd > 0
+        ? Math.round((line.directCostUsd / line.meters) * 100) / 100
+        : 0;
   }
 
   const modelsMap = new Map<string, ErpModelStockItem>();
@@ -319,6 +335,11 @@ export function WorkshopErpBiPanel({
   const [newSkuProduced, setNewSkuProduced] = useState<number>(12);
   const [editingSkuRowKey, setEditingSkuRowKey] = useState<string | null>(null);
   const [editingSkuDraft, setEditingSkuDraft] = useState<string>('');
+  const [lineDrafts, setLineDrafts] = useState<
+    Record<string, { rolls: number; meters: number; pricePerMeterUsd: number }>
+  >({});
+  const [hasUnsavedLineEdits, setHasUnsavedLineEdits] = useState<boolean>(false);
+  const [isSavingLines, setIsSavingLines] = useState<boolean>(false);
 
   useEffect(() => {
     const source = shippingRates && shippingRates.length > 0 ? shippingRates : DEFAULT_SHIPPING_RATES;
@@ -363,9 +384,37 @@ export function WorkshopErpBiPanel({
           createEmptyZeroErpCycle(selectedTab));
     return {
       ...rawCycle,
+      linesSummary: normalizeToFourLinesSummary(rawCycle.linesSummary),
       modelsInventory: sanitizeModelsInventoryList(rawCycle.modelsInventory),
     };
   }, [selectedTab, cycles, selectedYear]);
+
+  useEffect(() => {
+    setHasUnsavedLineEdits(false);
+  }, [selectedTab, selectedYear]);
+
+  useEffect(() => {
+    if (hasUnsavedLineEdits) return;
+    const nextDrafts: Record<
+      string,
+      { rolls: number; meters: number; pricePerMeterUsd: number }
+    > = {};
+    for (const line of activeCycle.linesSummary) {
+      const derivedPrice =
+        typeof line.pricePerMeterUsd === 'number' &&
+        Number.isFinite(line.pricePerMeterUsd)
+          ? line.pricePerMeterUsd
+          : line.meters > 0 && line.directCostUsd > 0
+            ? Math.round((line.directCostUsd / line.meters) * 100) / 100
+            : 0;
+      nextDrafts[line.lineId] = {
+        rolls: line.rolls,
+        meters: line.meters,
+        pricePerMeterUsd: derivedPrice,
+      };
+    }
+    setLineDrafts(nextDrafts);
+  }, [activeCycle.monthKey, activeCycle.linesSummary, hasUnsavedLineEdits]);
 
   const activeOverheadList = useMemo(() => {
     return sanitizeOverheadBreakdown(activeCycle?.overheadBreakdown);
@@ -592,7 +641,9 @@ export function WorkshopErpBiPanel({
 
     // Recompute affected line summaries cleanly from models
     const nextLines = activeCycle.linesSummary.map((line) => {
-      const lineModels = nextModels.filter((m) => m.lineId === line.lineId);
+      const lineModels = nextModels.filter(
+        (m) => resolvePrimaryErpLineId(m.lineId) === line.lineId
+      );
       if (lineModels.length === 0) return line;
       const lineSoldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
       const lineProducedUnits = lineModels.reduce(
@@ -650,13 +701,99 @@ export function WorkshopErpBiPanel({
     );
   };
 
+  const handleLineDraftChange = (
+    lineId: ErpLineId,
+    field: 'rolls' | 'meters' | 'pricePerMeterUsd',
+    rawVal: number
+  ) => {
+    if (selectedTab === 'annual') return;
+    const safeVal = Number.isFinite(rawVal) ? rawVal : 0;
+    const cleanVal =
+      field === 'pricePerMeterUsd'
+        ? Math.min(100000, Math.max(0, Math.round(safeVal * 100) / 100))
+        : Math.min(1000000, Math.max(0, Math.round(safeVal)));
+
+    setLineDrafts((prev) => {
+      const currentLine = activeCycle.linesSummary.find((l) => l.lineId === lineId);
+      const existing = prev[lineId] ?? {
+        rolls: currentLine?.rolls ?? 0,
+        meters: currentLine?.meters ?? 0,
+        pricePerMeterUsd:
+          currentLine?.pricePerMeterUsd ??
+          (currentLine && currentLine.meters > 0 && currentLine.directCostUsd > 0
+            ? Math.round((currentLine.directCostUsd / currentLine.meters) * 100) / 100
+            : 0),
+      };
+      return {
+        ...prev,
+        [lineId]: {
+          ...existing,
+          [field]: cleanVal,
+        },
+      };
+    });
+    setHasUnsavedLineEdits(true);
+    setLocalNotice(null);
+  };
+
+  const handleSaveProductionLines = async () => {
+    if (!activeCycle || selectedTab === 'annual') return;
+    setIsSavingLines(true);
+    try {
+      const nextLines: ErpLineSummary[] = activeCycle.linesSummary.map((line) => {
+        const draft = lineDrafts[line.lineId];
+        if (!draft) return line;
+        const rolls = Math.max(0, Math.round(draft.rolls));
+        const meters = Math.max(0, Math.round(draft.meters));
+        const pricePerMeterUsd = Math.max(
+          0,
+          Math.round(draft.pricePerMeterUsd * 100) / 100
+        );
+        const directCostUsd = Math.round(meters * pricePerMeterUsd * 100) / 100;
+        return {
+          ...line,
+          rolls,
+          meters,
+          pricePerMeterUsd,
+          directCostUsd,
+        };
+      });
+
+      const nextCycle: ErpMonthCycle = {
+        ...activeCycle,
+        isActiveCycle: true,
+        linesSummary: nextLines,
+        lastSyncedAt: new Date().toISOString(),
+      };
+
+      onUpdateCycle(nextCycle);
+      if (isAdminUser) {
+        await onSyncActiveMonthToFirebase(nextCycle);
+      }
+      setHasUnsavedLineEdits(false);
+      const totalDirectUsd =
+        Math.round(
+          nextLines.reduce((sum, l) => sum + l.directCostUsd, 0) * 100
+        ) / 100;
+      setLocalNotice(
+        isAr
+          ? `تم حفظ بيانات الرولات والأمتار وسعر المتر وحساب التكلفة المباشرة تلقائياً (${fmt(totalDirectUsd)}) في دورة ${activeCycle.monthKey}.`
+          : `Saved rolls, meters & price/meter — Direct Cost auto-calculated (${fmt(totalDirectUsd)}) for ${activeCycle.monthKey}.`
+      );
+    } finally {
+      setIsSavingLines(false);
+    }
+  };
+
   const recomputeCycleLinesFromModels = (
     baseLines: ErpLineSummary[],
     modelsList: ErpModelStockItem[],
     exRate: number
   ): ErpLineSummary[] =>
-    baseLines.map((line) => {
-      const lineModels = modelsList.filter((m) => m.lineId === line.lineId);
+    normalizeToFourLinesSummary(baseLines).map((line) => {
+      const lineModels = modelsList.filter(
+        (m) => resolvePrimaryErpLineId(m.lineId) === line.lineId
+      );
       if (lineModels.length === 0) return line;
       const lineSoldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
       const lineProducedUnits = lineModels.reduce((s, m) => s + m.producedUnits, 0);
@@ -760,6 +897,39 @@ export function WorkshopErpBiPanel({
     const selectedStyleMeta = activePreset.styleOptions.find(
       (s) => s.code === skuStyle
     );
+    const resolvedNameAr =
+      newSkuNameAr.trim() ||
+      `${activePreset.ar.split(' (')[0]} ${selectedStyleMeta?.ar.split(' (')[0] ?? ''}`.trim();
+    const resolvedNameEn =
+      newSkuNameEn.trim() ||
+      `${activePreset.en.split(' (')[0]} ${selectedStyleMeta?.en.split(' (')[0] ?? ''}`.trim();
+
+    const norm = (v: string) =>
+      v
+        .trim()
+        .replace(/[\u064B-\u065F\u0670]/g, '')
+        .replace(/[أإآ]/g, 'ا')
+        .replace(/ى/g, 'ي')
+        .replace(/ة/g, 'ه')
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+
+    const normNewAr = norm(resolvedNameAr);
+    const normNewEn = norm(resolvedNameEn);
+    const duplicateNameRow = activeCycle.modelsInventory.find(
+      (m) =>
+        (normNewAr && norm(m.nameAr || '') === normNewAr) ||
+        (normNewEn && norm(m.nameEn || '') === normNewEn)
+    );
+    if (duplicateNameRow) {
+      setLocalNotice(
+        isAr
+          ? `لا يمكن إضافة منتج مكرر: الاسم مطابق للموديل الموجود (${duplicateNameRow.sku} — ${duplicateNameRow.nameAr}).`
+          : `Duplicate blocked: name matches existing model (${duplicateNameRow.sku} — ${duplicateNameRow.nameEn}).`
+      );
+      return;
+    }
+
     const costUsd = Math.max(0, Math.round((Number(newSkuCostUsd) || 0) * 100) / 100);
     const sellUsd = Math.max(0, Math.round((Number(newSkuSellUsd) || 0) * 100) / 100);
     const shipUsd = Math.max(
@@ -773,12 +943,8 @@ export function WorkshopErpBiPanel({
 
     const newItem: ErpModelStockItem = {
       sku: cleanSku,
-      nameAr:
-        newSkuNameAr.trim() ||
-        `${activePreset.ar.split(' (')[0]} ${selectedStyleMeta?.ar.split(' (')[0] ?? ''}`.trim(),
-      nameEn:
-        newSkuNameEn.trim() ||
-        `${activePreset.en.split(' (')[0]} ${selectedStyleMeta?.en.split(' (')[0] ?? ''}`.trim(),
+      nameAr: resolvedNameAr,
+      nameEn: resolvedNameEn,
       lineId: activePreset.erpLineId,
       categoryEn: activePreset.storeCategory,
       fabricEn: activePreset.defaultFabricEn,
@@ -1425,85 +1591,305 @@ export function WorkshopErpBiPanel({
         </div>
       </div>
 
-      {/* 5-Line Monthly / Annual Breakdown Table */}
+      {/* 4-Line Monthly / Annual Breakdown Table */}
       <section className="sheets-section-card">
-        <div className="admin-designers-head">
-          <h3 className="sheets-section-title">
-            {selectedTab === 'annual'
-              ? isAr
-                ? `ملخص خطوط الإنتاج الخمسة — الإجمالي السنوي (${selectedYear})`
-                : `5-Line Production & Financials — ${selectedYear} Annual Summary`
-              : isAr
-                ? `تفاصيل خطوط الإنتاج الخمسة (${activeCycle.monthKey})`
-                : `5-Line Monthly Breakdown (${activeCycle.monthKey})`}
-          </h3>
-          <span className="erp-note-badge">
-            {isAr
-              ? `تكلفة مباشرة: ${fmt(totals.directCostUsd)} + ثابتة ${fmt(totals.fixedOverheadUsd)}`
-              : `Direct: ${fmt(totals.directCostUsd)} + Overhead ${fmt(totals.fixedOverheadUsd)}`}
-          </span>
-        </div>
+        {(() => {
+          const previewLines = activeCycle.linesSummary.map((line) => {
+            const draft =
+              selectedTab !== 'annual' ? lineDrafts[line.lineId] : undefined;
+            const rolls = draft ? draft.rolls : line.rolls;
+            const meters = draft ? draft.meters : line.meters;
+            const pricePerMeterUsd = draft
+              ? draft.pricePerMeterUsd
+              : line.pricePerMeterUsd ??
+                (line.meters > 0 && line.directCostUsd > 0
+                  ? Math.round((line.directCostUsd / line.meters) * 100) / 100
+                  : 0);
+            const directCostUsd = draft
+              ? Math.round(meters * pricePerMeterUsd * 100) / 100
+              : line.directCostUsd;
+            return {
+              ...line,
+              rolls,
+              meters,
+              pricePerMeterUsd,
+              directCostUsd,
+            };
+          });
+          const previewTotals = {
+            rolls: previewLines.reduce((s, l) => s + l.rolls, 0),
+            meters: previewLines.reduce((s, l) => s + l.meters, 0),
+            producedUnits: previewLines.reduce((s, l) => s + l.producedUnits, 0),
+            directCostUsd:
+              Math.round(
+                previewLines.reduce((s, l) => s + l.directCostUsd, 0) * 100
+              ) / 100,
+            fixedOverheadUsd:
+              Math.round(
+                previewLines.reduce((s, l) => s + l.fixedOverheadUsd, 0) * 100
+              ) / 100,
+            soldUnits: previewLines.reduce((s, l) => s + l.soldUnits, 0),
+            realizedSalesUsd:
+              Math.round(
+                previewLines.reduce((s, l) => s + l.realizedSalesUsd, 0) * 100
+              ) / 100,
+            uncollectedUsd:
+              Math.round(
+                previewLines.reduce((s, l) => s + l.uncollectedUsd, 0) * 100
+              ) / 100,
+            remainingStockValueUsd:
+              Math.round(
+                previewLines.reduce((s, l) => s + l.remainingStockValueUsd, 0) *
+                  100
+              ) / 100,
+            targetWholesaleProfitUsd:
+              Math.round(
+                previewLines.reduce(
+                  (s, l) => s + l.targetWholesaleProfitUsd,
+                  0
+                ) * 100
+              ) / 100,
+            targetRetailProfitUsd:
+              Math.round(
+                previewLines.reduce((s, l) => s + l.targetRetailProfitUsd, 0) *
+                  100
+              ) / 100,
+          };
 
-        <div className="erp-table-scroll">
-          <table className="erp-data-table">
-            <thead>
-              <tr>
-                <th>{isAr ? 'خط الإنتاج' : 'Product Line'}</th>
-                <th>{isAr ? 'الرولات' : 'Rolls'}</th>
-                <th>{isAr ? 'الأمتار' : 'Meters'}</th>
-                <th>{isAr ? 'المنتج' : 'Produced'}</th>
-                <th>{isAr ? 'التكلفة المباشرة' : 'Direct Cost'}</th>
-                <th>{isAr ? 'المصاريف الثابتة' : 'Fixed Overhead'}</th>
-                <th>{isAr ? 'المباع' : 'Sold'}</th>
-                <th>{isAr ? 'المبيعات المحققة' : 'Realized Sales'}</th>
-                <th>{isAr ? 'الذمم' : 'Uncollected'}</th>
-                <th>{isAr ? 'قيمة المخزون' : 'Stock Value'}</th>
-                <th>{isAr ? 'ربح الجملة / المفرق' : 'Wholesale / Retail'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {activeCycle.linesSummary.map((line) => {
-                const meta = ERP_LINE_META[line.lineId];
-                return (
-                  <tr key={line.lineId}>
-                    <td>
-                      <span
-                        className="erp-line-dot"
-                        style={{ backgroundColor: meta.color }}
-                      />
-                      <strong>{isAr ? meta.ar : meta.en}</strong>
-                    </td>
-                    <td className="tabular-nums">{line.rolls}</td>
-                    <td className="tabular-nums">
-                      {line.meters.toLocaleString('en-US')}
-                    </td>
-                    <td className="tabular-nums">{line.producedUnits}</td>
-                    <td className="tabular-nums">{fmt(line.directCostUsd)}</td>
-                    <td className="tabular-nums">
-                      {fmt(line.fixedOverheadUsd)}
-                    </td>
-                    <td className="tabular-nums">{line.soldUnits}</td>
-                    <td className="tabular-nums">
-                      <strong>{fmt(line.realizedSalesUsd)}</strong>
-                    </td>
-                    <td className="tabular-nums">
-                      {fmt(line.uncollectedUsd)}
-                    </td>
-                    <td className="tabular-nums">
-                      {fmt(line.remainingStockValueUsd)}
-                    </td>
-                    <td className="tabular-nums">
-                      <span className="erp-profit-pair">
-                        {fmt(line.targetWholesaleProfitUsd)} /{' '}
-                        {fmt(line.targetRetailProfitUsd)}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+          return (
+            <>
+              <div className="admin-designers-head">
+                <div>
+                  <h3 className="sheets-section-title">
+                    {selectedTab === 'annual'
+                      ? isAr
+                        ? `ملخص خطوط الإنتاج الأربعة — الإجمالي السنوي (${selectedYear})`
+                        : `4-Line Production & Financials — ${selectedYear} Annual Summary`
+                      : isAr
+                        ? `تفاصيل خطوط الإنتاج الأربعة (${activeCycle.monthKey})`
+                        : `4-Line Monthly Breakdown (${activeCycle.monthKey})`}
+                  </h3>
+                  <p className="erp-lines-formula-hint">
+                    {selectedTab === 'annual'
+                      ? isAr
+                        ? 'للتعديل المباشر على الرولات والأمتار وسعر المتر، اختاري تبويب شهر محدد من الأعلى.'
+                        : 'Select a monthly tab above to edit rolls, meters, and price per meter inline.'
+                      : isAr
+                        ? 'عدّلي الرولات والأمتار وسعر المتر ($) مباشرة داخل الجدول، ثم اضغطي حفظ لحساب التكلفة المباشرة تلقائياً (الأمتار × سعر المتر).'
+                        : 'Edit rolls, meters & $/meter inline, then click Save to auto-calculate Direct Cost (Meters × Price/m).'}
+                  </p>
+                </div>
+
+                <div className="erp-lines-head-actions">
+                  <span className="erp-note-badge">
+                    {isAr
+                      ? `تكلفة مباشرة: ${fmt(previewTotals.directCostUsd)} + ثابتة ${fmt(previewTotals.fixedOverheadUsd)}`
+                      : `Direct: ${fmt(previewTotals.directCostUsd)} + Overhead ${fmt(previewTotals.fixedOverheadUsd)}`}
+                  </span>
+                  {selectedTab !== 'annual' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary erp-btn-sm"
+                      disabled={isBusy || isSavingLines}
+                      onClick={handleSaveProductionLines}
+                    >
+                      {isSavingLines
+                        ? isAr
+                          ? 'جارٍ الحفظ والحساب...'
+                          : 'Saving...'
+                        : hasUnsavedLineEdits
+                          ? isAr
+                            ? 'حفظ وحساب التكلفة المباشرة *'
+                            : 'Save & Calculate Direct Cost *'
+                          : isAr
+                            ? 'حفظ وحساب التكلفة المباشرة'
+                            : 'Save & Calculate Direct Cost'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="erp-table-scroll">
+                <table className="erp-data-table">
+                  <thead>
+                    <tr>
+                      <th>{isAr ? 'خط الإنتاج' : 'Product Line'}</th>
+                      <th>{isAr ? 'الرولات' : 'Rolls'}</th>
+                      <th>{isAr ? 'الأمتار' : 'Meters'}</th>
+                      <th>{isAr ? 'سعر المتر ($)' : 'Price / m ($)'}</th>
+                      <th>{isAr ? 'المنتج' : 'Produced'}</th>
+                      <th>{isAr ? 'التكلفة المباشرة' : 'Direct Cost'}</th>
+                      <th>{isAr ? 'المصاريف الثابتة' : 'Fixed Overhead'}</th>
+                      <th>{isAr ? 'المباع' : 'Sold'}</th>
+                      <th>{isAr ? 'المبيعات المحققة' : 'Realized Sales'}</th>
+                      <th>{isAr ? 'الذمم' : 'Uncollected'}</th>
+                      <th>{isAr ? 'قيمة المخزون' : 'Stock Value'}</th>
+                      <th>{isAr ? 'ربح الجملة / المفرق' : 'Wholesale / Retail'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {previewLines.map((line) => {
+                      const meta = ERP_LINE_META[line.lineId];
+                      return (
+                        <tr key={line.lineId}>
+                          <td>
+                            <span
+                              className="erp-line-dot"
+                              style={{ backgroundColor: meta.color }}
+                            />
+                            <strong>{isAr ? meta.ar : meta.en}</strong>
+                          </td>
+                          <td className="tabular-nums">
+                            {selectedTab === 'annual' ? (
+                              line.rolls
+                            ) : (
+                              <input
+                                type="number"
+                                min={0}
+                                max={10000}
+                                step="1"
+                                className="erp-inline-num-input tabular-nums"
+                                value={line.rolls}
+                                aria-label={`${meta.ar} rolls`}
+                                onChange={(e) =>
+                                  handleLineDraftChange(
+                                    line.lineId,
+                                    'rolls',
+                                    Number(e.target.value)
+                                  )
+                                }
+                              />
+                            )}
+                          </td>
+                          <td className="tabular-nums">
+                            {selectedTab === 'annual' ? (
+                              line.meters.toLocaleString('en-US')
+                            ) : (
+                              <input
+                                type="number"
+                                min={0}
+                                max={1000000}
+                                step="1"
+                                className="erp-inline-num-input tabular-nums"
+                                value={line.meters}
+                                aria-label={`${meta.ar} meters`}
+                                onChange={(e) =>
+                                  handleLineDraftChange(
+                                    line.lineId,
+                                    'meters',
+                                    Number(e.target.value)
+                                  )
+                                }
+                              />
+                            )}
+                          </td>
+                          <td className="tabular-nums">
+                            {selectedTab === 'annual' ? (
+                              `$${(line.pricePerMeterUsd ?? 0).toFixed(2)}`
+                            ) : (
+                              <input
+                                type="number"
+                                min={0}
+                                max={100000}
+                                step="0.1"
+                                className="erp-inline-num-input tabular-nums"
+                                value={line.pricePerMeterUsd ?? 0}
+                                aria-label={`${meta.ar} price per meter usd`}
+                                onChange={(e) =>
+                                  handleLineDraftChange(
+                                    line.lineId,
+                                    'pricePerMeterUsd',
+                                    Number(e.target.value)
+                                  )
+                                }
+                              />
+                            )}
+                          </td>
+                          <td className="tabular-nums">{line.producedUnits}</td>
+                          <td className="tabular-nums">
+                            <strong className="erp-direct-cost-preview">
+                              {fmt(line.directCostUsd)}
+                            </strong>
+                          </td>
+                          <td className="tabular-nums">
+                            {fmt(line.fixedOverheadUsd)}
+                          </td>
+                          <td className="tabular-nums">{line.soldUnits}</td>
+                          <td className="tabular-nums">
+                            <strong>{fmt(line.realizedSalesUsd)}</strong>
+                          </td>
+                          <td className="tabular-nums">
+                            {fmt(line.uncollectedUsd)}
+                          </td>
+                          <td className="tabular-nums">
+                            {fmt(line.remainingStockValueUsd)}
+                          </td>
+                          <td className="tabular-nums">
+                            <span className="erp-profit-pair">
+                              {fmt(line.targetWholesaleProfitUsd)} /{' '}
+                              {fmt(line.targetRetailProfitUsd)}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="erp-table-tfoot-summary tabular-nums">
+                      <td>
+                        <strong>{isAr ? 'الإجمالي (4 خطوط)' : 'Total (4 Lines)'}</strong>
+                      </td>
+                      <td>
+                        <strong>{previewTotals.rolls.toLocaleString('en-US')}</strong>
+                      </td>
+                      <td>
+                        <strong>{previewTotals.meters.toLocaleString('en-US')}</strong>
+                      </td>
+                      <td>
+                        <strong>
+                          {previewTotals.meters > 0
+                            ? `$${(
+                                previewTotals.directCostUsd / previewTotals.meters
+                              ).toFixed(2)}`
+                            : '$0.00'}
+                        </strong>
+                      </td>
+                      <td>
+                        <strong>{previewTotals.producedUnits.toLocaleString('en-US')}</strong>
+                      </td>
+                      <td>
+                        <strong className="erp-direct-cost-preview">
+                          {fmt(previewTotals.directCostUsd)}
+                        </strong>
+                      </td>
+                      <td>
+                        <strong>{fmt(previewTotals.fixedOverheadUsd)}</strong>
+                      </td>
+                      <td>
+                        <strong>{previewTotals.soldUnits.toLocaleString('en-US')}</strong>
+                      </td>
+                      <td>
+                        <strong>{fmt(previewTotals.realizedSalesUsd)}</strong>
+                      </td>
+                      <td>
+                        <strong>{fmt(previewTotals.uncollectedUsd)}</strong>
+                      </td>
+                      <td>
+                        <strong>{fmt(previewTotals.remainingStockValueUsd)}</strong>
+                      </td>
+                      <td>
+                        <strong className="erp-profit-pair">
+                          {fmt(previewTotals.targetWholesaleProfitUsd)} /{' '}
+                          {fmt(previewTotals.targetRetailProfitUsd)}
+                        </strong>
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </>
+          );
+        })()}
       </section>
 
       {/* 3 Executive Investor SVG Charts */}
@@ -2457,79 +2843,100 @@ export function WorkshopErpBiPanel({
                 })
               )}
             </tbody>
-            {activeCycle.modelsInventory.length > 0 && (
-              <tfoot>
-                <tr className="erp-table-tfoot-summary tabular-nums">
-                  <td colSpan={4}>
-                    <strong>
-                      {isAr
-                        ? 'الإجمالي (شامل خصم الشحن والتغليف)'
-                        : 'Total Summary (Net of Shipping/Pkg)'}
-                    </strong>
-                  </td>
-                  <td>
-                    <strong>{fmt(totals.totalShippingCostUsd)}</strong>
-                  </td>
-                  <td>
-                    <strong>
-                      {activeCycle.modelsInventory
-                        .reduce((s, m) => s + m.producedUnits, 0)
-                        .toLocaleString('en-US')}
-                    </strong>
-                  </td>
-                  <td>
-                    <strong>
-                      {activeCycle.modelsInventory
-                        .reduce((s, m) => s + m.soldUnits, 0)
-                        .toLocaleString('en-US')}
-                    </strong>
-                  </td>
-                  <td>
-                    <strong>
-                      {fmt(
-                        activeCycle.modelsInventory.reduce((s, item) => {
-                          const sellPriceUsd =
-                            item.unitPriceUsd ??
-                            sypToUsd(item.retailPriceSyp, exchangeRate);
-                          return (
-                            s +
-                            (item.soldAmountUsd ??
-                              Math.round(sellPriceUsd * item.soldUnits * 100) /
-                                100)
-                          );
-                        }, 0)
-                      )}
-                    </strong>
-                  </td>
-                  <td>
-                    <strong className="erp-profit-pair">
-                      {fmt(
-                        activeCycle.modelsInventory.reduce(
-                          (s, item) =>
-                            s + computeModelNetProfitUsd(item, exchangeRate),
-                          0
-                        )
-                      )}
-                    </strong>
-                  </td>
-                  <td>
-                    <strong>
-                      {activeCycle.modelsInventory
-                        .reduce(
-                          (s, m) => s + Math.max(0, m.producedUnits - m.soldUnits),
-                          0
-                        )
-                        .toLocaleString('en-US')}
-                    </strong>
-                  </td>
-                  <td>
-                    <span className="erp-tfoot-note">
-                      {isAr ? 'محدّث لحظياً' : 'Live Net'}
-                    </span>
-                  </td>
-                </tr>
-              </tfoot>
-            )}
+            {activeCycle.modelsInventory.length > 0 && (() => {
+              const totalInventoryValueAtCostUsd = activeCycle.modelsInventory.reduce(
+                (s, item) => {
+                  const unitCostUsd =
+                    item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRate);
+                  const remaining = Math.max(0, item.producedUnits - item.soldUnits);
+                  return s + unitCostUsd * remaining;
+                },
+                0
+              );
+              const totalExpectedProfitUsd = activeCycle.modelsInventory.reduce(
+                (s, item) => {
+                  const unitCostUsd =
+                    item.unitCostUsd ?? sypToUsd(item.unitCostSyp, exchangeRate);
+                  const sellPriceUsd =
+                    item.unitPriceUsd ?? sypToUsd(item.retailPriceSyp, exchangeRate);
+                  const shippingPkgUsd = item.shippingPackagingUsd ?? 0;
+                  return (
+                    s +
+                    (sellPriceUsd - unitCostUsd - shippingPkgUsd) * item.producedUnits
+                  );
+                },
+                0
+              );
+              const totalSoldSalesUsd = activeCycle.modelsInventory.reduce(
+                (s, item) => {
+                  const sellPriceUsd =
+                    item.unitPriceUsd ?? sypToUsd(item.retailPriceSyp, exchangeRate);
+                  return (
+                    s +
+                    (item.soldAmountUsd ??
+                      Math.round(sellPriceUsd * item.soldUnits * 100) / 100)
+                  );
+                },
+                0
+              );
+              const totalRemainingUnits = activeCycle.modelsInventory.reduce(
+                (s, m) => s + Math.max(0, m.producedUnits - m.soldUnits),
+                0
+              );
+
+              return (
+                <tfoot>
+                  <tr className="erp-table-tfoot-summary tabular-nums">
+                    <td colSpan={4}>
+                      <strong>
+                        {isAr
+                          ? 'إجمالي قيمة المخزون بالتكلفة'
+                          : 'Total Inventory Value at Cost'}
+                      </strong>
+                      <div className="erp-tfoot-note">
+                        {fmt(totalInventoryValueAtCostUsd)}
+                      </div>
+                    </td>
+                    <td>
+                      <strong>{fmt(totals.totalShippingCostUsd)}</strong>
+                    </td>
+                    <td>
+                      <strong>
+                        {activeCycle.modelsInventory
+                          .reduce((s, m) => s + m.producedUnits, 0)
+                          .toLocaleString('en-US')}
+                      </strong>
+                    </td>
+                    <td>
+                      <strong>
+                        {activeCycle.modelsInventory
+                          .reduce((s, m) => s + m.soldUnits, 0)
+                          .toLocaleString('en-US')}
+                      </strong>
+                    </td>
+                    <td>
+                      <strong>{fmt(totalSoldSalesUsd)}</strong>
+                    </td>
+                    <td>
+                      <strong className="erp-profit-pair">
+                        {fmt(totalExpectedProfitUsd)}
+                      </strong>
+                      <div className="erp-tfoot-note">
+                        {isAr ? 'إجمالي الربح المتوقع' : 'Expected Profit'}
+                      </div>
+                    </td>
+                    <td>
+                      <strong>{totalRemainingUnits.toLocaleString('en-US')}</strong>
+                    </td>
+                    <td>
+                      <span className="erp-tfoot-note">
+                        {isAr ? 'محدّث لحظياً' : 'Live Net'}
+                      </span>
+                    </td>
+                  </tr>
+                </tfoot>
+              );
+            })()}
           </table>
         </div>
       </section>

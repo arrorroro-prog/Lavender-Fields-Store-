@@ -165,9 +165,10 @@ service cloud.firestore {
 
     function isValidStoreSettings(data) {
       return data.keys().hasAll(['id', 'contactPhone', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'contactPhone', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'contactPhone', 'capsulePieceIds', 'updatedBy', 'updatedAt']) &&
         isValidId(data.id) &&
         data.contactPhone is string && data.contactPhone.size() <= 40 &&
+        (!('capsulePieceIds' in data) || (data.capsulePieceIds is list && data.capsulePieceIds.size() <= 40 && (data.capsulePieceIds.size() == 0 || data.capsulePieceIds[0] is string))) &&
         isValidId(data.updatedBy) &&
         data.updatedAt is timestamp;
     }
@@ -419,7 +420,7 @@ service cloud.firestore {
         data.discountUsd is number && data.discountUsd >= 0 && data.discountUsd <= 500000 &&
         data.shippingFeeUsd is number && data.shippingFeeUsd >= 0 && data.shippingFeeUsd <= 500 &&
         data.totalUsd is number && data.totalUsd >= 0 && data.totalUsd <= 500500 &&
-        data.status in ['pending', 'processing', 'shipped', 'delivered', 'cancelled'] &&
+        data.status in ['pending', 'processing', 'shipped', 'delivered', 'cancelled', 'returned', 'exchanged'] &&
         data.inventoryDeducted is bool &&
         (!('deductedMonthKey' in data) || (data.deductedMonthKey is string && data.deductedMonthKey.size() <= 32)) &&
         (!('customerUid' in data) || (isValidId(data.customerUid) && data.customerUid.size() <= 128)) &&
@@ -938,7 +939,7 @@ service cloud.firestore {
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'contactPhone', 'updatedBy', 'updatedAt'
+          'contactPhone', 'capsulePieceIds', 'updatedBy', 'updatedAt'
         ]);
     }
 

@@ -78,8 +78,10 @@ import {
   EXCHANGE_RATE_OLD_SYP,
   isCorruptedInventoryQuantity,
   isNonProductInventoryRow,
+  normalizeToFourLinesSummary,
   OverheadCategory,
   parseMonthKeyParts,
+  resolvePrimaryErpLineId,
   SalesModelSlice,
   sanitizeModelsInventoryList,
   sanitizeSalesBreakdownList,
@@ -1441,37 +1443,51 @@ export async function deleteDesignerFromFirestore(
 }
 
 function sanitizeErpLine(line: ErpLineSummary): ErpLineSummary {
-  const validLineIds: ReadonlySet<string> = new Set([
-    'jeans',
-    'wool',
-    'velvet',
-    'tops',
-    'coats',
-  ]);
-  const lineId: ErpLineId = validLineIds.has(line.lineId)
-    ? line.lineId
-    : 'wool';
+  const lineId: ErpLineId = resolvePrimaryErpLineId(line.lineId);
+  const meters = Math.max(0, Math.round(Number(line.meters) || 0));
+  const directCostUsd = Math.max(
+    0,
+    Math.round((Number(line.directCostUsd) || 0) * 100) / 100
+  );
+  const pricePerMeterUsd =
+    typeof line.pricePerMeterUsd === 'number' &&
+    Number.isFinite(line.pricePerMeterUsd) &&
+    line.pricePerMeterUsd >= 0
+      ? Math.min(100000, Math.round(line.pricePerMeterUsd * 100) / 100)
+      : meters > 0 && directCostUsd > 0
+        ? Math.round((directCostUsd / meters) * 100) / 100
+        : 0;
   return {
     lineId,
     rolls: Math.max(0, Math.round(Number(line.rolls) || 0)),
-    meters: Math.max(0, Math.round(Number(line.meters) || 0)),
+    meters,
+    pricePerMeterUsd,
     producedUnits: Math.max(0, Math.round(Number(line.producedUnits) || 0)),
-    directCostUsd: Math.max(0, Number(line.directCostUsd) || 0),
-    fixedOverheadUsd: Math.max(0, Number(line.fixedOverheadUsd) || 0),
+    directCostUsd,
+    fixedOverheadUsd: Math.max(
+      0,
+      Math.round((Number(line.fixedOverheadUsd) || 0) * 100) / 100
+    ),
     soldUnits: Math.max(0, Math.round(Number(line.soldUnits) || 0)),
-    realizedSalesUsd: Math.max(0, Number(line.realizedSalesUsd) || 0),
-    uncollectedUsd: Math.max(0, Number(line.uncollectedUsd) || 0),
+    realizedSalesUsd: Math.max(
+      0,
+      Math.round((Number(line.realizedSalesUsd) || 0) * 100) / 100
+    ),
+    uncollectedUsd: Math.max(
+      0,
+      Math.round((Number(line.uncollectedUsd) || 0) * 100) / 100
+    ),
     remainingStockValueUsd: Math.max(
       0,
-      Number(line.remainingStockValueUsd) || 0
+      Math.round((Number(line.remainingStockValueUsd) || 0) * 100) / 100
     ),
     targetWholesaleProfitUsd: Math.max(
       0,
-      Number(line.targetWholesaleProfitUsd) || 0
+      Math.round((Number(line.targetWholesaleProfitUsd) || 0) * 100) / 100
     ),
     targetRetailProfitUsd: Math.max(
       0,
-      Number(line.targetRetailProfitUsd) || 0
+      Math.round((Number(line.targetRetailProfitUsd) || 0) * 100) / 100
     ),
   };
 }
@@ -1651,7 +1667,9 @@ function mapDocToProductionCycle(
     salesByModelBreakdown: cleanedSlices,
     linesSummary:
       linesRaw.length > 0
-        ? linesRaw.slice(0, 12).map((l) => sanitizeErpLine(l as ErpLineSummary))
+        ? normalizeToFourLinesSummary(
+            linesRaw.slice(0, 12).map((l) => sanitizeErpLine(l as ErpLineSummary))
+          )
         : createZeroLineSummaries(),
     modelsInventory: sanitizedModels,
   };
@@ -1709,9 +1727,10 @@ function buildProductionCycleMutablePayload(
       100000,
       Math.max(0, Number(cycle.fixedOverheadTotalUsd) || 0)
     ),
-    linesSummary: (cycle.linesSummary.length > 0
-      ? cycle.linesSummary
-      : createZeroLineSummaries()
+    linesSummary: normalizeToFourLinesSummary(
+      cycle.linesSummary.length > 0
+        ? cycle.linesSummary
+        : createZeroLineSummaries()
     )
       .slice(0, 12)
       .map(sanitizeErpLine),
@@ -4148,9 +4167,67 @@ export async function saveStoreContactPhoneToFirestore(contactPhone: string): Pr
   const cleanPhone = contactPhone.trim().slice(0, 40);
   const docPath = 'storeSettings/public';
   try {
-    await setDoc(doc(db, 'storeSettings', 'public'), {
+    const existingSnap = await getDoc(doc(db, 'storeSettings', 'public'));
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+    const payload: Record<string, unknown> = {
       id: 'public',
       contactPhone: cleanPhone,
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (existingData && Array.isArray(existingData.capsulePieceIds)) {
+      payload.capsulePieceIds = existingData.capsulePieceIds
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .slice(0, 40);
+    }
+    await setDoc(doc(db, 'storeSettings', 'public'), payload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadCapsulePieceIdsFromFirestore(): Promise<string[] | null> {
+  const docPath = 'storeSettings/public';
+  try {
+    const snap = await getDoc(doc(db, 'storeSettings', 'public'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    if (!Array.isArray(data.capsulePieceIds)) return null;
+    return data.capsulePieceIds
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, 40);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+export async function saveCapsulePieceIdsToFirestore(pieceIds: string[]): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const admin = await isStoreAdmin(user);
+  if (!admin) return false;
+
+  const cleanIds = Array.from(
+    new Set(
+      pieceIds
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0)
+    )
+  ).slice(0, 40);
+  const docPath = 'storeSettings/public';
+  try {
+    const existingSnap = await getDoc(doc(db, 'storeSettings', 'public'));
+    const existingPhone =
+      existingSnap.exists() && typeof existingSnap.data()?.contactPhone === 'string'
+        ? (existingSnap.data().contactPhone as string).trim().slice(0, 40)
+        : '';
+    await setDoc(doc(db, 'storeSettings', 'public'), {
+      id: 'public',
+      contactPhone: existingPhone,
+      capsulePieceIds: cleanIds,
       updatedBy: user.uid,
       updatedAt: serverTimestamp(),
     });
@@ -4171,7 +4248,9 @@ function mapDocToCustomerOrder(
     rawStatus === 'processing' ||
     rawStatus === 'shipped' ||
     rawStatus === 'delivered' ||
-    rawStatus === 'cancelled'
+    rawStatus === 'cancelled' ||
+    rawStatus === 'returned' ||
+    rawStatus === 'exchanged'
       ? rawStatus
       : 'pending';
 
