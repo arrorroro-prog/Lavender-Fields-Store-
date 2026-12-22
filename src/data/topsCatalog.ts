@@ -5,6 +5,8 @@ import topSatinEveningBlouseImg from '../assets/images/top_satin_evening_blouse_
 import topPoplinShirtImg from '../assets/images/top_poplin_shirt_1796641927233.jpg';
 import topOversizedPulloverImg from '../assets/images/top_oversized_pullover_1796641927751.jpg';
 import topLeopardBlouseImg from '../assets/images/top_leopard_blouse_1797581175222.jpg';
+import topCashmereCrewneckImg from '../assets/images/top_cashmere_crewneck_1797928773489.jpg';
+import topPuffBlouseImg from '../assets/images/top_puff_blouse_1797928773654.jpg';
 import { CapsulePiece, ColorId, FabricSpecs } from './capsule';
 
 const KNITWEAR_SHADES: ColorId[] = [
@@ -284,7 +286,8 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'كنزة كشمير ناعمة جداً وخفيفة الوزن، توفر تدفئة شتوية عالية تحت المعاطف دون أي سماكة مزعجة.',
     atelierPlate: 'solace',
-    imageAlt: 'Featherlight Pure Cashmere Crewneck atelier sketch',
+    image: topCashmereCrewneckImg,
+    imageAlt: 'Featherlight Pure Cashmere Crewneck studio photography',
     arabicImageAlt: 'كنزة كشمير ناعمة بياقة مستديرة من أتيليه لافندر فيلدز',
     defaultColor: 'warm-beige',
     availableColors: KNITWEAR_SHADES,
@@ -312,7 +315,8 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'بلوز بأكمام منفوخة أنثوية وأساور مرتبة تناسب التنانير والبناطيل بخصر عالٍ.',
     atelierPlate: 'belgravia',
-    imageAlt: 'Sculpted Puff-Sleeve Winter Blouse atelier illustration',
+    image: topPuffBlouseImg,
+    imageAlt: 'Sculpted Puff-Sleeve Winter Blouse studio photography',
     arabicImageAlt: 'بلوز شتوية بأكمام منفوخة أنيقة من أتيليه لافندر فيلدز',
     defaultColor: 'pearl-silver',
     availableColors: BLOUSE_SHADES,
@@ -340,7 +344,8 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'بودي سوت شتوي مبطن بدفء ناعم، يثبت بأناقة تامة داخل البناطيل والتنانير دون تكتل.',
     atelierPlate: 'solace',
-    imageAlt: 'Thermal Sculpted Winter Bodysuit atelier pattern card',
+    image: topRibbedTurtleneckImg,
+    imageAlt: 'Thermal Sculpted Winter Bodysuit studio photography',
     arabicImageAlt: 'بودي سوت شتوي ناعم بياقة أنيقة من أتيليه لافندر فيلدز',
     defaultColor: 'obsidian-black',
     availableColors: [
@@ -373,7 +378,8 @@ export const TOPS_BLOUSES_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'سويت شيرت شتوي سميك ومبطن بالوبر الدافئ من الداخل، عملي ومريح لإطلالاتكِ الكاجوال اليومية.',
     atelierPlate: 'solace',
-    imageAlt: 'Heavy Brushed-Fleece Casual Sweatshirt atelier illustration',
+    image: topOversizedPulloverImg,
+    imageAlt: 'Heavy Brushed-Fleece Casual Sweatshirt studio photography',
     arabicImageAlt: 'سويت شيرت وهودي كاجوال شتوي مبطن بلون هادئ',
     defaultColor: 'dove-gray',
     availableColors: [

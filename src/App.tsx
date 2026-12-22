@@ -84,12 +84,10 @@ import {
   DEFAULT_CONNECTORS_CONFIG,
   ERP_CONNECTORS_STORAGE_KEY,
   ErpConnectorConfig,
-  ErpLineId,
+  ErpModelStockItem,
   ErpMonthCycle,
   isNonProductInventoryRow,
-  normalizeToFourLinesSummary,
   resetErpCyclesToOfficialNovember,
-  resolvePrimaryErpLineId,
   resolveSingleMonthCycle,
   sanitizeModelsInventoryList,
   sanitizeSalesBreakdownList,
@@ -99,6 +97,12 @@ import {
   hasArabicCharacters,
   standardizeLegacyOrCustomSku,
 } from './data/skuArchitecture';
+import {
+  computeStorefrontStockIndex,
+  getBaseModelKeyFromSku,
+  getPieceStockSummary,
+  rebuildCycleDerivedFinancials,
+} from './data/skuStoreBridge';
 import {
   AdminModalTab,
   GoogleSheetsCatalogModal,
@@ -738,6 +742,55 @@ export default function App() {
   );
   const erpCyclesRef = useRef<ErpMonthCycle[]>(erpCycles);
   erpCyclesRef.current = erpCycles;
+
+  const [explicitZeroStockSkus, setExplicitZeroStockSkus] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('lf_explicit_zero_stock_skus_v1');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed)
+        ? parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'lf_explicit_zero_stock_skus_v1',
+        JSON.stringify(explicitZeroStockSkus)
+      );
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [explicitZeroStockSkus]);
+
+  const explicitZeroStockSet = useMemo(
+    () => new Set(explicitZeroStockSkus.map((s) => s.trim().toUpperCase())),
+    [explicitZeroStockSkus]
+  );
+
+  const storefrontStockIndex = useMemo(
+    () =>
+      computeStorefrontStockIndex(erpCycles, activeErpMonthKey, explicitZeroStockSet),
+    [erpCycles, activeErpMonthKey, explicitZeroStockSet]
+  );
+
+  const getStockSummaryForPiece = (piece: CapsulePiece) =>
+    getPieceStockSummary(storefrontStockIndex, piece);
+
+  const handleMarkExplicitZeroStockSku = (sku: string, isZero: boolean) => {
+    const clean = sku.trim().toUpperCase();
+    if (!clean) return;
+    setExplicitZeroStockSkus((prev) => {
+      const exists = prev.includes(clean);
+      if (isZero && !exists) return [...prev, clean];
+      if (!isZero && exists) return prev.filter((s) => s !== clean);
+      return prev;
+    });
+  };
 
   const [connectorConfig, setConnectorConfig] = useState<ErpConnectorConfig>(() => {
     try {
@@ -2150,6 +2203,86 @@ export default function App() {
     }
   };
 
+  const handleCreateStorefrontProductFromSku = (
+    newPiece: CapsulePiece,
+    stockItem: ErpModelStockItem,
+    monthKey: string
+  ) => {
+    const newBaseKey = getBaseModelKeyFromSku(newPiece.code);
+    const existingMatch = allPiecesForLookup.find(
+      (p) =>
+        p.id === newPiece.id ||
+        getBaseModelKeyFromSku(p.code) === newBaseKey
+    );
+
+    const savedPiece: CapsulePiece = existingMatch
+      ? {
+          ...existingMatch,
+          price: newPiece.price > 0 ? newPiece.price : existingMatch.price,
+          availableColors: Array.from(
+            new Set([...(existingMatch.availableColors ?? []), ...newPiece.availableColors])
+          ),
+          availableSizes: Array.from(
+            new Set([
+              ...(existingMatch.availableSizes ?? ['XS', 'S', 'M', 'L', 'XL', 'XXL']),
+              ...(newPiece.availableSizes ?? []),
+            ])
+          ),
+        }
+      : newPiece;
+
+    firestoreProductsRef.current.set(savedPiece.id, savedPiece);
+    setCatalogPieces((prev) => {
+      const exists = prev.some((item) => item.id === savedPiece.id);
+      return exists
+        ? prev.map((item) => (item.id === savedPiece.id ? savedPiece : item))
+        : [savedPiece, ...prev];
+    });
+    setCustomModels((prev) => {
+      const exists = prev.some((item) => item.id === savedPiece.id);
+      return exists
+        ? prev.map((item) => (item.id === savedPiece.id ? savedPiece : item))
+        : [savedPiece, ...prev];
+    });
+    if (existingMatch) {
+      setEditedModels((prev) => ({ ...prev, [savedPiece.id]: savedPiece }));
+    }
+    setRemoteDeletedIds((prev) => prev.filter((id) => id !== savedPiece.id));
+    setDeletedModelIds((prev) => prev.filter((id) => id !== savedPiece.id));
+    setSelections((prev) => ({
+      ...prev,
+      [savedPiece.id]: {
+        colorId: savedPiece.defaultColor,
+        size: savedPiece.availableSizes?.includes(
+          stockItem.sizeSummary as SizeLabel
+        )
+          ? (stockItem.sizeSummary as SizeLabel)
+          : savedPiece.availableSizes?.[0] ?? 'M',
+      },
+    }));
+    setBrokenImages((prev) => ({ ...prev, [savedPiece.id]: false }));
+
+    if (stockItem.producedUnits <= 0) {
+      handleMarkExplicitZeroStockSku(stockItem.sku, true);
+    } else {
+      handleMarkExplicitZeroStockSku(stockItem.sku, false);
+    }
+
+    upsertSingleProductInFirestore(savedPiece)
+      .then((ok) => {
+        if (ok) {
+          setAdminStatusNote(
+            isAr
+              ? `تم نشر (${savedPiece.code}) في واجهة المتجر وقاعدة بيانات Firestore (${monthKey}).`
+              : `Published (${savedPiece.code}) to Public Storefront & Firestore (${monthKey}).`
+          );
+        }
+      })
+      .catch(() => {
+        // Keep immediate local storefront state even when offline
+      });
+  };
+
   const handleResetErpCycles = () => {
     setErpCycles(resetErpCyclesToOfficialNovember());
     setActiveErpMonthKey('2026-12');
@@ -2405,17 +2538,19 @@ export default function App() {
       resolveSingleMonthCycle(targetMonthKey);
 
     let matchedSkus = 0;
-    const lineSoldDelta = new Map<ErpLineId, { qty: number; salesUsd: number }>();
 
     const nextModelsInventory = baseCycle.modelsInventory.map((model) => {
       const normModelSku = normalizeSkuCode(model.sku);
       const stdModelSku = standardizeLegacyOrCustomSku(normModelSku, model);
+      const modelBaseKey = getBaseModelKeyFromSku(stdModelSku);
       const matchingItems = order.items.filter((item) => {
         const itemSku = normalizeSkuCode(item.code);
         const stdItemSku = standardizeLegacyOrCustomSku(itemSku);
+        const itemBaseKey = getBaseModelKeyFromSku(stdItemSku);
         return (
           itemSku === normModelSku ||
           stdItemSku === stdModelSku ||
+          (modelBaseKey && itemBaseKey === modelBaseKey) ||
           item.pieceId === model.sku ||
           item.pieceId === normModelSku ||
           item.pieceId === stdModelSku
@@ -2425,54 +2560,21 @@ export default function App() {
 
       matchedSkus += 1;
       const addedQty = matchingItems.reduce((sum, it) => sum + Math.max(1, it.qty), 0);
-      const addedSalesUsd = matchingItems.reduce(
-        (sum, it) => sum + (it.lineTotal || it.unitPrice * it.qty),
-        0
+      const nextSoldUnits = Math.min(
+        Math.max(model.producedUnits, (model.soldUnits || 0) + addedQty),
+        (model.soldUnits || 0) + addedQty
       );
-      const targetLineId = resolvePrimaryErpLineId(model.lineId);
-      const prevDelta = lineSoldDelta.get(targetLineId) ?? { qty: 0, salesUsd: 0 };
-      lineSoldDelta.set(targetLineId, {
-        qty: prevDelta.qty + addedQty,
-        salesUsd: prevDelta.salesUsd + addedSalesUsd,
-      });
-
-      const nextSoldUnits = (model.soldUnits || 0) + addedQty;
-      const unitUsd = model.unitPriceUsd ?? (model.retailPriceSyp > 0 ? model.retailPriceSyp / Math.max(1, baseCycle.exchangeRateSyp) : 0);
-      const costUsd = model.unitCostUsd ?? (model.unitCostSyp > 0 ? model.unitCostSyp / Math.max(1, baseCycle.exchangeRateSyp) : 0);
-      const nextSoldAmountUsd = Math.round(((model.soldAmountUsd ?? 0) + addedSalesUsd) * 100) / 100;
-      const nextProfitUsd =
-        unitUsd > 0 && costUsd > 0
-          ? Math.round((nextSoldAmountUsd - nextSoldUnits * costUsd) * 100) / 100
-          : model.netProfitUsd;
-
+      if (Math.max(0, model.producedUnits - nextSoldUnits) <= 0) {
+        handleMarkExplicitZeroStockSku(model.sku, true);
+      }
       return {
         ...model,
         soldUnits: nextSoldUnits,
-        soldAmountUsd: nextSoldAmountUsd,
-        netProfitUsd: nextProfitUsd,
       };
     });
 
-    const totalOrderQty = order.items.reduce((s, it) => s + Math.max(1, it.qty), 0);
-    const nextLinesSummary = normalizeToFourLinesSummary(baseCycle.linesSummary).map((line) => {
-      const delta = lineSoldDelta.get(line.lineId);
-      if (!delta) return line;
-      return {
-        ...line,
-        soldUnits: (line.soldUnits || 0) + delta.qty,
-        realizedSalesUsd: Math.round(((line.realizedSalesUsd || 0) + delta.salesUsd) * 100) / 100,
-      };
-    });
-
-    const nextCycle: ErpMonthCycle = {
-      ...baseCycle,
-      modelsInventory: nextModelsInventory,
-      linesSummary: nextLinesSummary,
-      monthlySyncedSoldUnits: (baseCycle.monthlySyncedSoldUnits || 0) + totalOrderQty,
-      monthlySummaryOrders: (baseCycle.monthlySummaryOrders || 0) + 1,
-      monthlySummarySalesUsd:
-        Math.round(((baseCycle.monthlySummarySalesUsd || 0) + (order.subtotalUsd || order.totalUsd)) * 100) / 100,
-    };
+    const nextCycle = rebuildCycleDerivedFinancials(baseCycle, nextModelsInventory);
+    nextCycle.monthlySummaryOrders = (baseCycle.monthlySummaryOrders || 0) + 1;
 
     handleUpdateErpCycle(nextCycle);
 
@@ -2519,17 +2621,19 @@ export default function App() {
       resolveSingleMonthCycle(targetMonthKey);
 
     let matchedSkus = 0;
-    const lineReverseDelta = new Map<ErpLineId, { qty: number; salesUsd: number }>();
 
     const nextModelsInventory = baseCycle.modelsInventory.map((model) => {
       const normModelSku = normalizeSkuCode(model.sku);
       const stdModelSku = standardizeLegacyOrCustomSku(normModelSku, model);
+      const modelBaseKey = getBaseModelKeyFromSku(stdModelSku);
       const matchingItems = order.items.filter((item) => {
         const itemSku = normalizeSkuCode(item.code);
         const stdItemSku = standardizeLegacyOrCustomSku(itemSku);
+        const itemBaseKey = getBaseModelKeyFromSku(stdItemSku);
         return (
           itemSku === normModelSku ||
           stdItemSku === stdModelSku ||
+          (modelBaseKey && itemBaseKey === modelBaseKey) ||
           item.pieceId === model.sku ||
           item.pieceId === normModelSku ||
           item.pieceId === stdModelSku
@@ -2539,80 +2643,28 @@ export default function App() {
 
       matchedSkus += 1;
       const qtyReturned = matchingItems.reduce((sum, it) => sum + Math.max(1, it.qty), 0);
-      const salesReversedUsd = matchingItems.reduce(
-        (sum, it) => sum + (it.lineTotal || it.unitPrice * it.qty),
-        0
-      );
-
-      if (order.inventoryDeducted && returnType === 'returned') {
-        const targetLineId = resolvePrimaryErpLineId(model.lineId);
-        const prevDelta = lineReverseDelta.get(targetLineId) ?? { qty: 0, salesUsd: 0 };
-        lineReverseDelta.set(targetLineId, {
-          qty: prevDelta.qty + qtyReturned,
-          salesUsd: prevDelta.salesUsd + salesReversedUsd,
-        });
-      }
-
       const nextSoldUnits =
         order.inventoryDeducted && returnType === 'returned'
           ? Math.max(0, (model.soldUnits || 0) - qtyReturned)
           : model.soldUnits || 0;
       const nextReturnedUnits = (model.returnedUnits || 0) + qtyReturned;
-      const nextSoldAmountUsd =
-        order.inventoryDeducted && returnType === 'returned'
-          ? Math.max(0, Math.round(((model.soldAmountUsd ?? 0) - salesReversedUsd) * 100) / 100)
-          : model.soldAmountUsd;
-      const costUsd =
-        model.unitCostUsd ??
-        (model.unitCostSyp > 0 ? model.unitCostSyp / Math.max(1, baseCycle.exchangeRateSyp) : 0);
-      const nextProfitUsd =
-        order.inventoryDeducted && returnType === 'returned' && costUsd > 0 && nextSoldAmountUsd !== undefined
-          ? Math.round((nextSoldAmountUsd - nextSoldUnits * costUsd) * 100) / 100
-          : model.netProfitUsd;
+
+      if (
+        order.inventoryDeducted &&
+        returnType === 'returned' &&
+        Math.max(0, model.producedUnits - nextSoldUnits) > 0
+      ) {
+        handleMarkExplicitZeroStockSku(model.sku, false);
+      }
 
       return {
         ...model,
         soldUnits: nextSoldUnits,
         returnedUnits: nextReturnedUnits,
-        soldAmountUsd: nextSoldAmountUsd,
-        netProfitUsd: nextProfitUsd,
       };
     });
 
-    const totalOrderQty = order.items.reduce((s, it) => s + Math.max(1, it.qty), 0);
-    const shouldDeductSales = returnType === 'returned';
-    const nextLinesSummary = normalizeToFourLinesSummary(baseCycle.linesSummary).map((line) => {
-      const delta = lineReverseDelta.get(line.lineId);
-      if (!delta) return line;
-      return {
-        ...line,
-        soldUnits: Math.max(0, (line.soldUnits || 0) - delta.qty),
-        realizedSalesUsd: Math.max(
-          0,
-          Math.round(((line.realizedSalesUsd || 0) - delta.salesUsd) * 100) / 100
-        ),
-      };
-    });
-
-    const nextCycle: ErpMonthCycle = {
-      ...baseCycle,
-      modelsInventory: nextModelsInventory,
-      linesSummary: nextLinesSummary,
-      monthlySyncedSoldUnits:
-        shouldDeductSales && order.inventoryDeducted
-          ? Math.max(0, (baseCycle.monthlySyncedSoldUnits || 0) - totalOrderQty)
-          : baseCycle.monthlySyncedSoldUnits,
-      monthlySummarySalesUsd: shouldDeductSales
-        ? Math.max(
-            0,
-            Math.round(
-              ((baseCycle.monthlySummarySalesUsd || 0) - (order.subtotalUsd || order.totalUsd)) *
-                100
-            ) / 100
-          )
-        : baseCycle.monthlySummarySalesUsd,
-    };
-
+    const nextCycle = rebuildCycleDerivedFinancials(baseCycle, nextModelsInventory);
     handleUpdateErpCycle(nextCycle);
 
     setCustomerOrders((prev) =>
@@ -4181,11 +4233,29 @@ export default function App() {
     itemsToAdd: { pieceId: string; colorId: ColorId; size: SizeLabel }[],
     openDrawer = false
   ) => {
+    const validItems = itemsToAdd.filter((entry) => {
+      const piece = allPiecesForLookup.find((p) => p.id === entry.pieceId);
+      if (!piece) return false;
+      const stock = getStockSummaryForPiece(piece);
+      const sizeStatus = stock.bySize[entry.size];
+      if (stock.isOutOfStock || sizeStatus?.isOutOfStock) {
+        setShareToastMsg(
+          isAr
+            ? `نفدت الكمية للمقاس ${entry.size} من "${piece.arabicName}".`
+            : `Size ${entry.size} of "${piece.name}" is currently out of stock.`
+        );
+        return false;
+      }
+      return true;
+    });
+
+    if (validItems.length === 0) return;
+
     setOrderReceipt(null);
     setCheckoutError(null);
     setBag((prev) => {
       const next = [...prev];
-      for (const entry of itemsToAdd) {
+      for (const entry of validItems) {
         const existingIdx = next.findIndex(
           (item) =>
             item.pieceId === entry.pieceId &&
@@ -4233,10 +4303,21 @@ export default function App() {
 
   const handleAddFromQuickView = (pieceId: string) => {
     const piece = allPiecesForLookup.find((p) => p.id === pieceId);
+    if (!piece) return;
     const cfg = selections[pieceId] ?? {
-      colorId: piece?.defaultColor ?? 'pastel-lavender',
+      colorId: piece.defaultColor ?? 'pastel-lavender',
       size: 'M' as SizeLabel,
     };
+    const stock = getStockSummaryForPiece(piece);
+    const sizeStatus = stock.bySize[cfg.size];
+    if (stock.isOutOfStock || sizeStatus?.isOutOfStock) {
+      setShareToastMsg(
+        isAr
+          ? `نفدت الكمية للمقاس ${cfg.size}. اختاري مقاساً آخر متوفراً.`
+          : `Size ${cfg.size} is out of stock. Please pick another available size.`
+      );
+      return;
+    }
     setQuickViewPieceId(null);
     setSizeGuideOpen(false);
     addItemsToBag([{ pieceId, colorId: cfg.colorId, size: cfg.size }], true);
@@ -4347,26 +4428,44 @@ export default function App() {
       designerFilterId !== null ||
       normalizedSearchQuery.length > 0);
 
-  const sourceCatalogCount = isSmartCrossCatalogActive
-    ? allPiecesForLookup.length
-    : storeCollectionPieces.length;
+  const matchesBoutiqueCategory = (piece: CapsulePiece, tab: CategoryFilter): boolean => {
+    if (tab === 'All') return true;
+    if (tab === 'Skirts') {
+      return piece.category === 'Skirts' || piece.denimSubcategory === 'denim-skirts';
+    }
+    return piece.category === tab;
+  };
+
+  const BOUTIQUE_PRIMARY_TABS: Array<{
+    id: CategoryFilter;
+    ar: string;
+    en: string;
+  }> = [
+    { id: 'All', ar: 'الكل', en: 'All' },
+    { id: 'Coats & Jackets', ar: 'المعاطف والجاكيتات', en: 'Coats & Jackets' },
+    { id: 'Denim', ar: 'الجينز', en: 'Denim' },
+    { id: 'Fabric Trousers', ar: 'بناطيل القماش', en: 'Fabric Trousers' },
+    { id: 'Skirts', ar: 'التنانير', en: 'Skirts' },
+    { id: 'Dresses', ar: 'الفساتين', en: 'Dresses' },
+    { id: 'Shirts & Blouses', ar: 'البلوز والقمصان', en: 'Shirts & Blouses' },
+    { id: 'Pajamas & Loungewear', ar: 'قسم البيجامات', en: 'Pajamas & Loungewear' },
+  ];
+
+  const categoryTabCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const tab of BOUTIQUE_PRIMARY_TABS) {
+      counts[tab.id] = allPiecesForLookup.filter((p) =>
+        matchesBoutiqueCategory(p, tab.id)
+      ).length;
+    }
+    return counts;
+  }, [allPiecesForLookup]);
+
+  const sourceCatalogCount = allPiecesForLookup.length;
 
   const visiblePieces = useMemo(() => {
-    const sourceList =
-      activeFilter === 'Denim'
-        ? denimCatalogCombined
-        : activeFilter === 'Fabric Trousers'
-          ? fabricsCatalogCombined
-          : activeFilter === 'Shirts & Blouses'
-            ? topsCatalogCombined
-            : activeFilter === 'Coats & Jackets'
-              ? coatsCatalogCombined
-              : isSmartCrossCatalogActive
-                ? allPiecesForLookup
-                : storeCollectionPieces;
-
-    const filtered = sourceList.filter((piece) => {
-      if (activeFilter !== 'All' && piece.category !== activeFilter) {
+    const filtered = allPiecesForLookup.filter((piece) => {
+      if (!matchesBoutiqueCategory(piece, activeFilter)) {
         return false;
       }
       if (activeDesignerFilter) {
@@ -6623,12 +6722,12 @@ export default function App() {
 
               <p className="section-sub tabular-nums">
                 {isAr
-                  ? `تصفّحي أقسام البوتيك حسب الموسم والمناسبة ونوع القطعة واختاري اللون والمقاس مباشرة على البطاقة (${visiblePieces.length} من ${sourceCatalogCount} موديلات).`
-                  : `Filter simultaneously by season, occasion, and garment category, then select your shade & size directly on each card (${visiblePieces.length} of ${sourceCatalogCount} models).`}
+                  ? `عرض ${visiblePieces.length} من أصل ${sourceCatalogCount} موديلاً · اضغطي على أي قطعة لمعاينة المقاسات والتفاصيل الكاملة.`
+                  : `Showing ${visiblePieces.length} of ${sourceCatalogCount} models · Tap any piece for Quick View, sizes & full details.`}
               </p>
             </div>
 
-            {/* Single Clean Horizontal Category Bar + Consolidated Filter Popover */}
+            {/* Clean 7-Category Filter Tabs with Live Counts */}
             <div className="collection-editorial-bar">
               <div
                 className="category-underline-nav"
@@ -6639,26 +6738,22 @@ export default function App() {
                     : 'Filter collection by boutique category'
                 }
               >
-                {(
-                  [
-                    'All',
-                    'Coats & Jackets',
-                    "Women's Sets",
-                    'Dresses',
-                    'Denim',
-                  ] as CategoryFilter[]
-                ).map((cat) => {
-                  const isActive = activeFilter === cat;
+                {BOUTIQUE_PRIMARY_TABS.map((tab) => {
+                  const isActive = activeFilter === tab.id;
+                  const count = categoryTabCounts[tab.id] ?? 0;
                   return (
                     <button
-                      key={cat}
+                      key={tab.id}
                       type="button"
                       role="tab"
                       aria-selected={isActive}
                       className={`category-underline-btn${isActive ? ' is-active' : ''}`}
-                      onClick={() => setActiveFilter(cat)}
+                      onClick={() => setActiveFilter(tab.id)}
                     >
-                      {CATEGORY_LABELS[cat][lang]}
+                      <span>{isAr ? tab.ar : tab.en}</span>
+                      <span className="category-tab-count tabular-nums">
+                        {count}
+                      </span>
                     </button>
                   );
                 })}
@@ -7032,12 +7127,15 @@ export default function App() {
               </div>
             )}
 
-            {/* Interactive Stacked Glass Card Deck (Winter Collection) */}
+            {/* Clean Boutique 4-Col Desktop / 2-Col Mobile Grid with RTL Pagination */}
             <StackedProductDeck
               pieces={visiblePieces}
               lang={lang}
+              pageSize={8}
+              enablePagination={true}
+              gridTopRefId="collection"
               deckAriaLabel={
-                isAr ? 'مجموعة أوراق عرض التشكيلة الشتوية' : 'Winter Collection Interactive Card Deck'
+                isAr ? 'شبكة منتجات لافندر فيلدز' : 'Lavender Fields Boutique Product Grid'
               }
               getPieceSelection={getPieceSelection}
               onUpdateSelection={updatePieceSelection}
@@ -7059,6 +7157,7 @@ export default function App() {
               adminMode={adminMode}
               renderCardAdminControls={renderCardAdminControls}
               renderCardPriceBlock={renderCardPriceBlock}
+              getPieceStockSummary={getStockSummaryForPiece}
               getSectionLabel={(piece) => {
                 const baseCat = (
                   CATEGORY_LABELS[piece.category] ??
@@ -7415,6 +7514,7 @@ export default function App() {
               adminMode={adminMode}
               renderCardAdminControls={renderCardAdminControls}
               renderCardPriceBlock={renderCardPriceBlock}
+              getPieceStockSummary={getStockSummaryForPiece}
               getSectionLabel={(piece) => {
                 if (piece.denimSubcategory === 'denim-skirts') {
                   return DENIM_SUBCATEGORY_LABELS['denim-skirts'][lang];
@@ -7579,6 +7679,7 @@ export default function App() {
               adminMode={adminMode}
               renderCardAdminControls={renderCardAdminControls}
               renderCardPriceBlock={renderCardPriceBlock}
+              getPieceStockSummary={getStockSummaryForPiece}
               getSectionLabel={(piece) => {
                 const fabricMeta = piece.fabricTrouserType
                   ? FABRIC_TROUSER_TYPES.find((f) => f.id === piece.fabricTrouserType)
@@ -7745,6 +7846,7 @@ export default function App() {
               adminMode={adminMode}
               renderCardAdminControls={renderCardAdminControls}
               renderCardPriceBlock={renderCardPriceBlock}
+              getPieceStockSummary={getStockSummaryForPiece}
               getSectionLabel={(piece) => {
                 const topMeta = piece.topSubcategory
                   ? TOPS_SUBCATEGORIES.find((t) => t.id === piece.topSubcategory)
@@ -7912,6 +8014,7 @@ export default function App() {
               adminMode={adminMode}
               renderCardAdminControls={renderCardAdminControls}
               renderCardPriceBlock={renderCardPriceBlock}
+              getPieceStockSummary={getStockSummaryForPiece}
               getSectionLabel={(piece) => {
                 const coatMeta = piece.coatSubcategory
                   ? COAT_SUBCATEGORIES.find((c) => c.id === piece.coatSubcategory)
@@ -8869,67 +8972,93 @@ export default function App() {
                 </div>
               </div>
 
-              {/* XS - XL Size Selector + Size Guide */}
-              <div className="qv-control-group">
-                <div className="qv-control-label">
-                  <span>{isAr ? 'المقاس' : 'Size'}</span>
-                  <div className="qv-control-label-end">
-                    <button
-                      type="button"
-                      className="size-guide-trigger"
-                      aria-expanded={sizeGuideOpen}
-                      onClick={() => setSizeGuideOpen((prev) => !prev)}
+              {/* XS - XL Size Selector + Size Guide + Live Stock Sync */}
+              {(() => {
+                const qvStock = getStockSummaryForPiece(quickViewPiece);
+                const qvSelectedSize = getPieceSelection(quickViewPiece).size;
+                const qvSizeStock = qvStock.bySize[qvSelectedSize];
+                const isSelectedOutOfStock = Boolean(
+                  qvStock.isOutOfStock || qvSizeStock?.isOutOfStock
+                );
+
+                return (
+                  <div className="qv-control-group">
+                    <div className="qv-control-label">
+                      <span>{isAr ? 'المقاس' : 'Size'}</span>
+                      <div className="qv-control-label-end">
+                        <button
+                          type="button"
+                          className="size-guide-trigger"
+                          aria-expanded={sizeGuideOpen}
+                          onClick={() => setSizeGuideOpen((prev) => !prev)}
+                        >
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M3 7h18v10H3V7Zm4 0v4m4-4v3m4-3v4m4-4v3"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>{isAr ? 'دليل المقاسات' : 'Size Guide'}</span>
+                        </button>
+                        <strong>{qvSelectedSize}</strong>
+                        {isSelectedOutOfStock && (
+                          <span className="qv-stock-badge is-out">
+                            {isAr ? 'نفدت الكمية' : 'Out of Stock'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div
+                      className={`size-row ${getSizeRowCountClass(
+                        (quickViewPiece.availableSizes ?? SIZES).length
+                      )}`.trim()}
+                      role="radiogroup"
+                      aria-label={
+                        isAr
+                          ? `اختاري المقاس لـ ${quickViewPiece.arabicName}`
+                          : `Select size for ${quickViewPiece.name}`
+                      }
                     >
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M3 7h18v10H3V7Zm4 0v4m4-4v3m4-3v4m4-4v3"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                      <span>{isAr ? 'دليل المقاسات' : 'Size Guide'}</span>
-                    </button>
-                    <strong>{getPieceSelection(quickViewPiece).size}</strong>
-                  </div>
-                </div>
-                <div
-                  className={`size-row ${getSizeRowCountClass(
-                    (quickViewPiece.availableSizes ?? SIZES).length
-                  )}`.trim()}
-                  role="radiogroup"
-                  aria-label={
-                    isAr
-                      ? `اختاري المقاس لـ ${quickViewPiece.arabicName}`
-                      : `Select size for ${quickViewPiece.name}`
-                  }
-                >
-                  {(quickViewPiece.availableSizes ?? SIZES).map((sz) => {
-                    const isSelected =
-                      getPieceSelection(quickViewPiece).size === sz;
-                    return (
-                      <button
-                        key={sz}
-                        type="button"
-                        role="radio"
-                        aria-checked={isSelected}
-                        className={`size-btn${isSelected ? ' is-active' : ''}`}
-                        onClick={() =>
-                          updatePieceSelection(quickViewPiece.id, { size: sz })
-                        }
-                      >
-                        {sz}
-                      </button>
-                    );
-                  })}
-                </div>
+                      {(quickViewPiece.availableSizes ?? SIZES).map((sz) => {
+                        const isSelected = qvSelectedSize === sz;
+                        const szInfo = qvStock.bySize[sz];
+                        const isSzOut = Boolean(qvStock.isOutOfStock || szInfo?.isOutOfStock);
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            role="radio"
+                            aria-checked={isSelected}
+                            disabled={isSzOut}
+                            title={
+                              isSzOut
+                                ? isAr
+                                  ? 'نفدت الكمية'
+                                  : 'Out of Stock'
+                                : undefined
+                            }
+                            className={`size-btn${isSelected ? ' is-active' : ''}${
+                              isSzOut ? ' is-sold-out' : ''
+                            }`}
+                            onClick={() => {
+                              if (isSzOut) return;
+                              updatePieceSelection(quickViewPiece.id, { size: sz });
+                            }}
+                          >
+                            {sz}
+                          </button>
+                        );
+                      })}
+                    </div>
 
                 {sizeGuideOpen && (
                   <div
@@ -9002,7 +9131,9 @@ export default function App() {
                     </span>
                   </div>
                 )}
-              </div>
+                  </div>
+                );
+              })()}
 
               {/* Fabric Specifications */}
               {(() => {
@@ -9049,16 +9180,29 @@ export default function App() {
                 const isQuickViewWishlisted = wishlist.includes(
                   quickViewPiece.id
                 );
+                const qvStock = getStockSummaryForPiece(quickViewPiece);
+                const qvSelSize = getPieceSelection(quickViewPiece).size;
+                const qvSizeInfo = qvStock.bySize[qvSelSize];
+                const isQvOutOfStock = Boolean(
+                  qvStock.isOutOfStock || qvSizeInfo?.isOutOfStock
+                );
                 return (
                   <div className="qv-action-row">
                     <button
                       type="button"
-                      className="btn btn-primary tabular-nums"
+                      className={`btn btn-primary tabular-nums${
+                        isQvOutOfStock ? ' is-sold-out-btn' : ''
+                      }`}
+                      disabled={isQvOutOfStock}
                       onClick={() => handleAddFromQuickView(quickViewPiece.id)}
                     >
-                      {isAr
-                        ? `أضف إلى السلة — ${formatMoney(quickViewPiece.price)}`
-                        : `Add to Cart — ${formatMoney(quickViewPiece.price)}`}
+                      {isQvOutOfStock
+                        ? isAr
+                          ? 'نفدت الكمية'
+                          : 'Out of Stock'
+                        : isAr
+                          ? `أضف إلى السلة — ${formatMoney(quickViewPiece.price)}`
+                          : `Add to Cart — ${formatMoney(quickViewPiece.price)}`}
                     </button>
                     {(() => {
                       const qvSel = getPieceSelection(quickViewPiece);
@@ -9215,6 +9359,8 @@ export default function App() {
         isMigratingCatalogToCloud={isMigratingCatalogToCloud}
         onCleanupDuplicateSkus={handleCleanupDuplicateSkus}
         isCleaningDuplicates={isCleaningDuplicates}
+        onCreateStorefrontProductFromSku={handleCreateStorefrontProductFromSku}
+        onMarkExplicitZeroStockSku={handleMarkExplicitZeroStockSku}
       />
 
       {/* STANDALONE COMPACT CLIENT CARE MODAL */}

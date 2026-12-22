@@ -26,6 +26,7 @@ import {
 import {
   createEmptyZeroErpCycle,
   ErpConnectorConfig,
+  ErpModelStockItem,
   ErpMonthCycle,
 } from '../data/erpSystem';
 import { WorkshopErpBiPanel } from './WorkshopErpBiPanel';
@@ -122,6 +123,12 @@ interface GoogleSheetsCatalogModalProps {
     messageEn: string;
   }>;
   isCleaningDuplicates?: boolean;
+  onCreateStorefrontProductFromSku?: (
+    piece: CapsulePiece,
+    stockItem: ErpModelStockItem,
+    monthKey: string
+  ) => void;
+  onMarkExplicitZeroStockSku?: (sku: string, isZero: boolean) => void;
 }
 
 type PendingMutation =
@@ -177,6 +184,8 @@ export function GoogleSheetsCatalogModal({
   isMigratingCatalogToCloud = false,
   onCleanupDuplicateSkus,
   isCleaningDuplicates = false,
+  onCreateStorefrontProductFromSku,
+  onMarkExplicitZeroStockSku,
 }: GoogleSheetsCatalogModalProps) {
   const isAr = lang === 'ar';
   const [localActiveMonthKey, setLocalActiveMonthKey] = useState<string>(activeErpMonthKey);
@@ -1482,6 +1491,8 @@ export function GoogleSheetsCatalogModal({
               isMigratingCatalogToCloud={isMigratingCatalogToCloud}
               onCleanupDuplicateSkus={onCleanupDuplicateSkus}
               isCleaningDuplicates={isCleaningDuplicates}
+              onCreateStorefrontProductFromSku={onCreateStorefrontProductFromSku}
+              onMarkExplicitZeroStockSku={onMarkExplicitZeroStockSku}
             />
           ) : activeTab === 'data-science' ? (
             <DataScienceBiPanel

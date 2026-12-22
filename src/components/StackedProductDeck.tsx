@@ -4,11 +4,13 @@ import {
   COLOR_MAP,
   ColorId,
   Language,
-  SIZES,
   SizeLabel,
 } from '../data/capsule';
-import { isImageValidForPiece } from '../data/catalogSanitizer';
-import { AtelierGarmentPlate } from './AtelierGarmentPlate';
+import {
+  getFallbackImageForPiece,
+  isImageValidForPiece,
+} from '../data/catalogSanitizer';
+import { PieceStockSummary } from '../data/skuStoreBridge';
 
 export interface StackedProductDeckProps {
   pieces: CapsulePiece[];
@@ -47,6 +49,10 @@ export interface StackedProductDeckProps {
   renderCardPriceBlock: (piece: CapsulePiece) => React.ReactNode;
   getSectionLabel: (piece: CapsulePiece) => string;
   emptyContent?: React.ReactNode;
+  pageSize?: number;
+  enablePagination?: boolean;
+  gridTopRefId?: string;
+  getPieceStockSummary?: (piece: CapsulePiece) => PieceStockSummary;
 }
 
 export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
@@ -57,11 +63,7 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
   onUpdateSelection,
   wishlist,
   onToggleWishlist,
-  onSharePiece,
   onOpenQuickView,
-  onAddToBag,
-  buildWhatsappHref,
-  onRequestPieceInquiry,
   customPhotos,
   brokenImages,
   onImageError,
@@ -69,13 +71,16 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
   adminMode,
   renderCardAdminControls,
   renderCardPriceBlock,
-  getSectionLabel,
   emptyContent,
+  pageSize = 8,
+  enablePagination = true,
+  gridTopRefId,
+  getPieceStockSummary,
 }) => {
   const isAr = lang === 'ar';
-  const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [failedImageUrls, setFailedImageUrls] = useState<Record<string, boolean>>({});
-  const addedTimerRef = useRef<number | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const uniquePieces = useMemo(() => {
     const seen = new Set<string>();
@@ -89,13 +94,15 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
     return list;
   }, [pieces]);
 
+  // Reset back to page 1 whenever the filtered category/search signature changes
+  const piecesSignature = useMemo(
+    () => uniquePieces.map((p) => p.id).join('|'),
+    [uniquePieces]
+  );
+
   useEffect(() => {
-    return () => {
-      if (addedTimerRef.current) {
-        window.clearTimeout(addedTimerRef.current);
-      }
-    };
-  }, []);
+    setCurrentPage(1);
+  }, [piecesSignature, pageSize]);
 
   if (uniquePieces.length === 0) {
     return (
@@ -113,182 +120,159 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
     );
   }
 
+  const effectivePageSize = enablePagination && pageSize > 0 ? pageSize : uniquePieces.length;
+  const totalPages = Math.max(1, Math.ceil(uniquePieces.length / effectivePageSize));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIndex = (safePage - 1) * effectivePageSize;
+  const visiblePagePieces = uniquePieces.slice(startIndex, startIndex + effectivePageSize);
+
+  const handleSelectPage = (nextPage: number) => {
+    const clamped = Math.min(Math.max(1, nextPage), totalPages);
+    if (clamped === safePage) return;
+    setCurrentPage(clamped);
+    const target = gridTopRefId ? document.getElementById(gridTopRefId) : rootRef.current;
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const pageNumbers = Array.from({ length: totalPages }, (_, idx) => idx + 1);
+
   return (
     <div
-      className="deck-showcase-root"
+      ref={rootRef}
+      className="boutique-grid-root"
       role="region"
       aria-label={deckAriaLabel}
     >
-      <div className="deck-products-grid">
-        {uniquePieces.map((piece) => {
+      <div className="boutique-products-grid">
+        {visiblePagePieces.map((piece) => {
           const defaultColorObj =
             COLOR_MAP[piece.defaultColor] ?? COLOR_MAP['pastel-lavender'];
           const currentSelection = getPieceSelection(piece);
-          const activeColorObj =
-            COLOR_MAP[currentSelection.colorId] ?? defaultColorObj;
-          const pieceSpecs =
-            (isAr ? piece.arabicSpecs : piece.specs) ?? {
-              composition: '',
-              weight: '',
-              origin: '',
-              construction: '',
-              care: '',
-            };
           const isWishlisted = wishlist.includes(piece.id);
           const pieceTitle = isAr ? piece.arabicName : piece.name;
-          const pieceSizes = piece.availableSizes ?? SIZES;
-          const sectionLabel = getSectionLabel(piece);
+
+          // Resolve strictly bound photo -> canonical image -> automatic same-category fallback
+          const customUrl = customPhotos[piece.id];
+          const validCustomUrl =
+            customUrl &&
+            isImageValidForPiece(piece, customUrl) &&
+            !failedImageUrls[`${piece.id}::${customUrl}`]
+              ? customUrl
+              : undefined;
+          const validCanonicalUrl =
+            piece.image &&
+            isImageValidForPiece(piece, piece.image) &&
+            !failedImageUrls[`${piece.id}::${piece.image}`]
+              ? piece.image
+              : undefined;
+          const autoFallbackUrl = getFallbackImageForPiece(piece);
+          const primaryImageUrl = validCustomUrl ?? validCanonicalUrl;
+          const showPrimary =
+            Boolean(primaryImageUrl) &&
+            (!brokenImages[piece.id] || Boolean(validCanonicalUrl && !validCustomUrl));
+          const resolvedImageUrl = showPrimary && primaryImageUrl ? primaryImageUrl : autoFallbackUrl;
+          const colorIds =
+            Array.isArray(piece.availableColors) && piece.availableColors.length > 0
+              ? piece.availableColors
+              : [defaultColorObj.id];
+          const stockSummary = getPieceStockSummary ? getPieceStockSummary(piece) : null;
+          const isCardOutOfStock = Boolean(stockSummary?.isOutOfStock);
 
           return (
             <article
               key={piece.id}
-              className="deck-glass-card is-grid-item"
+              className={`boutique-clean-card${isCardOutOfStock ? ' is-sold-out' : ''}`}
               onClick={() => onOpenQuickView(piece.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenQuickView(piece.id);
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              aria-label={
+                isAr
+                  ? `عرض تفاصيل ${pieceTitle}`
+                  : `Quick view ${pieceTitle}`
+              }
             >
-              {/* Top Editorial Meta Strip (Wishlist, Share & Active Shade) */}
-              <div
-                className="deck-card-top-meta"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="deck-visual-actions">
-                  <button
-                    type="button"
-                    className={`deck-icon-btn${isWishlisted ? ' is-wishlisted' : ''}`}
-                    aria-pressed={isWishlisted}
-                    aria-label={
-                      isAr
-                        ? isWishlisted
-                          ? `إزالة ${pieceTitle} من المفضلة`
-                          : `إضافة ${pieceTitle} إلى المفضلة`
-                        : isWishlisted
-                          ? `Remove ${pieceTitle} from wishlist`
-                          : `Add ${pieceTitle} to wishlist`
+              {/* Tall Portrait Product Image Container */}
+              <div className="boutique-card-media">
+                <img
+                  key={`${piece.id}::${resolvedImageUrl}`}
+                  src={resolvedImageUrl}
+                  alt={isAr ? piece.arabicImageAlt || pieceTitle : piece.imageAlt || pieceTitle}
+                  className="boutique-card-img"
+                  draggable={false}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const failedSrc = e.currentTarget.src;
+                    if (!failedImageUrls[`${piece.id}::${resolvedImageUrl}`]) {
+                      setFailedImageUrls((prev) => ({
+                        ...prev,
+                        [`${piece.id}::${resolvedImageUrl}`]: true,
+                      }));
                     }
-                    onClick={() => onToggleWishlist(piece.id)}
-                  >
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill={isWishlisted ? 'currentColor' : 'none'}
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="deck-icon-btn"
-                    aria-label={
-                      isAr ? `مشاركة ${pieceTitle}` : `Share ${pieceTitle}`
+                    if (failedSrc !== autoFallbackUrl && resolvedImageUrl !== autoFallbackUrl) {
+                      e.currentTarget.src = autoFallbackUrl;
+                    } else if (!validCustomUrl || !validCanonicalUrl) {
+                      onImageError(piece.id);
                     }
-                    title={isAr ? 'مشاركة الموديل' : 'Share Model'}
-                    onClick={() => onSharePiece(piece)}
-                  >
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <circle cx="18" cy="5" r="3" stroke="currentColor" strokeWidth="1.8" />
-                      <circle cx="6" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
-                      <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="1.8" />
-                      <path
-                        d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </button>
-                </div>
+                  }}
+                />
 
-                <div className="deck-color-badge">
-                  <span
-                    className="deck-color-badge-dot"
-                    style={{ backgroundColor: activeColorObj.hex }}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {isAr ? activeColorObj.arabicName : activeColorObj.name}
-                  </span>
-                </div>
-              </div>
-
-              {/* Clean Strict-Bound Garment Imagery */}
-              <div className="deck-card-visual">
-                {(() => {
-                  const customUrl = customPhotos[piece.id];
-                  const validCustomUrl =
-                    customUrl &&
-                    isImageValidForPiece(piece, customUrl) &&
-                    !failedImageUrls[`${piece.id}::${customUrl}`]
-                      ? customUrl
-                      : undefined;
-                  const validCanonicalUrl =
-                    piece.image &&
-                    isImageValidForPiece(piece, piece.image) &&
-                    !failedImageUrls[`${piece.id}::${piece.image}`]
-                      ? piece.image
-                      : undefined;
-                  const resolvedImageUrl = validCustomUrl ?? validCanonicalUrl;
-                  const isCanonicalFallback =
-                    !validCustomUrl && Boolean(validCanonicalUrl);
-                  const showImage =
-                    Boolean(resolvedImageUrl) &&
-                    (!brokenImages[piece.id] || isCanonicalFallback);
-
-                  if (showImage && resolvedImageUrl) {
-                    return (
-                      <img
-                        key={`${piece.id}::${resolvedImageUrl}`}
-                        src={resolvedImageUrl}
-                        alt={isAr ? piece.arabicImageAlt : piece.imageAlt}
-                        className="deck-card-img"
-                        draggable={false}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() => {
-                          setFailedImageUrls((prev) => ({
-                            ...prev,
-                            [`${piece.id}::${resolvedImageUrl}`]: true,
-                          }));
-                          if (!validCustomUrl || !validCanonicalUrl) {
-                            onImageError(piece.id);
-                          }
-                        }}
-                      />
-                    );
+                {/* Minimal Top Wishlist Action */}
+                <button
+                  type="button"
+                  className={`boutique-wishlist-btn${isWishlisted ? ' is-wishlisted' : ''}`}
+                  aria-pressed={isWishlisted}
+                  aria-label={
+                    isAr
+                      ? isWishlisted
+                        ? `إزالة ${pieceTitle} من المفضلة`
+                        : `إضافة ${pieceTitle} إلى المفضلة`
+                      : isWishlisted
+                        ? `Remove ${pieceTitle} from wishlist`
+                        : `Add ${pieceTitle} to wishlist`
                   }
-
-                  const isBottomCategory =
-                    piece.category === 'Denim' ||
-                    piece.category === 'Fabric Trousers' ||
-                    piece.category === 'Skirts';
-
-                  return (
-                    <AtelierGarmentPlate
-                      variant={
-                        piece.atelierPlate ??
-                        (isBottomCategory ? 'belgravia' : 'solace')
-                      }
-                      colorId={currentSelection.colorId}
-                      code={piece.code}
-                      title={pieceTitle}
-                      weightLabel={pieceSpecs.weight.split('·')[0].trim()}
-                      lang={lang}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleWishlist(piece.id);
+                  }}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill={isWishlisted ? 'currentColor' : 'none'}
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 20.5s-7.5-4.8-9.4-9.3C1.2 7.8 3.3 4.5 6.8 4.5c2 0 3.6 1 5.2 2.9 1.6-1.9 3.2-2.9 5.2-2.9 3.5 0 5.6 3.3 4.2 6.7-1.9 4.5-9.4 9.3-9.4 9.3Z"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinejoin="round"
                     />
-                  );
-                })()}
+                  </svg>
+                </button>
 
+                {/* Minimal Sold-Out Badge (only rendered when synced inventory reaches 0) */}
+                {isCardOutOfStock && (
+                  <span className="boutique-soldout-badge">
+                    {isAr ? 'نفدت الكمية' : 'Out of Stock'}
+                  </span>
+                )}
+
+                {/* Subtle Hover Quick View Prompt (Desktop) */}
+                <span className="boutique-quickview-hint" aria-hidden="true">
+                  {isAr ? 'معاينة سريعة' : 'Quick View'}
+                </span>
+
+                {/* Admin Photo Upload & Edit Controls (Hidden for Public) */}
                 {adminMode && (
                   <label
                     className="upload-photo-trigger deck-upload-trigger"
@@ -312,212 +296,102 @@ export const StackedProductDeck: React.FC<StackedProductDeckProps> = ({
                 {renderCardAdminControls(piece)}
               </div>
 
-              {/* Structured Specs & Purchase Controls */}
-              <div
-                className="deck-card-body"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="deck-sku-price-row">
-                  <div className="deck-sku-meta">
-                    <span className="gallery-sku tabular-nums">
-                      {`SKU: ${piece.code}`}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="deck-section-label">{sectionLabel}</span>
-                  </div>
-                  <div className="deck-price-wrap">
-                    {renderCardPriceBlock(piece)}
-                  </div>
-                </div>
+              {/* Clean Minimal Exterior: Name, Price, and Color Circles ONLY */}
+              <div className="boutique-card-info">
+                <h3 className="boutique-card-title">{pieceTitle}</h3>
 
-                <div className="deck-title-colors-row">
-                  <button
-                    type="button"
-                    className="deck-title-trigger"
-                    onClick={() => onOpenQuickView(piece.id)}
-                  >
-                    {pieceTitle}
-                  </button>
-
-                  <div
-                    className="deck-color-circles"
-                    role="radiogroup"
-                    aria-label={
-                      isAr
-                        ? `اختاري اللون لـ ${piece.arabicName}`
-                        : `Select shade for ${piece.name}`
-                    }
-                  >
-                    {(Array.isArray(piece.availableColors) &&
-                    piece.availableColors.length > 0
-                      ? piece.availableColors
-                      : [defaultColorObj.id]
-                    ).map((cid) => {
-                      const c = COLOR_MAP[cid];
-                      if (!c) return null;
-                      const isSelected = currentSelection.colorId === cid;
-                      const cLabel = isAr ? c.arabicName : c.name;
-                      return (
-                        <button
-                          key={cid}
-                          type="button"
-                          role="radio"
-                          aria-checked={isSelected}
-                          aria-label={cLabel}
-                          title={cLabel}
-                          className={`deck-color-dot-btn${
-                            isSelected ? ' is-active' : ''
-                          }${cid === defaultColorObj.id ? ' is-default' : ''}`}
-                          onClick={() =>
-                            onUpdateSelection(piece.id, { colorId: cid })
-                          }
-                        >
-                          <span
-                            className="deck-color-dot-fill"
-                            style={{ backgroundColor: c.hex }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
+                <div className="boutique-card-price tabular-nums">
+                  {renderCardPriceBlock(piece)}
                 </div>
 
                 <div
-                  className={`deck-sizes-row ${
-                    pieceSizes.length === 1
-                      ? 'is-one'
-                      : pieceSizes.length === 2
-                        ? 'is-two'
-                        : pieceSizes.length === 3
-                          ? 'is-three'
-                          : pieceSizes.length === 4
-                            ? 'is-four'
-                            : pieceSizes.length === 5
-                              ? 'is-five'
-                              : pieceSizes.length === 6
-                                ? 'is-six'
-                                : 'is-seven'
-                  }`}
+                  className="boutique-card-swatches"
                   role="radiogroup"
                   aria-label={
                     isAr
-                      ? `اختاري المقاس لـ ${piece.arabicName}`
-                      : `Select size for ${piece.name}`
+                      ? `الألوان المتوفرة لـ ${piece.arabicName}`
+                      : `Available colors for ${piece.name}`
                   }
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  {pieceSizes.map((sz) => {
-                    const isSelected = currentSelection.size === sz;
-                    const displaySize =
-                      sz === 'One Size' && isAr ? 'مقاس موحد' : sz;
+                  {colorIds.slice(0, 6).map((cid) => {
+                    const c = COLOR_MAP[cid];
+                    if (!c) return null;
+                    const isSelected = currentSelection.colorId === cid;
+                    const cLabel = isAr ? c.arabicName : c.name;
                     return (
                       <button
-                        key={sz}
+                        key={cid}
                         type="button"
                         role="radio"
                         aria-checked={isSelected}
-                        className={`deck-size-chip${isSelected ? ' is-active' : ''}`}
-                        onClick={() => onUpdateSelection(piece.id, { size: sz })}
+                        aria-label={cLabel}
+                        title={cLabel}
+                        className={`boutique-color-dot${isSelected ? ' is-active' : ''}`}
+                        onClick={() => onUpdateSelection(piece.id, { colorId: cid })}
                       >
-                        {displaySize}
+                        <span
+                          className="boutique-color-dot-fill"
+                          style={{ backgroundColor: c.hex }}
+                        />
                       </button>
                     );
                   })}
-                </div>
-
-                <div className="deck-actions-row">
-                  <button
-                    type="button"
-                    className={`deck-add-bag-btn${justAddedId === piece.id ? ' is-added' : ''}`}
-                    onClick={() => {
-                      onAddToBag(
-                        piece,
-                        currentSelection.colorId,
-                        currentSelection.size
-                      );
-                      setJustAddedId(piece.id);
-                      if (addedTimerRef.current) {
-                        window.clearTimeout(addedTimerRef.current);
-                      }
-                      addedTimerRef.current = window.setTimeout(() => {
-                        setJustAddedId(null);
-                      }, 1100);
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path
-                        d="M6 7h12l1.2 13H4.8L6 7Z"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M9 7V5.5a3 3 0 0 1 6 0V7"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span>
-                      {justAddedId === piece.id
-                        ? isAr
-                          ? '✓ أُضيف'
-                          : '✓ Added'
-                        : isAr
-                          ? 'أضف للسلة'
-                          : 'Add to Cart'}
+                  {colorIds.length > 6 && (
+                    <span className="boutique-swatch-more tabular-nums" aria-hidden="true">
+                      +{colorIds.length - 6}
                     </span>
-                  </button>
-
-                  {(() => {
-                    const waHref = buildWhatsappHref(piece, currentSelection);
-                    if (waHref) {
-                      return (
-                        <a
-                          href={waHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="deck-whatsapp-btn"
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <path
-                              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>{isAr ? 'واتساب' : 'WhatsApp'}</span>
-                        </a>
-                      );
-                    }
-                    return (
-                      <button
-                        type="button"
-                        className="deck-whatsapp-btn"
-                        onClick={() =>
-                          onRequestPieceInquiry?.(piece, currentSelection)
-                        }
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path
-                            d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-                            stroke="currentColor"
-                            strokeWidth="1.8"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                        <span>{isAr ? 'استفسار' : 'Inquire'}</span>
-                      </button>
-                    );
-                  })()}
+                  )}
                 </div>
               </div>
             </article>
           );
         })}
       </div>
+
+      {/* Elegant Numbered Pagination (1, 2, 3, 4...) — RTL Natural Order */}
+      {enablePagination && totalPages > 1 && (
+        <nav
+          className="boutique-pagination"
+          dir={isAr ? 'rtl' : 'ltr'}
+          aria-label={isAr ? 'ترقيم صفحات المنتجات' : 'Product pages pagination'}
+        >
+          <button
+            type="button"
+            className="boutique-page-nav"
+            disabled={safePage <= 1}
+            onClick={() => handleSelectPage(safePage - 1)}
+            aria-label={isAr ? 'الصفحة السابقة' : 'Previous page'}
+          >
+            {isAr ? 'السابق' : 'Prev'}
+          </button>
+
+          <div className="boutique-page-numbers">
+            {pageNumbers.map((num) => (
+              <button
+                key={num}
+                type="button"
+                className={`boutique-page-num tabular-nums${num === safePage ? ' is-active' : ''}`}
+                aria-current={num === safePage ? 'page' : undefined}
+                aria-label={isAr ? `صفحة ${num}` : `Page ${num}`}
+                onClick={() => handleSelectPage(num)}
+              >
+                {num}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className="boutique-page-nav"
+            disabled={safePage >= totalPages}
+            onClick={() => handleSelectPage(safePage + 1)}
+            aria-label={isAr ? 'الصفحة التالية' : 'Next page'}
+          >
+            {isAr ? 'التالي' : 'Next'}
+          </button>
+        </nav>
+      )}
     </div>
   );
 };

@@ -5,6 +5,10 @@ import coatHighPufferImg from '../assets/images/coat_high_puffer_1796642770742.j
 import coatLeatherMotoImg from '../assets/images/coat_leather_moto_1796642771044.jpg';
 import coatTeddyPlushImg from '../assets/images/coat_teddy_plush_1796642771441.jpg';
 import coatCroppedWool85Img from '../assets/images/coat_cropped_wool_85_1797581201807.jpg';
+import coatSherpaDenimImg from '../assets/images/coat_sherpa_denim_1797928772919.jpg';
+import coatQuiltedOliveImg from '../assets/images/coat_quilted_olive_1797928772283.jpg';
+import coatCashmereCapeImg from '../assets/images/coat_cashmere_cape_1797928773400.jpg';
+import coatWoolBomberImg from '../assets/images/coat_wool_bomber_1797928773474.jpg';
 import { CapsulePiece, ColorId, FabricSpecs } from './capsule';
 
 const COAT_NEUTRAL_SHADES: ColorId[] = [
@@ -291,7 +295,8 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'جاكيت جينز شتوي متين مبطن من الداخل والياقة بصوف الشيربا الناعم لإطلالة كاجوال دافئة.',
     atelierPlate: 'solace',
-    imageAlt: 'Sherpa-Lined Winter Denim Jacket atelier illustration',
+    image: coatSherpaDenimImg,
+    imageAlt: 'Sherpa-Lined Winter Denim Jacket studio photography',
     arabicImageAlt: 'جاكيت دنيم شتوي مبطن بالشيربا الدافئ من أتيليه لافندر فيلدز',
     defaultColor: 'deep-indigo',
     availableColors: ['deep-indigo', 'medium-blue', 'obsidian-black', 'warm-beige'],
@@ -319,7 +324,8 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'جاكيت كويلت خفيف الوزن بخياطة ماسية أنيقة وياقة مخملية مضلعة للتنسيق العملي اليومي.',
     atelierPlate: 'solace',
-    imageAlt: 'Diamond-Quilted Countryside Jacket atelier plate',
+    image: coatQuiltedOliveImg,
+    imageAlt: 'Diamond-Quilted Countryside Jacket studio photography',
     arabicImageAlt: 'جاكيت كويلت مبطن بنقشة ماسية أنيقة من أتيليه لافندر فيلدز',
     defaultColor: 'olive',
     availableColors: ['olive', 'midnight-navy', 'chocolate-brown', 'warm-beige'],
@@ -347,7 +353,8 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'كاب وعباءة شتوية منسدلة من الصوف الفاخر بمقاس موحّد يمنحكِ إطلالة احتشام وفخامة استثنائية.',
     atelierPlate: 'solace',
-    imageAlt: 'Draped Cashmere-Wool Winter Cape atelier illustration',
+    image: coatCashmereCapeImg,
+    imageAlt: 'Draped Cashmere-Wool Winter Cape studio photography',
     arabicImageAlt: 'كاب شتوي فاخر من الصوف والكشمير من أتيليه لافندر فيلدز',
     defaultColor: 'pomegranate-burgundy',
     availableColors: [
@@ -381,7 +388,8 @@ export const COATS_JACKETS_CATALOG: CapsulePiece[] = [
     arabicTagline:
       'جاكيت بومبر عصري من قماش الصوف الناعم بأساور مضلعة وسحّاب ذهبي هادئ يناسب الجينز والتنانير.',
     atelierPlate: 'solace',
-    imageAlt: 'Cropped Brushed-Wool Bomber Jacket atelier plate',
+    image: coatWoolBomberImg,
+    imageAlt: 'Cropped Brushed-Wool Bomber Jacket studio photography',
     arabicImageAlt: 'جاكيت بومبر شتوي بقصة عصرية أنيقة من أتيليه لافندر فيلدز',
     defaultColor: 'olive',
     availableColors: ['olive', 'obsidian-black', 'warm-beige', 'midnight-navy'],

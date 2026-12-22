@@ -13,6 +13,8 @@ import occasionWorkImg from '../assets/images/occasion_work_university_179664453
 import occasionEveningImg from '../assets/images/occasion_evening_party_1796644538595.jpg';
 import occasionCasualImg from '../assets/images/occasion_casual_everyday_1796644538956.jpg';
 import occasionRamadanEidImg from '../assets/images/occasion_ramadan_eid_1796644540038.jpg';
+import fabricGabardineCrepeImg from '../assets/images/fabric_gabardine_crepe_trousers_1796639709312.jpg';
+import topCashmereCrewneckImg from '../assets/images/top_cashmere_crewneck_1797928773489.jpg';
 
 export type Language = 'en' | 'ar';
 
@@ -1120,6 +1122,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
       'The Belgravia Bootcut Trousers atelier tailoring pattern and swatch',
     arabicImageAlt:
       'رسم تفصيلي وعيّنة قماش لبنطلون بلغرافيا بقصة بوت كت من الأتيليه',
+    image: fabricGabardineCrepeImg,
     atelierPlate: 'belgravia',
     defaultColor: 'warm-beige',
     availableColors: [
@@ -1246,6 +1249,7 @@ export const CAPSULE_PIECES: CapsulePiece[] = [
       'The Solace Merino Knitwear atelier flat-sketch and superfine knit swatch',
     arabicImageAlt:
       'رسم تفصيلي وعيّنة حياكة لكنزة سولاس من صوف الميرينو الفائق النعومة',
+    image: topCashmereCrewneckImg,
     atelierPlate: 'solace',
     defaultColor: 'olive',
     availableColors: PIECE_PALETTE_8,

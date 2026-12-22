@@ -35,6 +35,12 @@ import fabricTweedCashmereImg from '../assets/images/fabric_tweed_cashmere_trous
 import fabricGabardineCrepeImg from '../assets/images/fabric_gabardine_crepe_trousers_1796639709312.jpg';
 import lavenderEditorialBoutiqueImg from '../assets/images/lavender_editorial_boutique_1796032099161.jpg';
 import winterSportLoungeSetImg from '../assets/images/winter_sport_lounge_set_1796571988666.jpg';
+import coatSherpaDenimImg from '../assets/images/coat_sherpa_denim_1797928772919.jpg';
+import coatQuiltedOliveImg from '../assets/images/coat_quilted_olive_1797928772283.jpg';
+import coatCashmereCapeImg from '../assets/images/coat_cashmere_cape_1797928773400.jpg';
+import coatWoolBomberImg from '../assets/images/coat_wool_bomber_1797928773474.jpg';
+import topCashmereCrewneckImg from '../assets/images/top_cashmere_crewneck_1797928773489.jpg';
+import topPuffBlouseImg from '../assets/images/top_puff_blouse_1797928773654.jpg';
 import {
   CAPSULE_PIECES,
   CapsulePiece,
@@ -86,6 +92,12 @@ const LIVE_BUNDLED_ASSET_URLS = new Set<string>(
     fabricGabardineCrepeImg,
     lavenderEditorialBoutiqueImg,
     winterSportLoungeSetImg,
+    coatSherpaDenimImg,
+    coatQuiltedOliveImg,
+    coatCashmereCapeImg,
+    coatWoolBomberImg,
+    topCashmereCrewneckImg,
+    topPuffBlouseImg,
   ].filter(Boolean)
 );
 
@@ -220,7 +232,7 @@ export function isCrossCategoryImageForPiece(
   const lower = (imageUrl ?? '').trim().toLowerCase();
   if (!lower) return false;
 
-  const isDenimAsset = lower.includes('denim_');
+  const isDenimAsset = lower.includes('denim_') && !lower.includes('coat_');
   const isCoatAsset =
     lower.includes('coat_') ||
     lower.includes('kensington_wool_coat') ||
@@ -273,6 +285,33 @@ export function isImageValidForPiece(
     return false;
   }
   return true;
+}
+
+export function getFallbackImageForPiece(
+  piece: Pick<CapsulePiece, 'category' | 'fabricTrouserType' | 'denimSubcategory'>
+): string {
+  switch (piece.category) {
+    case 'Coats & Jackets':
+      return kensingtonWoolCoatImg;
+    case 'Denim':
+      return piece.denimSubcategory === 'denim-skirts'
+        ? denimMidiSkirtImg
+        : denimStraightWideImg;
+    case 'Fabric Trousers':
+      return mayfairWideTrousersImg;
+    case 'Skirts':
+      return elanPleatedSkirtImg;
+    case 'Shirts & Blouses':
+      return lumiereSilkBlouseImg;
+    case 'Dresses':
+      return lavenderEditorialBoutiqueImg;
+    case "Women's Sets":
+      return look03SkyblueBlazerImg;
+    case 'Pajamas & Loungewear':
+      return winterSportLoungeSetImg;
+    default:
+      return look01NavySilverImg;
+  }
 }
 
 export function sanitizeCustomPhotoMap(

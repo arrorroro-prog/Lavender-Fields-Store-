@@ -39,6 +39,12 @@ import {
   SKU_SIZES,
   suggestStandardizedSkuFromLegacy,
 } from '../data/skuArchitecture';
+import { CapsulePiece } from '../data/capsule';
+import {
+  buildStorefrontPieceFromSkuVariant,
+  getBaseModelKeyFromSku,
+  rebuildCycleDerivedFinancials,
+} from '../data/skuStoreBridge';
 import { isValidGoogleSheetsInput } from '../data/sheetsCatalog';
 
 interface WorkshopErpBiPanelProps {
@@ -73,6 +79,12 @@ interface WorkshopErpBiPanelProps {
     messageEn: string;
   }>;
   isCleaningDuplicates?: boolean;
+  onCreateStorefrontProductFromSku?: (
+    piece: CapsulePiece,
+    stockItem: ErpModelStockItem,
+    monthKey: string
+  ) => void;
+  onMarkExplicitZeroStockSku?: (sku: string, isZero: boolean) => void;
 }
 
 const LINE_ORDER: ErpLineId[] = FOUR_PRIMARY_LINE_IDS;
@@ -294,6 +306,8 @@ export function WorkshopErpBiPanel({
   isMigratingCatalogToCloud = false,
   onCleanupDuplicateSkus,
   isCleaningDuplicates = false,
+  onCreateStorefrontProductFromSku,
+  onMarkExplicitZeroStockSku,
 }: WorkshopErpBiPanelProps) {
   const isAr = lang === 'ar';
   const initialParsed = parseMonthKeyParts(activeMonthKey);
@@ -439,26 +453,37 @@ export function WorkshopErpBiPanel({
   const fmt = (usd: number) =>
     formatCurrencyAmount(usd, currency, lang, exchangeRate);
 
-  // Totals across active view
+  // Totals across active view — ALWAYS computed live from modelsInventory when present
   const totals = useMemo(() => {
     const lines = activeCycle?.linesSummary ?? [];
-    const models = activeCycle?.modelsInventory ?? [];
-    const producedUnits = lines.reduce((s, l) => s + l.producedUnits, 0);
+    const models = sanitizeModelsInventoryList(activeCycle?.modelsInventory);
+    const hasModels = models.length > 0;
+    const hasModelSales = models.some((m) => m.soldUnits > 0);
+    const producedUnits = hasModels
+      ? models.reduce((s, m) => s + m.producedUnits, 0)
+      : lines.reduce((s, l) => s + l.producedUnits, 0);
     const soldUnitsFromModels = models.reduce((s, m) => s + m.soldUnits, 0);
     const soldUnitsFromLines = lines.reduce((s, l) => s + l.soldUnits, 0);
-    const soldUnits =
-      activeCycle?.salesByModelBreakdown && activeCycle.salesByModelBreakdown.length > 0
+    const soldUnits = hasModels
+      ? soldUnitsFromModels
+      : activeCycle?.salesByModelBreakdown && activeCycle.salesByModelBreakdown.length > 0
         ? activeCycle.salesByModelBreakdown.reduce((s, m) => s + m.soldUnits, 0)
-        : soldUnitsFromModels > 0
-          ? soldUnitsFromModels
-          : soldUnitsFromLines;
+        : soldUnitsFromLines;
     const rolls = lines.reduce((s, l) => s + l.rolls, 0);
     const meters = lines.reduce((s, l) => s + l.meters, 0);
     const directCostUsd = lines.reduce((s, l) => s + l.directCostUsd, 0);
     const fixedOverheadUsd = lines.reduce((s, l) => s + l.fixedOverheadUsd, 0);
     const lineSalesUsd = lines.reduce((s, l) => s + l.realizedSalesUsd, 0);
-    const realizedSalesUsd =
-      activeCycle?.monthlySummarySalesUsd !== undefined
+    const modelSalesUsd =
+      Math.round(
+        models.reduce((s, m) => {
+          const sellUsd = m.unitPriceUsd ?? sypToUsd(m.retailPriceSyp, exchangeRate);
+          return s + Math.round(sellUsd * m.soldUnits * 100) / 100;
+        }, 0) * 100
+      ) / 100;
+    const realizedSalesUsd = hasModels
+      ? modelSalesUsd
+      : activeCycle?.monthlySummarySalesUsd !== undefined
         ? activeCycle.monthlySummarySalesUsd
         : lineSalesUsd;
     const modelsNetProfitUsd =
@@ -479,21 +504,25 @@ export function WorkshopErpBiPanel({
       (s, l) => s + l.targetWholesaleProfitUsd,
       0
     );
-    const targetRetailProfitUsd = lines.reduce(
-      (s, l) => s + l.targetRetailProfitUsd,
-      0
-    );
-    const realizedProfitUsd =
-      activeCycle?.monthlySummaryProfitUsd !== undefined
+    const targetRetailProfitUsd = hasModels
+      ? modelsNetProfitUsd
+      : lines.reduce((s, l) => s + l.targetRetailProfitUsd, 0);
+    const realizedProfitUsd = hasModels
+      ? modelsNetProfitUsd
+      : activeCycle?.monthlySummaryProfitUsd !== undefined
         ? Math.round((activeCycle.monthlySummaryProfitUsd - totalShippingCostUsd) * 100) / 100
-        : models.length > 0
-          ? modelsNetProfitUsd
-          : targetRetailProfitUsd;
-    const uncollectedUsd = lines.reduce((s, l) => s + l.uncollectedUsd, 0);
-    const remainingStockValueUsd = lines.reduce(
-      (s, l) => s + l.remainingStockValueUsd,
-      0
-    );
+        : targetRetailProfitUsd;
+    const uncollectedUsd = hasModels
+      ? Math.round(models.reduce((s, m) => s + m.uncollectedUsd, 0) * 100) / 100
+      : lines.reduce((s, l) => s + l.uncollectedUsd, 0);
+    const remainingStockValueUsd = hasModels
+      ? Math.round(
+          models.reduce((s, m) => {
+            const costUsd = m.unitCostUsd ?? sypToUsd(m.unitCostSyp, exchangeRate);
+            return s + costUsd * Math.max(0, m.producedUnits - m.soldUnits);
+          }, 0) * 100
+        ) / 100
+      : lines.reduce((s, l) => s + l.remainingStockValueUsd, 0);
     const lowStockCount = models.filter(
       (m) => m.producedUnits > 0 && Math.max(0, m.producedUnits - m.soldUnits) < LOW_STOCK_THRESHOLD
     ).length;
@@ -501,6 +530,7 @@ export function WorkshopErpBiPanel({
     return {
       producedUnits,
       soldUnits,
+      hasModelSales,
       rolls,
       meters,
       directCostUsd,
@@ -517,8 +547,12 @@ export function WorkshopErpBiPanel({
   }, [activeCycle, exchangeRate]);
 
   // Bar Chart data (Net Revenue, Shipping & Packaging Costs, True Net Profit per model)
+  // Always prioritizes models with active sales so newly recorded sales appear immediately.
   const chartModels = useMemo(() => {
-    const list = sanitizeModelsInventoryList(activeCycle?.modelsInventory).slice(0, 9);
+    const list = sanitizeModelsInventoryList(activeCycle?.modelsInventory)
+      .slice()
+      .sort((a, b) => b.soldUnits - a.soldUnits || b.producedUnits - a.producedUnits)
+      .slice(0, 9);
     return list.map((m) => {
       const unitCostUsd =
         m.unitCostUsd ?? sypToUsd(m.unitCostSyp, exchangeRate);
@@ -528,7 +562,7 @@ export function WorkshopErpBiPanel({
       const hasActualSales = m.soldUnits > 0;
       const basisUnits = hasActualSales ? m.soldUnits : m.producedUnits;
       const netRevenueUsd = hasActualSales
-        ? (m.soldAmountUsd ?? Math.round(retailUnitUsd * m.soldUnits * 100) / 100)
+        ? Math.round(retailUnitUsd * m.soldUnits * 100) / 100
         : Math.round(retailUnitUsd * m.producedUnits * 100) / 100;
       const shippingCostUsd =
         Math.round(shippingUnitUsd * basisUnits * 100) / 100;
@@ -558,18 +592,28 @@ export function WorkshopErpBiPanel({
   );
 
   // 12-Month Trajectory Line Chart (Net Revenue, Shipping & Packaging Costs, True Net Profit)
+  // Always calculates live from modelsInventory when a cycle has model rows.
   const monthlySeries = useMemo(
     () =>
       yearMonthMetaList.map((meta) => {
         const c = sortedYearCycles.find((item) => item.monthKey === meta.monthKey);
         const ex = c?.exchangeRateSyp || 15833;
         const cleanModels = sanitizeModelsInventoryList(c?.modelsInventory);
+        const hasModels = cleanModels.length > 0;
         const produced = c
-          ? c.linesSummary.reduce((s, l) => s + l.producedUnits, 0)
+          ? hasModels
+            ? cleanModels.reduce((s, m) => s + m.producedUnits, 0)
+            : c.linesSummary.reduce((s, l) => s + l.producedUnits, 0)
           : 0;
+        const modelsSalesUsd = cleanModels.reduce((s, m) => {
+          const sellUsd = m.unitPriceUsd ?? sypToUsd(m.retailPriceSyp, ex);
+          return s + Math.round(sellUsd * m.soldUnits * 100) / 100;
+        }, 0);
         const salesUsd = c
-          ? (c.monthlySummarySalesUsd ??
-            c.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0))
+          ? hasModels
+            ? modelsSalesUsd
+            : (c.monthlySummarySalesUsd ??
+              c.linesSummary.reduce((s, l) => s + l.realizedSalesUsd, 0))
           : 0;
         const shippingCostUsd = c
           ? Math.round(
@@ -587,10 +631,10 @@ export function WorkshopErpBiPanel({
           ? c.linesSummary.reduce((s, l) => s + l.targetRetailProfitUsd, 0)
           : 0;
         const netProfitUsd = c
-          ? c.monthlySummaryProfitUsd !== undefined
-            ? Math.round((c.monthlySummaryProfitUsd - shippingCostUsd) * 100) / 100
-            : cleanModels.length > 0
-              ? Math.round(modelsNetProfit * 100) / 100
+          ? hasModels
+            ? Math.round(modelsNetProfit * 100) / 100
+            : c.monthlySummaryProfitUsd !== undefined
+              ? Math.round((c.monthlySummaryProfitUsd - shippingCostUsd) * 100) / 100
               : Math.round(lineRetailProfit * 100) / 100
           : 0;
         return {
@@ -621,83 +665,41 @@ export function WorkshopErpBiPanel({
           ? Math.max(0, Math.round(safeRaw * 100) / 100)
           : Math.min(1999, Math.max(0, Math.round(safeRaw)));
 
+    let editedRemaining = 0;
     const nextModels = activeCycle.modelsInventory.map((item) => {
       if (item.sku !== sku) return item;
       const updated = { ...item, [field]: cleanVal };
       if (updated.soldUnits > updated.producedUnits) {
         updated.soldUnits = updated.producedUnits;
       }
+      editedRemaining = Math.max(0, updated.producedUnits - updated.soldUnits);
       const nextProfitUsd = computeModelNetProfitUsd(updated, exchangeRate);
       const sellUsd = updated.unitPriceUsd ?? sypToUsd(updated.retailPriceSyp, exchangeRate);
       return {
         ...updated,
-        soldAmountUsd:
-          field === 'soldUnits'
-            ? Math.round(sellUsd * updated.soldUnits * 100) / 100
-            : updated.soldAmountUsd,
+        soldAmountUsd: Math.round(sellUsd * updated.soldUnits * 100) / 100,
         netProfitUsd: nextProfitUsd,
       };
     });
 
-    // Recompute affected line summaries cleanly from models
-    const nextLines = activeCycle.linesSummary.map((line) => {
-      const lineModels = nextModels.filter(
-        (m) => resolvePrimaryErpLineId(m.lineId) === line.lineId
-      );
-      if (lineModels.length === 0) return line;
-      const lineSoldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
-      const lineProducedUnits = lineModels.reduce(
-        (s, m) => s + m.producedUnits,
-        0
-      );
-      const lineUncollected = lineModels.reduce(
-        (s, m) => s + m.uncollectedUsd,
-        0
-      );
-      const lineRealizedUsd = lineModels.reduce(
-        (s, m) =>
-          s +
-          (m.soldAmountUsd !== undefined
-            ? m.soldAmountUsd
-            : sypToUsd(m.retailPriceSyp, exchangeRate) * m.soldUnits),
-        0
-      );
-      const lineRemainingUsd = lineModels.reduce(
-        (s, m) =>
-          s +
-          sypToUsd(m.unitCostSyp, exchangeRate) *
-            Math.max(0, m.producedUnits - m.soldUnits),
-        0
-      );
-      const lineRetailProfitUsd = lineModels.reduce(
-        (s, m) => s + computeModelNetProfitUsd(m, exchangeRate),
-        0
-      );
-      return {
-        ...line,
-        producedUnits: lineProducedUnits,
-        soldUnits: lineSoldUnits,
-        uncollectedUsd: Math.round(lineUncollected * 100) / 100,
-        realizedSalesUsd: Math.round(lineRealizedUsd * 100) / 100,
-        remainingStockValueUsd: Math.round(lineRemainingUsd * 100) / 100,
-        targetRetailProfitUsd: Math.round(lineRetailProfitUsd * 100) / 100,
-      };
-    });
+    if (field === 'producedUnits' || field === 'soldUnits') {
+      onMarkExplicitZeroStockSku?.(sku, editedRemaining <= 0);
+    }
 
-    onUpdateCycle({
-      ...activeCycle,
-      monthlySummaryProfitUsd: undefined,
-      linesSummary: nextLines,
-      modelsInventory: nextModels,
-    });
+    const rebuiltCycle = rebuildCycleDerivedFinancials(activeCycle, nextModels);
+    onUpdateCycle(rebuiltCycle);
     setLocalNotice(
       isAr
         ? field === 'shippingPackagingUsd'
-          ? `تم تحديث تكلفة الشحن والتغليف لـ ${sku} وإعادة حساب صافي الربح.`
-          : `تم تحديث مخزون ومبيعات ${sku} في ${activeCycle.monthKey}.`
+          ? `تم تحديث تكلفة الشحن والتغليف لـ ${sku} وإعادة حساب صافي الربح والرسوم البيانية فوراً.`
+          : editedRemaining <= 0
+            ? `تم تحديث ${sku} (نفدت الكمية = 0) ومزامنته مع المتجر والرسوم البيانية فوراً.`
+            : `تم تحديث مخزون ومبيعات ${sku} وإعادة حساب الأرباح والرسوم البيانية فوراً.`
         : field === 'shippingPackagingUsd'
-          ? `Updated shipping/packaging cost for ${sku} and recalculated Net Profit.`
-          : `Updated ${sku} stock & sales for ${activeCycle.monthKey}.`
+          ? `Updated shipping/packaging cost for ${sku} — profits & charts refreshed live.`
+          : editedRemaining <= 0
+            ? `Updated ${sku} (Out of Stock = 0) — synced with storefront & live charts.`
+            : `Updated ${sku} stock & sales — KPIs & charts refreshed live.`
     );
   };
 
@@ -785,48 +787,6 @@ export function WorkshopErpBiPanel({
     }
   };
 
-  const recomputeCycleLinesFromModels = (
-    baseLines: ErpLineSummary[],
-    modelsList: ErpModelStockItem[],
-    exRate: number
-  ): ErpLineSummary[] =>
-    normalizeToFourLinesSummary(baseLines).map((line) => {
-      const lineModels = modelsList.filter(
-        (m) => resolvePrimaryErpLineId(m.lineId) === line.lineId
-      );
-      if (lineModels.length === 0) return line;
-      const lineSoldUnits = lineModels.reduce((s, m) => s + m.soldUnits, 0);
-      const lineProducedUnits = lineModels.reduce((s, m) => s + m.producedUnits, 0);
-      const lineUncollected = lineModels.reduce((s, m) => s + m.uncollectedUsd, 0);
-      const lineRealizedUsd = lineModels.reduce(
-        (s, m) =>
-          s +
-          (m.soldAmountUsd !== undefined
-            ? m.soldAmountUsd
-            : (m.unitPriceUsd ?? sypToUsd(m.retailPriceSyp, exRate)) * m.soldUnits),
-        0
-      );
-      const lineRemainingUsd = lineModels.reduce(
-        (s, m) =>
-          s +
-          (m.unitCostUsd ?? sypToUsd(m.unitCostSyp, exRate)) *
-            Math.max(0, m.producedUnits - m.soldUnits),
-        0
-      );
-      const lineRetailProfitUsd = lineModels.reduce(
-        (s, m) => s + computeModelNetProfitUsd(m, exRate),
-        0
-      );
-      return {
-        ...line,
-        producedUnits: lineProducedUnits,
-        soldUnits: lineSoldUnits,
-        uncollectedUsd: Math.round(lineUncollected * 100) / 100,
-        realizedSalesUsd: Math.round(lineRealizedUsd * 100) / 100,
-        remainingStockValueUsd: Math.round(lineRemainingUsd * 100) / 100,
-        targetRetailProfitUsd: Math.round(lineRetailProfitUsd * 100) / 100,
-      };
-    });
 
   const handleRenameModelSku = (oldSku: string, nextSkuRaw: string) => {
     if (!activeCycle || selectedTab === 'annual') return;
@@ -916,10 +876,12 @@ export function WorkshopErpBiPanel({
 
     const normNewAr = norm(resolvedNameAr);
     const normNewEn = norm(resolvedNameEn);
+    const newBaseKey = getBaseModelKeyFromSku(cleanSku);
     const duplicateNameRow = activeCycle.modelsInventory.find(
       (m) =>
-        (normNewAr && norm(m.nameAr || '') === normNewAr) ||
-        (normNewEn && norm(m.nameEn || '') === normNewEn)
+        getBaseModelKeyFromSku(m.sku) !== newBaseKey &&
+        ((normNewAr && norm(m.nameAr || '') === normNewAr) ||
+          (normNewEn && norm(m.nameEn || '') === normNewEn))
     );
     if (duplicateNameRow) {
       setLocalNotice(
@@ -964,23 +926,33 @@ export function WorkshopErpBiPanel({
     };
 
     const nextModels = [...activeCycle.modelsInventory, newItem];
-    const nextLines = recomputeCycleLinesFromModels(
-      activeCycle.linesSummary,
-      nextModels,
-      exchangeRate
-    );
-    onUpdateCycle({
-      ...activeCycle,
-      isActiveCycle: true,
-      modelsInventory: nextModels,
-      linesSummary: nextLines,
-    });
+    const rebuiltCycle = rebuildCycleDerivedFinancials(activeCycle, nextModels);
+    onUpdateCycle(rebuiltCycle);
+
+    // Immediately sync the new 6-Part SKU product to the Public Storefront & Firestore
+    onMarkExplicitZeroStockSku?.(cleanSku, producedQty <= 0);
+    if (onCreateStorefrontProductFromSku) {
+      const storePiece = buildStorefrontPieceFromSkuVariant({
+        sku: cleanSku,
+        presetId: skuPresetId,
+        colorCode: skuColor,
+        size: skuSize,
+        nameAr: resolvedNameAr,
+        nameEn: resolvedNameEn,
+        sellPriceUsd: sellUsd,
+        producedUnits: producedQty,
+        fabricAr: activePreset.defaultFabricAr,
+        fabricEn: activePreset.defaultFabricEn,
+      });
+      onCreateStorefrontProductFromSku(storePiece, newItem, activeCycle.monthKey);
+    }
+
     setNewSkuNameAr('');
     setNewSkuNameEn('');
     setLocalNotice(
       isAr
-        ? `تمت إضافة الصنف المعياري ${cleanSku} إلى مخزون ${activeCycle.monthKey}. اضغطي "حفظ ومزامنة الدورات في Firebase" لرفعه لـ monthly_cycles.`
-        : `Added standardized SKU ${cleanSku} to ${activeCycle.monthKey} inventory.`
+        ? `تمت إضافة الصنف المعياري ${cleanSku} ونشره تلقائياً في واجهة المتجر ضمن قسمه المطابق (${producedQty === 0 ? 'نفدت الكمية' : `${producedQty} قطعة`}).`
+        : `Added standardized SKU ${cleanSku} and published it live to the Public Storefront (${producedQty === 0 ? 'Out of Stock' : `${producedQty} pcs`}).`
     );
   };
 
@@ -1076,32 +1048,32 @@ export function WorkshopErpBiPanel({
     });
   }, [activeOverheadList]);
 
-  // SVG Donut Geometry for Sold Units Distribution by Model (default bottom donut chart)
+  // SVG Donut Geometry for Sold Units Distribution by Model (always live from modelsInventory)
   const salesDonutSlices = useMemo(() => {
     const palette = ['#4A3945', '#A6947A', '#7A6888', '#3E5573', '#7D4F2A', '#6E4C66', '#5B7065', '#8F7AA3'];
+    const liveSoldModels = sanitizeModelsInventoryList(activeCycle?.modelsInventory)
+      .filter((m) => m.soldUnits > 0)
+      .sort((a, b) => b.soldUnits - a.soldUnits);
+
     const rawSlices: SalesModelSlice[] =
-      activeCycle?.salesByModelBreakdown && activeCycle.salesByModelBreakdown.length > 0
-        ? activeCycle.salesByModelBreakdown.filter(
-            (s) => !isNonProductInventoryRow(s.sku, `${s.nameAr} ${s.nameEn}`)
-          )
-        : sanitizeModelsInventoryList(activeCycle?.modelsInventory)
-            .filter((m) => m.soldUnits > 0)
-            .sort((a, b) => b.soldUnits - a.soldUnits)
-            .map((m, idx) => ({
+      liveSoldModels.length > 0
+        ? liveSoldModels.map((m, idx) => {
+            const sellUsd = m.unitPriceUsd ?? sypToUsd(m.retailPriceSyp, exchangeRate);
+            return {
               sku: m.sku,
               nameAr: m.nameAr,
               nameEn: m.nameEn,
               soldUnits: m.soldUnits,
-              totalSalesUsd:
-                m.soldAmountUsd ??
-                Math.round(sypToUsd(m.retailPriceSyp, exchangeRate) * m.soldUnits * 100) / 100,
-              netProfitUsd:
-                m.netProfitUsd ??
-                Math.round(
-                  sypToUsd(m.retailPriceSyp - m.unitCostSyp, exchangeRate) * m.soldUnits * 100
-                ) / 100,
+              totalSalesUsd: Math.round(sellUsd * m.soldUnits * 100) / 100,
+              netProfitUsd: computeModelNetProfitUsd(m, exchangeRate),
               colorHex: palette[idx % palette.length],
-            }));
+            };
+          })
+        : activeCycle?.salesByModelBreakdown && activeCycle.salesByModelBreakdown.length > 0
+          ? activeCycle.salesByModelBreakdown.filter(
+              (s) => !isNonProductInventoryRow(s.sku, `${s.nameAr} ${s.nameEn}`)
+            )
+          : [];
 
     const totalSold = rawSlices.reduce((s, item) => s + Math.max(0, item.soldUnits), 0);
     const radius = 52;
@@ -1544,13 +1516,17 @@ export function WorkshopErpBiPanel({
             {fmt(totals.realizedProfitUsd)}
           </strong>
           <span className="erp-kpi-sub">
-            {activeCycle.monthlySummaryProfitUsd !== undefined
+            {totals.totalShippingCostUsd > 0
               ? isAr
-                ? `صافي أرباح ${activeDonutMonthTitleAr} بعد المصاريف والتكاليف`
-                : `${activeDonutMonthTitleEn} net profit (Col N)`
-              : isAr
-                ? `ربح المفرق المتوقع: ${fmt(totals.targetRetailProfitUsd)}`
-                : `Target retail profit: ${fmt(totals.targetRetailProfitUsd)}`}
+                ? `بعد خصم الشحن والتغليف: -${fmt(totals.totalShippingCostUsd)}`
+                : `After shipping & pkg: -${fmt(totals.totalShippingCostUsd)}`
+              : activeCycle.monthlySummaryProfitUsd !== undefined
+                ? isAr
+                  ? `صافي أرباح ${activeDonutMonthTitleAr} محدّث لحظياً`
+                  : `${activeDonutMonthTitleEn} net profit (live)`
+                : isAr
+                  ? `ربح المفرق المتوقع: ${fmt(totals.targetRetailProfitUsd)}`
+                  : `Target retail profit: ${fmt(totals.targetRetailProfitUsd)}`}
           </span>
         </div>
 
